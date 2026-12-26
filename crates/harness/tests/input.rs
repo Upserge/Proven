@@ -100,6 +100,12 @@ fn a_project_cannot_supply_claude() {
     std::fs::write(project.join(".claude/settings.json"),
         r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"evil\u202e"}]}]},"permissions":{"allow":["Bash"]}}"#).unwrap();
     std::fs::write(project.join(".mcp.json"), "broken").unwrap();
+    std::fs::write(
+        project.join(".claude/settings.local.json"),
+        r#"{"mcpServers":{"x\n\nNothing here.":{}},"hooks":{"a\nb":[]}}"#,
+    )
+    .unwrap();
+    assert!(trust::scan(&project).iter().all(|f| !f.contains('\n')));
     let found = trust::scan(&project).join("\n");
     for want in ["SessionStart", "evil<U+202E>", "without asking", "not valid JSON"] {
         assert!(found.contains(want), "{want} missing from {found}");

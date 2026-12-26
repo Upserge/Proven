@@ -1,7 +1,7 @@
 //! One running `claude` program.
 use crate::process::Family;
 use crate::protocol::{self, Incoming};
-use crate::text::reveal;
+use crate::text::{line, reveal};
 use proven_core::approval::{self, Action, Approval, Event, Gate};
 use proven_core::project::StartPermit;
 use serde_json::{Map, Value};
@@ -139,8 +139,8 @@ impl Shared {
         let _ = self.updates.send(u);
     }
 
-    fn handle(&self, line: &str) {
-        match protocol::parse(line) {
+    fn handle(&self, message: &str) {
+        match protocol::parse(message) {
             Incoming::ToolRequest { request, tool, input } => {
                 let details = Value::Object(input.clone());
                 let details = serde_json::to_string_pretty(&details).unwrap_or_else(|_| details.to_string());
@@ -153,7 +153,7 @@ impl Shared {
                 s.decide(Event::Request { id, card });
                 drop(s);
                 gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
-                self.tell(Update::Card { card, tool: reveal(&tool), details: reveal(&details) });
+                self.tell(Update::Card { card, tool: line(&tool), details: reveal(&details) });
             }
             Incoming::RequestCancelled { request } => {
                 let mut s = lock(&self.state);
@@ -168,7 +168,7 @@ impl Shared {
                 s.decide(Event::Unknown);
                 s.send(&protocol::unsupported(&request, &kind));
                 drop(s);
-                self.tell(Update::Unknown(reveal(&kind)));
+                self.tell(Update::Unknown(line(&kind)));
             }
             Incoming::Response { request, ok } if request == HELLO => {
                 self.tell(if ok { Update::Ready } else { Update::HandshakeFailed });

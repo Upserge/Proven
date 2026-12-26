@@ -125,9 +125,9 @@ fn run() -> Result<(), String> {
                 Update::Loaded { session, version, mode } => {
                     println!(
                         "[session {}, claude {}, mode {}]",
-                        text::reveal(&session),
-                        text::reveal(&version),
-                        text::reveal(&mode)
+                        text::line(&session),
+                        text::line(&version),
+                        text::line(&mode)
                     );
                 }
                 Update::Text(t) => print!("{t}"),
@@ -141,7 +141,7 @@ fn run() -> Result<(), String> {
                     }
                 }
                 Update::TurnEnded { ok, reason, .. } => {
-                    println!("\n[{}: {}]", if ok { "done" } else { "stopped" }, text::reveal(&reason))
+                    println!("\n[{}: {}]", if ok { "done" } else { "stopped" }, text::line(&reason))
                 }
                 Update::Unknown(k) => println!("[ignored an unknown message: {k}]"),
                 Update::Ended { code } => {

@@ -53,5 +53,5 @@ pub fn scan(folder: &Path) -> Vec<String> {
             found.push(format!("{name} sets the permission mode: {mode}"));
         }
     }
-    found.iter().map(|s| crate::text::reveal(s)).collect()
+    found.iter().map(|s| crate::text::line(s)).collect()
 }

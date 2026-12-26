@@ -16,4 +16,4 @@ The owner has asked for pull requests to be merged without waiting for them, onc
 2. A separate reviewer that did not write the change (`/code-review`) has read the newest commit, and no important finding is open. Write its result in the pull request description.
 3. Then squash and merge, naming the commit that was reviewed.
 
-Leave the merge to the owner when a change removes or weakens a rule, a check or this process, adds a licence, publishes anything outside the repository, or when a finding is disputed.
+Leave the merge to the owner when a change adds, rewords or removes a rule in `proofs/Proofs.lean` or the shared vocabulary above it, weakens a check or this process, adds a licence, publishes anything outside the repository, or when a finding is disputed.

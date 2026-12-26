@@ -1,55 +1,32 @@
 name: Window trial
-# Builds the same chat window with two toolkits, uses both on Windows and takes pictures.
+# Uses the window from the branch claude/window on Windows, and keeps the pictures on their own branch.
 on:
   push:
     branches: [claude/window-trial]
 permissions:
-  contents: write # to keep the pictures on their own branch
-  actions: read
+  contents: write
 concurrency:
   group: window-trial
   cancel-in-progress: true
 jobs:
-  build:
-    if: contains(github.event.head_commit.message, '[build]') # otherwise the last built programs are used
-    strategy:
-      fail-fast: false
-      matrix:
-        kit: [slint, gpui]
+  use:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     env:
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: claude/window
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
-          workspaces: trials/window/${{ matrix.kit }}
-      - run: cargo build --release --locked --manifest-path trials/window/${{ matrix.kit }}/Cargo.toml
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: trial-${{ matrix.kit }}
-          path: trials/window/${{ matrix.kit }}/target/release/trial-${{ matrix.kit }}.exe
-          retention-days: 7
-  use:
-    needs: build
-    if: ${{ !cancelled() }}
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - run: |
-          $run = $env:GITHUB_RUN_ID
-          if ('${{ needs.build.result }}' -eq 'skipped') { $run = '52018355698' }
-          gh run download $run -p 'trial-*' -D found
-          Get-ChildItem found -Recurse -Filter *.exe | Move-Item -Destination .
-          ./trials/window/measure.ps1
-        env:
-          GH_TOKEN: ${{ github.token }}
+          cache-on-failure: true
+      - run: cargo build --locked --release --bins --examples
+      - run: crates/window/tests/use.ps1 *>&1 | Tee-Object log.txt
       - if: always()
         shell: bash
         run: |
-          cd shots
+          mkdir -p shots; cp log.txt shots/ || true; cd shots
           git init -q -b window-trial-pictures
           git add .
           git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "Pictures from run $GITHUB_RUN_ID"

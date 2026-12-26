@@ -31,27 +31,40 @@ pub fn private_folder(p: &Path) -> Result<()> {
     b.create(p).map_err(at(p))
 }
 
-/// Writes next to `to` first and then swaps it in, so `to` is always complete.
-pub fn replace(to: &Path, from: &mut dyn Read) -> Result<File> {
-    let mut name = to.file_name().unwrap_or_default().to_owned();
-    name.push(".partial");
-    let partial = to.with_file_name(name);
-    let mut o = OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    let mut write = || {
-        let mut f = o.open(&partial)?;
-        std::io::copy(from, &mut f)?;
-        f.sync_all()?;
-        fs::rename(&partial, to)?;
-        Ok(f)
-    };
-    let done: std::io::Result<File> = write();
-    if done.is_err() {
-        let _ = fs::remove_file(&partial);
+/// A complete file next to the one it will take the place of. Nothing changes until `finish`.
+pub struct Partial<'a> {
+    path: PathBuf,
+    to: &'a Path,
+}
+
+impl<'a> Partial<'a> {
+    pub fn write(to: &'a Path, from: &mut dyn Read, time: Option<SystemTime>) -> Result<Self> {
+        let mut name = to.file_name().unwrap_or_default().to_owned();
+        name.push(".partial");
+        let new = Self { path: to.with_file_name(name), to };
+        let mut o = OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut write = || {
+            let mut f = o.open(&new.path)?;
+            std::io::copy(from, &mut f)?;
+            time.map_or(Ok(()), |t| f.set_modified(t))?;
+            f.sync_all()
+        };
+        write().map_err(at(to))?;
+        Ok(new)
     }
-    done.map_err(at(to))
+
+    pub fn finish(self) -> Result<()> {
+        fs::rename(&self.path, self.to).map_err(at(self.to))
+    }
+}
+
+impl Drop for Partial<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path); // Already gone after `finish`.
+    }
 }
 
 /// Copies one file, unless the copy already matches or is newer.
@@ -66,7 +79,7 @@ pub fn copy(from: &Path, to: &Path) -> Result<()> {
         }
     }
     // The time is what tells later whether the original has changed since.
-    replace(to, &mut f)?.set_modified(when).map_err(at(to))
+    Partial::write(to, &mut f, Some(when))?.finish()
 }
 
 /// Copies a folder and everything in it. Links are skipped: they could lead anywhere.
@@ -89,7 +102,8 @@ pub fn remove(p: &Path) -> Result<()> {
     let gone = |e: &std::io::Error| e.kind() == ErrorKind::NotFound;
     let result = match fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() => fs::remove_dir_all(p),
-        Ok(_) => fs::remove_file(p),
+        // Windows treats a link to a folder as a folder.
+        Ok(_) => fs::remove_file(p).or_else(|e| fs::remove_dir(p).map_err(|_| e)),
         Err(e) => Err(e),
     };
     match result {

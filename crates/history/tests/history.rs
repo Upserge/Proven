@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use proven_history::{ChatId, Claude, Event as E, History, Kind, Reopen};
+use proven_history::{Answer, ChatId, Claude, Event as E, History, Kind, Reopen};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -73,9 +73,17 @@ fn saves_and_lists() {
     h.record(1, E::Said("\n  Fix the parser\nplease")).unwrap();
     h.record(1, E::Reply("On ")).unwrap();
     h.record(1, E::Reply("it.")).unwrap();
-    h.record(1, E::Tool { name: "Write", details: "{}" }).unwrap();
-    h.record(1, E::Answer { allowed: false }).unwrap();
+    // Two requests at once, answered in the other order, and one that claude takes back.
+    for (card, name) in [(1, "Write"), (2, "Bash"), (3, "Edit"), (4, "Read")] {
+        h.record(1, E::Tool { card, name, details: "{}" }).unwrap();
+    }
+    h.record(1, E::Answered { card: 2, answer: Answer::Denied }).unwrap();
+    h.record(1, E::Answered { card: 1, answer: Answer::Allowed }).unwrap();
+    h.record(1, E::Answered { card: 3, answer: Answer::Cancelled }).unwrap();
+    assert!(h.record(1, E::Answered { card: 1, answer: Answer::Denied }).is_err(), "only one answer counts");
     h.record(1, E::Reply("Fine.")).unwrap();
+    h.record(1, E::TurnEnded).unwrap();
+    h.record(1, E::Reply("Another turn.")).unwrap();
     h.record(1, E::Ended).unwrap();
     std::thread::sleep(Duration::from_millis(5));
     let b = talk(&mut h, 2, S1, &"é".repeat(100), "ok");
@@ -84,14 +92,22 @@ fn saves_and_lists() {
     let want = [
         (Kind::Said, "\n  Fix the parser\nplease"),
         (Kind::Reply, "On it."),
-        (Kind::Tool, "Write\n{}"),
-        (Kind::Answer, "denied"),
+        (Kind::Tool(Some(Answer::Allowed)), "Write\n{}"),
+        (Kind::Tool(Some(Answer::Denied)), "Bash\n{}"),
+        (Kind::Tool(Some(Answer::Cancelled)), "Edit\n{}"),
+        (Kind::Tool(None), "Read\n{}"),
         (Kind::Reply, "Fine."),
+        (Kind::Reply, "Another turn."),
     ];
     assert_eq!(seen, want.map(|(k, t)| (k, t.to_string())));
     let last = h.entries(a, None, 2).unwrap();
-    assert_eq!(last[1].text, "Fine.");
-    assert_eq!(h.entries(a, Some(last[0].id), 1).unwrap()[0].kind, Kind::Tool);
+    assert_eq!((&*last[0].text, &*last[1].text), ("Fine.", "Another turn."));
+    assert_eq!(h.entries(a, Some(last[0].id), 1).unwrap()[0].kind, Kind::Tool(None));
+    let words = h.recover(a).unwrap();
+    assert!(
+        words.contains("use Write, and the person allowed it")
+            && words.contains("use Bash, and the person refused")
+    );
 
     let list = h.list(10, 0).unwrap();
     assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), [b, a]);
@@ -134,6 +150,11 @@ fn searches() {
     h.rename(a, "Column widths").unwrap();
     let f = &h.search("widths column", 10).unwrap()[0];
     assert!(f.chat.id == a && f.entry.is_none());
+    h.rename(a, "Über ÖL").unwrap();
+    for q in ["über", "UBER", "öl", "ol", "o\u{308}l", "O\u{308}L U\u{308}ber"] {
+        assert_eq!(ids(&h, q), [a], "{q}");
+    }
+    assert_eq!(ids(&h, "ö\u{308}\u{308}ß"), [a], "extra accents do not make a word longer");
     let long = format!("{} needle {}", "x ".repeat(5000), "y ".repeat(5000));
     talk(&mut h, 3, "31111111-1111-4111-8111-111111111111", &long, "ok");
     let around = h.search("needle", 10).unwrap()[0].entry.clone().unwrap().1;
@@ -175,7 +196,7 @@ fn keeps_transcripts_after_claude_deletes_them() {
     let own = p.transcript(S1, "one\n");
     p.write(&format!("home/projects/-work/{S1}/subagents/agent-1.jsonl"), "helper");
     let c = talk(&mut h, 1, S1, "hi", "ok");
-    assert_eq!(h.reopen(c).unwrap(), Reopen::Resume(S1.into()), "claude still has it");
+    assert_eq!(h.reopen(c, work()).unwrap(), Reopen::Resume(S1.into()), "claude still has it");
 
     // Continued in a terminal while the app was closed.
     drop(h);
@@ -184,7 +205,7 @@ fn keeps_transcripts_after_claude_deletes_them() {
     assert!(h.catch_up().unwrap().is_empty());
     fs::remove_dir_all(p.0.join("home/projects")).unwrap();
 
-    let Reopen::Resume(file) = h.reopen(c).unwrap() else { panic!("the copy was not used") };
+    let Reopen::Resume(file) = h.reopen(c, work()).unwrap() else { panic!("the copy was not used") };
     let file = PathBuf::from(file);
     assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\n");
     assert_eq!(
@@ -194,18 +215,18 @@ fn keeps_transcripts_after_claude_deletes_them() {
 
     // `claude` writes to that file. Then the app is killed before the thread ends.
     h.begin(2, Some(c), work()).unwrap();
-    assert!(h.reopen(c).is_err(), "the file is in use");
+    assert!(h.reopen(c, work()).is_err(), "the file is in use");
     fs::write(&file, "one\ntwo\nthree\n").unwrap();
     drop(h);
     let mut h = p.open();
-    let Reopen::Resume(file) = h.reopen(c).unwrap() else { panic!() };
+    let Reopen::Resume(file) = h.reopen(c, work()).unwrap() else { panic!() };
     assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\n");
 
     h.begin(3, Some(c), work()).unwrap();
     fs::write(&file, "one\ntwo\nthree\nfour\n").unwrap();
     h.record(3, E::Ended).unwrap();
     assert!(!Path::new(&file).exists(), "only one copy is kept");
-    let Reopen::Resume(file) = h.reopen(c).unwrap() else { panic!() };
+    let Reopen::Resume(file) = h.reopen(c, work()).unwrap() else { panic!() };
     assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\nfour\n");
 }
 
@@ -215,14 +236,66 @@ fn an_older_or_empty_transcript_never_replaces_a_good_copy() {
     let mut h = p.open();
     let own = p.transcript(S1, "good\n");
     let c = talk(&mut h, 1, S1, "hi", "ok");
+    std::thread::sleep(Duration::from_millis(20));
     fs::write(&own, "").unwrap();
     h.catch_up().unwrap();
+    let Reopen::Resume(file) = h.reopen(c, work()).unwrap() else { panic!() };
+    assert_eq!(fs::read_to_string(file).unwrap(), "good\n");
     fs::write(&own, "old").unwrap();
     let f = fs::OpenOptions::new().write(true).open(&own).unwrap();
     f.set_modified(SystemTime::now() - Duration::from_secs(9999)).unwrap();
     drop(f);
-    let Reopen::Resume(file) = h.reopen(c).unwrap() else { panic!() };
+    let Reopen::Resume(file) = h.reopen(c, work()).unwrap() else { panic!() };
     assert_eq!(fs::read_to_string(file).unwrap(), "good\n");
+}
+
+#[test]
+fn a_moved_chat_is_reopened_from_a_file() {
+    let p = Place::new("moved");
+    let mut h = p.open();
+    p.transcript(S1, "x");
+    let c = talk(&mut h, 1, S1, "hi", "ok");
+    let Reopen::Resume(file) = h.reopen(c, Path::new("/elsewhere")).unwrap() else { panic!() };
+    assert_eq!(fs::read_to_string(file).unwrap(), "x", "older versions of claude cannot find it by ID there");
+    h.begin(2, Some(c), Path::new("/elsewhere")).unwrap();
+    assert!(h.begin(3, Some(c), work()).is_err(), "two threads would write to one transcript");
+    h.record(2, E::Loaded { session: S1, version: "" }).unwrap();
+    h.record(2, E::Ended).unwrap();
+    assert_eq!(h.chat(c).unwrap().folder, Path::new("/elsewhere"));
+    assert_eq!(h.reopen(c, Path::new("/elsewhere")).unwrap(), Reopen::Resume(S1.into()));
+}
+
+/// Another program holds the database for longer than we wait.
+#[test]
+fn nothing_is_lost_when_saving_fails_for_a_while() {
+    let p = Place::new("fails");
+    let mut h = p.open();
+    let c = h.begin(1, None, work()).unwrap();
+    h.record(1, E::Said("hi")).unwrap();
+    h.record(1, E::Reply("On it.")).unwrap();
+    let other = rusqlite::Connection::open(p.0.join("history/history.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(h.record(1, E::Loaded { session: S1, version: "" }).is_err());
+    assert!(h.record(1, E::Tool { card: 1, name: "Write", details: "" }).is_err());
+    h.record(1, E::Reply("Fi")).unwrap();
+    h.record(1, E::Reply("ne.")).unwrap();
+    assert!(h.record(1, E::Ended).is_err());
+    assert_eq!(h.entries(c, None, 9).unwrap().len(), 1);
+    other.execute_batch("ROLLBACK").unwrap();
+    h.flush().unwrap();
+    let texts: Vec<_> = h.entries(c, None, 9).unwrap().into_iter().map(|e| e.text).collect();
+    assert_eq!(texts, ["hi", "On it.", "Write\n", "Fine."]);
+    assert!(h.record(1, E::Said("x")).is_err(), "it has ended");
+
+    p.transcript(S1, "x");
+    assert_eq!(h.reopen(c, work()).unwrap(), Reopen::Resume(S1.into()), "the session was saved too");
+
+    // A program that is reading keeps deleted text in the side file.
+    other.execute_batch("BEGIN; SELECT count(*) FROM chats").unwrap();
+    let d = h.delete(c).unwrap();
+    assert_eq!((d.threads, d.left.len()), (vec![1], 1));
+    other.execute_batch("COMMIT").unwrap();
+    assert!(h.catch_up().unwrap().is_empty() && h.delete(c).is_err());
 }
 
 #[test]
@@ -230,7 +303,7 @@ fn recovers_from_the_saved_text() {
     let p = Place::new("recovers");
     let mut h = p.open();
     let c = talk(&mut h, 1, S1, "What is 6 times 7?", "It is 42.");
-    let Reopen::Recover(words) = h.reopen(c).unwrap() else { panic!("there is no transcript") };
+    let Reopen::Recover(words) = h.reopen(c, work()).unwrap() else { panic!("there is no transcript") };
     assert!(words.contains("The person: What is 6 times 7?\n\nYou: It is 42."));
     // The new session belongs to the same chat, and is the one to resume next time.
     h.begin(2, Some(c), work()).unwrap();
@@ -240,7 +313,7 @@ fn recovers_from_the_saved_text() {
     h.record(2, E::Said(&"z".repeat(59_999))).unwrap();
     h.record(2, E::Said("the end")).unwrap();
     h.record(2, E::Ended).unwrap();
-    assert_eq!(h.reopen(c).unwrap(), Reopen::Resume(S2.into()));
+    assert_eq!(h.reopen(c, work()).unwrap(), Reopen::Resume(S2.into()));
     let words = h.recover(c).unwrap();
     assert!(words.contains("left out") && words.ends_with("the end\n\n") && !words.contains("42"));
     assert!(words.len() < 61_000);
@@ -258,8 +331,18 @@ fn deletes_every_copy() {
         p.write(&format!("home/file-history/{s}/a@v1"), secret);
         p.write(&format!("home/debug/{s}.txt"), secret);
         p.write(&format!("temp/-work/{s}/images/1.png"), secret);
+        p.write(&format!("temp/cache-break-state-{s}.json"), secret);
     }
-    let line = |s: &str| format!("{{\"display\":\"{secret}\",\"sessionId\":\"{s}\"}}\n");
+    // Two pastes: one only in the deleted chat, and one that the other chat uses too.
+    let paste = |n: u32, hash: &str| format!("\"{n}\":{{\"contentHash\":\"{hash}\"}}");
+    let line = |s: &str| {
+        let own = if s == S1 { "aa11" } else { "bb22" };
+        let pastes = [paste(1, "cc33"), paste(2, own)].join(",");
+        format!("{{\"display\":\"{secret}\",\"pastedContents\":{{{pastes}}},\"sessionId\":\"{s}\"}}\n")
+    };
+    for hash in ["aa11", "bb22", "cc33"] {
+        p.write(&format!("home/paste-cache/{hash}.txt"), "pasted");
+    }
     p.write("home/history.jsonl", &format!("{}broken {S1}\n{}{}", line(S1), line(S2), line(S1)));
     p.write("home/projects/-work/memory/MEMORY.md", "keep");
     let a = talk(&mut h, 1, S1, secret, secret);
@@ -277,7 +360,7 @@ fn deletes_every_copy() {
     assert!(
         h.chat(a).is_err() && h.entries(a, None, 9).unwrap().is_empty() && h.chat_of(1).unwrap().is_none()
     );
-    assert!(h.delete(a).is_err() && h.reopen(a).is_err() && h.recover(a).is_err());
+    assert!(h.delete(a).is_err() && h.reopen(a, work()).is_err() && h.recover(a).is_err());
     assert!(h.begin(4, Some(a), work()).is_err(), "a deleted chat cannot come back");
     assert!(!files(&p.0).iter().any(|f| f.to_string_lossy().contains(S1)));
     assert!(
@@ -291,9 +374,11 @@ fn deletes_every_copy() {
         fs::read_to_string(p.0.join("home/history.jsonl")).unwrap(),
         format!("broken {S1}\n{}", line(S2))
     );
-    assert_eq!(files(&p.0).iter().filter(|f| f.to_string_lossy().contains(S2)).count(), 8);
+    assert_eq!(files(&p.0).iter().filter(|f| f.to_string_lossy().contains(S2)).count(), 9);
+    let pastes = files(&p.0.join("home/paste-cache"));
+    assert!(pastes.len() == 2 && !pastes.iter().any(|f| f.ends_with("aa11.txt")));
     assert!(p.0.join("home/projects/-work/memory/MEMORY.md").exists());
-    assert_eq!(h.reopen(b).unwrap(), Reopen::Resume(S2.into()));
+    assert_eq!(h.reopen(b, work()).unwrap(), Reopen::Resume(S2.into()));
     assert_ne!(
         talk(&mut h, 5, "31111111-1111-4111-8111-111111111111", "x", "y"),
         a,
@@ -351,30 +436,50 @@ fn a_session_id_can_never_lead_outside() {
     h.begin(2, None, work()).unwrap();
     assert!(h.record(2, E::Loaded { session: S1, version: "" }).is_err(), "it belongs to the first chat");
     h.record(1, E::Ended).unwrap();
-    assert!(matches!(h.reopen(c).unwrap(), Reopen::Recover(_)));
+    assert!(matches!(h.reopen(c, work()).unwrap(), Reopen::Recover(_)));
 }
 
-#[cfg(unix)]
+/// A link to a folder. Windows has a kind that anyone may make.
+fn link(to: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    {
+        let (at, to) = (at.to_str().unwrap().replace('/', "\\"), to.to_str().unwrap().replace('/', "\\"));
+        let done = std::process::Command::new("cmd").args(["/c", "mklink", "/J", &at, &to]).status().unwrap();
+        assert!(done.success());
+    }
+}
+
 #[test]
 fn links_are_not_followed_and_files_are_private() {
-    use std::os::unix::fs::{symlink, PermissionsExt};
     let p = Place::new("links");
     let outside = p.write("outside/file", "keep");
     p.transcript(S1, "x");
     fs::create_dir_all(p.0.join("home/file-history")).unwrap();
-    symlink(outside.parent().unwrap(), p.0.join("home/file-history").join(S1)).unwrap();
+    link(outside.parent().unwrap(), &p.0.join("home/file-history").join(S1));
     let inner = p.0.join("home/projects/-work").join(S1);
     fs::create_dir_all(&inner).unwrap();
-    symlink(outside.parent().unwrap(), inner.join("link")).unwrap();
+    link(outside.parent().unwrap(), &inner.join("link"));
+    // The list of prompts can be a link too, and then the real one must change.
+    #[cfg(unix)]
+    let real = {
+        let real = p.write("synced/history.jsonl", &format!("{{\"sessionId\":\"{S1}\"}}\nother\n"));
+        std::os::unix::fs::symlink(&real, p.0.join("home/history.jsonl")).unwrap();
+        real
+    };
     let mut h = p.open();
     let c = talk(&mut h, 1, S1, "hi", "ok");
     let kept = files(&p.0.join("history"));
     assert!(!kept.iter().any(|f| f.ends_with("file")));
-    for f in kept {
-        assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o077, 0, "{f:?}");
+    #[cfg(unix)]
+    for f in kept.iter().map(PathBuf::as_path).chain([&*p.0.join("history")]) {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(f).unwrap().permissions().mode() & 0o077, 0, "{f:?}");
     }
-    assert_eq!(fs::metadata(p.0.join("history")).unwrap().permissions().mode() & 0o077, 0);
     assert!(h.delete(c).unwrap().left.is_empty());
+    #[cfg(unix)]
+    assert_eq!(fs::read_to_string(real).unwrap(), "other\n");
     assert!(outside.exists());
 }
 

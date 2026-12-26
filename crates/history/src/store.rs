@@ -1,8 +1,10 @@
 //! The database file.
 use crate::{Error, Result};
+use rusqlite::functions::FunctionFlags;
 use rusqlite::Connection;
 use std::path::Path;
 use std::time::Duration;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 /// Raise this and add a step in `open` when the tables change.
 const VERSION: i64 = 1;
@@ -24,7 +26,8 @@ CREATE TABLE sessions (
   id TEXT PRIMARY KEY,
   chat INTEGER NOT NULL REFERENCES chats,
   version TEXT NOT NULL,              -- of claude
-  used INTEGER NOT NULL
+  used INTEGER NOT NULL,
+  folder TEXT NOT NULL                -- where it ran last
 );
 CREATE INDEX sessions_chat ON sessions (chat);
 CREATE TABLE entries (
@@ -51,15 +54,25 @@ CREATE TRIGGER entries_changed AFTER UPDATE OF text ON entries BEGIN
 END;
 ";
 
+/// Text without capitals and accents, for comparing.
+pub fn fold(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
     let mut db = Connection::open(path)?;
-    db.busy_timeout(Duration::from_secs(5))?;
+    db.busy_timeout(Duration::from_secs(1))?;
     // With NORMAL, a power cut can undo the last moments but never damages the file.
     // secure_delete overwrites deleted text instead of only forgetting where it was.
     db.execute_batch(
         "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;
          PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;",
     )?;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    db.create_scalar_function("fold", 1, flags, |c| Ok(fold(c.get_raw(0).as_str()?)))?;
     let found: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if found > VERSION {
         return Err(Error("This chat history was saved by a newer version of the app.".into()));

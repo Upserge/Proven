@@ -51,14 +51,16 @@ pub enum Event<'a> {
     Said(&'a str),
     /// The next piece of the reply.
     Reply(&'a str),
-    /// `claude` asked to use a tool.
+    /// `claude` asked to use a tool. The card number tells apart requests that wait at the same time.
     Tool {
+        card: u64,
         name: &'a str,
         details: &'a str,
     },
-    /// The answer to that.
-    Answer {
-        allowed: bool,
+    /// What became of that request.
+    Answered {
+        card: u64,
+        answer: Answer,
     },
     TurnEnded,
     /// `claude` has exited.
@@ -66,13 +68,39 @@ pub enum Event<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Answer {
+    Allowed,
+    Denied,
+    /// `claude` took the request back, or ended before it was answered.
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     Said,
     Reply,
-    /// The first line is the tool's name and the rest is what it was asked to do.
-    Tool,
-    /// `allowed` or `denied`.
-    Answer,
+    /// The first line is the tool's name and the rest is what it was asked to do. Without an answer,
+    /// the app stopped before there was one.
+    Tool(Option<Answer>),
+}
+
+impl Kind {
+    fn number(self) -> i64 {
+        match self {
+            Self::Said => 0,
+            Self::Reply => 1,
+            Self::Tool(None) => 2,
+            Self::Tool(Some(Answer::Allowed)) => 3,
+            Self::Tool(Some(Answer::Denied)) => 4,
+            Self::Tool(Some(Answer::Cancelled)) => 5,
+        }
+    }
+
+    fn from(number: i64) -> Self {
+        let all = [Answer::Allowed, Answer::Denied, Answer::Cancelled].map(|a| Self::Tool(Some(a)));
+        let mut all = [Self::Said, Self::Reply].into_iter().chain(all);
+        all.find(|k| k.number() == number).unwrap_or(Self::Tool(None))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,10 +151,99 @@ const RECOVER: usize = 60_000;
 
 struct Running {
     chat: i64,
-    /// The reply being written: its entry once saved, and the whole text so far.
-    reply: Option<(Option<i64>, String)>,
-    unsaved: bool,
+    /// The session and version of `claude`, until they are saved.
+    session: Option<(Session, String)>,
+    /// Entries that are not saved yet or can still change, in the order they happened.
+    items: Vec<Item>,
+    /// The last entry is a reply that is still being written.
+    open: bool,
     saved: Instant,
+    /// `claude` has exited, but something could not be saved yet.
+    ended: bool,
+}
+
+struct Item {
+    /// The number of the entry once it is saved.
+    id: Option<i64>,
+    at: i64,
+    kind: Kind,
+    text: String,
+    /// The request that an answer can still arrive for.
+    card: Option<u64>,
+    unsaved: bool,
+}
+
+impl Running {
+    fn add(&mut self, kind: Kind, text: String, card: Option<u64>) {
+        self.items.push(Item { id: None, at: now(), kind, text, card, unsaved: true });
+    }
+
+    /// The reply that the next piece belongs to.
+    fn reply(&mut self) -> Option<&mut Item> {
+        self.items.last_mut().filter(|_| self.open)
+    }
+
+    /// Saves everything or nothing. After a failure it all stays here for the next try.
+    fn save(&mut self, db: &Connection) -> Result<()> {
+        let done = self.write(db);
+        self.saved = Instant::now(); // Also after a failure, so that not every piece tries again.
+        done
+    }
+
+    fn write(&mut self, db: &Connection) -> Result<()> {
+        let mut known = true;
+        if self.session.is_some() || self.items.iter().any(|i| i.unsaved) {
+            let t = db.unchecked_transaction()?;
+            if let Some((s, version)) = &self.session {
+                let q = "INSERT INTO sessions (id, chat, version, used, folder)
+                       SELECT ?1, id, ?3, ?4, folder FROM chats WHERE id = ?2
+                     ON CONFLICT (id) DO UPDATE SET version = ?3, used = ?4, folder = excluded.folder
+                       WHERE chat = ?2";
+                known = t.execute(q, (s.id(), self.chat, version, now()))? > 0;
+            }
+            let mut ids = Vec::new();
+            for i in &self.items {
+                ids.push(match i.id {
+                    Some(id) if i.unsaved => {
+                        t.execute(
+                            "UPDATE entries SET kind = ?, text = ? WHERE id = ?",
+                            (i.kind.number(), &i.text, id),
+                        )?;
+                        id
+                    }
+                    Some(id) => id,
+                    None => {
+                        t.execute(
+                            "INSERT INTO entries (chat, at, kind, text) VALUES (?, ?, ?, ?)",
+                            (self.chat, i.at, i.kind.number(), &i.text),
+                        )?;
+                        let id = t.last_insert_rowid();
+                        t.execute("UPDATE chats SET changed = ? WHERE id = ?", (i.at, self.chat))?;
+                        if i.kind == Kind::Said {
+                            let q = "UPDATE chats SET title = ? WHERE id = ? AND title = ''";
+                            t.execute(q, (title(&i.text), self.chat))?;
+                        }
+                        id
+                    }
+                });
+            }
+            t.commit()?;
+            self.session = None;
+            for (i, id) in self.items.iter_mut().zip(ids) {
+                (i.id, i.unsaved) = (Some(id), false);
+            }
+        }
+        let mut left = self.items.len();
+        self.items.retain(|i| {
+            left -= 1;
+            i.card.is_some() || (left == 0 && self.open)
+        });
+        if known {
+            Ok(())
+        } else {
+            Err(Error("This session already belongs to another chat.".into()))
+        }
+    }
 }
 
 pub struct History {
@@ -192,6 +309,9 @@ impl History {
     /// A thread started, for an earlier chat or a new one.
     pub fn begin(&mut self, thread: u64, chat: Option<ChatId>, folder: &Path) -> Result<ChatId> {
         let folder = text(folder)?;
+        if let Some(chat) = chat {
+            self.not_running(chat.0 as i64)?;
+        }
         let t = self.db.transaction()?;
         let id = match chat {
             Some(ChatId(id)) => {
@@ -210,70 +330,74 @@ impl History {
         };
         t.execute("INSERT INTO threads (id, chat) VALUES (?, ?)", (thread as i64, id))?;
         t.commit()?;
-        let r = Running { chat: id, reply: None, unsaved: false, saved: Instant::now() };
+        let (items, saved) = (Vec::new(), Instant::now());
+        let r = Running { chat: id, session: None, items, open: false, saved, ended: false };
         self.running.insert(thread, r);
         Ok(ChatId(id as u64))
     }
 
-    /// Saves what happened. After an error, the thread can carry on and later events are still saved.
+    /// Saves what happened. After an error the thread can carry on, and whatever was not saved is tried
+    /// again with the next event or `flush`.
     pub fn record(&mut self, thread: u64, e: Event) -> Result<()> {
-        let r = self.running.get_mut(&thread).ok_or_else(|| Error("This thread is not running.".into()))?;
-        let id = r.chat;
-        if let Event::Reply(piece) = e {
-            r.reply.get_or_insert_default().1.push_str(piece);
-            r.unsaved = true;
-            return if r.saved.elapsed() >= WAIT { save(&self.db, r) } else { Ok(()) };
-        }
-        // A reply that cannot be saved must not take the next event down with it.
-        let saved = save(&self.db, r);
-        if saved.is_ok() {
-            r.reply = None;
-        }
-        let done = match e {
-            Event::Reply(_) => Ok(()),
-            Event::Loaded { session, version } => self.loaded(id, session, version),
-            Event::Said(s) => self.add(id, Kind::Said, s).and_then(|()| {
-                self.db.execute("UPDATE chats SET title = ? WHERE id = ? AND title = ''", (title(s), id))?;
-                Ok(())
-            }),
-            Event::Tool { name, details } => self.add(id, Kind::Tool, &format!("{name}\n{details}")),
-            Event::Answer { allowed } => {
-                self.add(id, Kind::Answer, if allowed { "allowed" } else { "denied" })
+        let r = self.running.get_mut(&thread).filter(|r| !r.ended);
+        let r = r.ok_or_else(|| Error("This thread is not running.".into()))?;
+        let chat = r.chat;
+        let mut other = Ok(());
+        r.open &= matches!(e, Event::Reply(_));
+        match e {
+            Event::Reply(piece) => {
+                match r.reply() {
+                    Some(i) => {
+                        i.text.push_str(piece);
+                        i.unsaved = true;
+                    }
+                    None => r.add(Kind::Reply, piece.to_owned(), None),
+                }
+                r.open = true;
+                return if r.saved.elapsed() >= WAIT { r.save(&self.db) } else { Ok(()) };
             }
-            Event::TurnEnded => self.keep_transcripts(id),
+            Event::Said(s) => r.add(Kind::Said, s.to_owned(), None),
+            Event::Tool { card, name, details } => {
+                r.add(Kind::Tool(None), format!("{name}\n{details}"), Some(card));
+            }
+            Event::Answered { card, answer } => match r.items.iter_mut().find(|i| i.card == Some(card)) {
+                Some(i) => (i.kind, i.card, i.unsaved) = (Kind::Tool(Some(answer)), None, true),
+                None => other = Err(Error("There is no open request with this number.".into())),
+            },
+            Event::Loaded { session, version } => match Session::new(session) {
+                Some(s) => r.session = Some((s, version.to_owned())),
+                None => {
+                    let why = "claude gave a session ID in an unknown form, so this chat's transcript cannot be kept.";
+                    other = Err(Error(why.into()));
+                }
+            },
+            Event::TurnEnded => {}
+            Event::Ended => r.ended = true,
+        }
+        let saved = r.save(&self.db);
+        match e {
+            Event::TurnEnded => other = self.keep_transcripts(chat),
             Event::Ended => {
-                self.running.remove(&thread);
-                self.keep_transcripts(id).and_then(|()| files::remove(&self.working(id)))
+                if saved.is_ok() {
+                    self.running.remove(&thread);
+                }
+                other = self.keep_transcripts(chat).and_then(|()| files::remove(&self.working(chat)));
             }
-        };
-        saved.and(done)
-    }
-
-    /// Saves replies that are still only in memory. Call it when nothing has happened for a moment.
-    pub fn flush(&mut self) -> Result<()> {
-        self.running.values_mut().map(|r| save(&self.db, r)).fold(Ok(()), Result::and)
-    }
-
-    fn add(&self, chat: i64, kind: Kind, text: &str) -> Result<()> {
-        add(&self.db, chat, kind, text).map(drop)
-    }
-
-    fn loaded(&self, chat: i64, session: &str, version: &str) -> Result<()> {
-        let s = Session::new(session).ok_or_else(|| {
-            Error(
-                "claude gave a session ID in an unknown form, so this chat's transcript cannot be kept."
-                    .into(),
-            )
-        })?;
-        let done = self.db.execute(
-            "INSERT INTO sessions (id, chat, version, used) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (id) DO UPDATE SET version = ?3, used = ?4 WHERE chat = ?2",
-            (s.id(), chat, version, now()),
-        )?;
-        if done == 0 {
-            return Err(Error("This session already belongs to another chat.".into()));
+            _ => {}
         }
-        Ok(())
+        saved.and(other)
+    }
+
+    /// Saves what is still only in memory. Call it when nothing has happened for a moment.
+    pub fn flush(&mut self) -> Result<()> {
+        let mut all = Ok(());
+        self.running.retain(|_, r| {
+            let saved = r.save(&self.db);
+            let keep = saved.is_err() || !r.ended;
+            all = std::mem::replace(&mut all, Ok(())).and(saved);
+            keep
+        });
+        all
     }
 
     /// Chats, most recently used first.
@@ -306,12 +430,7 @@ impl History {
         )?;
         let before = before.map_or(i64::MAX, |b| b.min(i64::MAX as u64) as i64);
         let all = q.query_map((id.0 as i64, before, most), |r| {
-            let kind = match r.get(1)? {
-                0 => Kind::Said,
-                1 => Kind::Reply,
-                2 => Kind::Tool,
-                _ => Kind::Answer,
-            };
+            let kind = Kind::from(r.get(1)?);
             Ok(Entry { id: r.get::<_, i64>(0)? as u64, kind, at: time(r.get(2)?), text: r.get(3)? })
         })?;
         let mut all: Vec<_> = all.collect::<rusqlite::Result<_>>()?;
@@ -341,18 +460,20 @@ impl History {
             return Ok(vec![]);
         }
         // The index holds every three letters in a row, so shorter words need a slower look.
-        let (long, short): (Vec<_>, Vec<_>) = words.iter().partition(|w| w.chars().count() >= 3);
+        let (long, short): (Vec<_>, Vec<_>) = words.iter().partition(|w| store::fold(w).chars().count() >= 3);
         let quoted: Vec<_> = long.iter().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect();
-        let list = |w: &[&String]| serde_json::json!(w).to_string();
+        let list = |w: &[&String]| {
+            serde_json::json!(w.iter().map(|w| store::fold(w)).collect::<Vec<_>>()).to_string()
+        };
         let mut q = self.db.prepare(
             "SELECT chats.*, max(hits.entry) AS entry FROM (
                SELECT chat, max(id) AS entry FROM entries
                  WHERE (?1 = '' OR id IN (SELECT rowid FROM words WHERE words MATCH ?1))
-                 AND NOT EXISTS (SELECT 1 FROM json_each(?2) w WHERE instr(lower(text), lower(w.value)) = 0)
+                 AND NOT EXISTS (SELECT 1 FROM json_each(?2) w WHERE instr(fold(text), w.value) = 0)
                  GROUP BY chat
                UNION ALL
                SELECT id, NULL FROM chats
-                 WHERE NOT EXISTS (SELECT 1 FROM json_each(?3) w WHERE instr(lower(title), lower(w.value)) = 0)
+                 WHERE NOT EXISTS (SELECT 1 FROM json_each(?3) w WHERE instr(fold(title), w.value) = 0)
              ) hits JOIN chats ON chats.id = hits.chat
              WHERE NOT deleted GROUP BY chats.id ORDER BY changed DESC, chats.id DESC LIMIT ?4",
         )?;
@@ -376,8 +497,8 @@ impl History {
         Ok(found)
     }
 
-    /// How to continue this chat. Uses the transcript `claude` still has, or else our copy.
-    pub fn reopen(&mut self, id: ChatId) -> Result<Reopen> {
+    /// How to continue this chat in this folder. Uses the transcript `claude` still has, or else our copy.
+    pub fn reopen(&mut self, id: ChatId, folder: &Path) -> Result<Reopen> {
         self.chat(id)?;
         let chat = id.0 as i64;
         self.not_running(chat)?;
@@ -385,7 +506,10 @@ impl History {
             let up_to_date = self.keep(chat, s);
             let kept = self.kept(chat);
             let copy = kept.join(format!("{}.jsonl", s.id()));
-            let own = self.claude.transcript(s)?;
+            // Older versions of `claude` find a session by its ID only in the folder it ran in.
+            let q = "SELECT folder FROM sessions WHERE id = ?";
+            let moved = self.db.query_row(q, [s.id()], |r| r.get::<_, String>(0))? != text(folder)?;
+            let own = self.claude.transcript(s)?.filter(|_| !moved);
             if own.is_some_and(|own| files::changed(&own) >= files::changed(&copy)) {
                 return Ok(Reopen::Resume(s.id().to_owned()));
             }
@@ -421,10 +545,15 @@ impl History {
                 let part = match e.kind {
                     Kind::Said => format!("The person: {}\n\n", e.text),
                     Kind::Reply => format!("You: {}\n\n", e.text),
-                    Kind::Tool => {
-                        format!("(You asked to use {}.)\n\n", e.text.lines().next().unwrap_or("a tool"))
+                    Kind::Tool(answer) => {
+                        let answer = match answer {
+                            Some(Answer::Allowed) => "the person allowed it",
+                            Some(Answer::Denied) => "the person refused",
+                            Some(Answer::Cancelled) | None => "it was not answered",
+                        };
+                        let tool = e.text.lines().next().unwrap_or("a tool");
+                        format!("(You asked to use {tool}, and {answer}.)\n\n")
                     }
-                    Kind::Answer => format!("(The person's answer: {}.)\n\n", e.text),
                 };
                 let length = part.chars().count();
                 if size + length > RECOVER {
@@ -456,7 +585,9 @@ impl History {
             return Err(gone());
         }
         t.execute("DELETE FROM entries WHERE chat = ?", [id])?;
+        t.execute("UPDATE sessions SET folder = '' WHERE chat = ?", [id])?;
         t.commit()?;
+        self.running.retain(|_, r| r.chat != id);
         self.erase(id)
     }
 
@@ -485,10 +616,9 @@ impl History {
         let mut left = Vec::new();
         let mut paths = vec![self.kept(chat), self.working(chat)];
         for s in self.sessions(chat)? {
-            match self.claude.traces(&s) {
-                Ok(p) => paths.extend(p),
-                Err(e) => left.push(e.0),
-            }
+            let (found, unreadable) = self.claude.traces(&s);
+            paths.extend(found);
+            left.extend(unreadable.into_iter().map(|e| e.0));
             left.extend(self.claude.forget_prompts(&s).err().map(|e| e.0));
         }
         left.extend(paths.iter().filter_map(|p| files::remove(p).err()).map(|e| e.0));
@@ -496,19 +626,21 @@ impl History {
         let threads = q.query_map([chat], |r| r.get::<_, i64>(0))?;
         let threads = threads.map(|t| t.map(|t| t as u64)).collect::<rusqlite::Result<_>>()?;
         drop(q);
+        // The chat stays marked as deleted until its text is really gone from the database files too.
+        left.extend(store::settle(&self.db).err().map(|e| e.0));
         if left.is_empty() {
             let t = self.db.transaction()?;
             t.execute("DELETE FROM threads WHERE chat = ?", [chat])?;
             t.execute("DELETE FROM sessions WHERE chat = ?", [chat])?;
             t.execute("DELETE FROM chats WHERE id = ?", [chat])?;
             t.commit()?;
+            let _ = store::settle(&self.db); // Only numbers are left in the side file by now.
         }
-        store::settle(&self.db)?;
         Ok(Deleted { threads, left })
     }
 
     fn not_running(&self, chat: i64) -> Result<()> {
-        if self.running.values().any(|r| r.chat == chat) {
+        if self.running.values().any(|r| r.chat == chat && !r.ended) {
             return Err(Error("This chat is still running.".into()));
         }
         Ok(())
@@ -555,39 +687,14 @@ fn gone() -> Error {
     Error("This chat no longer exists.".into())
 }
 
-fn add(db: &Connection, chat: i64, kind: Kind, text: &str) -> Result<i64> {
-    let at = now();
-    let t = db.unchecked_transaction()?;
-    t.execute(
-        "INSERT INTO entries (chat, at, kind, text) VALUES (?, ?, ?, ?)",
-        (chat, at, kind as i64, text),
-    )?;
-    let id = t.last_insert_rowid();
-    t.execute("UPDATE chats SET changed = ? WHERE id = ?", (at, chat))?;
-    t.commit()?;
-    Ok(id)
-}
-
-fn save(db: &Connection, r: &mut Running) -> Result<()> {
-    if let (true, Some((id, text))) = (r.unsaved, &mut r.reply) {
-        match id {
-            Some(id) => {
-                db.prepare("UPDATE entries SET text = ? WHERE id = ?")?.execute((&*text, *id))?;
-            }
-            None => *id = Some(add(db, r.chat, Kind::Reply, text)?),
-        }
-        r.unsaved = false;
-        r.saved = Instant::now();
-    }
-    Ok(())
-}
-
 /// The part of a text around the first word that is found in it, on one line.
 fn around(text: &str, words: &[String]) -> String {
     const BEFORE: usize = 40;
     const ALL: usize = 160;
     let letters: Vec<char> = text.chars().collect();
-    let same = |a: char, b: char| a == b || a.to_lowercase().eq(b.to_lowercase());
+    let same = |a: char, b: char| {
+        a == b || store::fold(a.encode_utf8(&mut [0; 4])) == store::fold(b.encode_utf8(&mut [0; 4]))
+    };
     let find = |w: &String| {
         let w: Vec<char> = w.chars().collect();
         letters.windows(w.len()).position(|l| l.iter().zip(&w).all(|(a, b)| same(*a, *b)))

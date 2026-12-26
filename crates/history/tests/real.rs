@@ -102,7 +102,7 @@ fn reopen_after_cleanup_and_delete() {
 
     let (chat, first) = talk(&mut h, 1, None, None, "remember xylophone");
     let id = first.unwrap();
-    assert_eq!(h.reopen(chat).unwrap(), Reopen::Resume(id.clone()));
+    assert_eq!(h.reopen(chat, &work).unwrap(), Reopen::Resume(id.clone()));
 
     // What claude does after 30 days.
     std::fs::remove_dir_all(&projects).unwrap();
@@ -110,8 +110,9 @@ fn reopen_after_cleanup_and_delete() {
     assert_ne!(gone.as_ref(), Some(&id), "claude can no longer resume by ID");
 
     for (thread, say) in [(3, "marimba"), (4, "vibraphone")] {
-        let Reopen::Resume(file) = h.reopen(chat).unwrap() else { panic!("no copy") };
-        assert!(file.ends_with(".jsonl"));
+        // The second time it can be either: older versions go back to writing in their own folder.
+        let Reopen::Resume(file) = h.reopen(chat, &work).unwrap() else { panic!("no copy") };
+        assert!(thread == 4 || file.ends_with(".jsonl"));
         let (_, again) = talk(&mut h, thread, Some(chat), Some(file), say);
         assert_eq!(again.as_ref(), Some(&id), "the same session continues");
     }

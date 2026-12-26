@@ -3,7 +3,7 @@ use proven_core::project::{self, Action, Event};
 use proven_harness::session::{Options, Session, Update};
 use proven_harness::{locate, text, trust};
 use std::collections::BTreeSet;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::channel;
@@ -59,6 +59,9 @@ fn run() -> Result<(), String> {
     if found.is_empty() {
         println!("This folder's own settings do not start anything.");
     } else {
+        if found.iter().map(String::len).sum::<usize>() > trust::TOO_LONG {
+            return Err("This folder's own settings are too long to show and check. Look at its .claude folder and .mcp.json yourself.".into());
+        }
         println!("If you trust this folder, its settings will do the following:");
         for (i, f) in found.iter().enumerate() {
             print!("  {}.\n{}", i + 1, text::block("      ", f));
@@ -98,7 +101,6 @@ fn run() -> Result<(), String> {
     for input in rx {
         match input {
             Input::Typed(line) => {
-                reply.entered();
                 let line = line.trim();
                 let card = |p: &str| {
                     line.strip_prefix(p)
@@ -127,6 +129,10 @@ fn run() -> Result<(), String> {
             }
             Input::TypingEnded => session.close(),
             Input::Claude(u) => {
+                // Whatever the person has typed so far is on this line. Ours starts over it.
+                if std::io::stdout().is_terminal() {
+                    print!("\r");
+                }
                 if !matches!(u, Update::Text(_)) {
                     print!("{}", reply.end());
                 }
@@ -144,7 +150,7 @@ fn run() -> Result<(), String> {
                     Update::Text(t) => print!("{}", reply.add(&t)),
                     Update::Card { card, tool, details } => {
                         open.insert(card);
-                        println!("--- Card {card}: Claude wants to use {} ---\n{}--- y {card} to allow, n {card} to deny ---", text::short(&tool, 40), text::block("  ", &details));
+                        println!("--- Card {card}: Claude wants to use ---\n{}{}--- y {card} to allow, n {card} to deny ---", text::block("  ", &tool), text::block("  ", &details));
                     }
                     Update::CardGone { card } => {
                         if open.remove(&card) {

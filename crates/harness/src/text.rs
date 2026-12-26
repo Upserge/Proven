@@ -55,51 +55,61 @@ const WIDTH: usize = 76;
 
 /// Shows text from outside with a mark before every line, so that it cannot pass itself off as ours.
 /// Long lines are broken here, because a line that the terminal breaks would go on without the mark.
+/// Only whole lines come out: the person may be typing, so where the cursor is cannot be known, and
+/// half a line could be continued anywhere.
 pub struct Quote {
     mark: &'static str,
-    /// How far the cursor is along the line. 0 means that the next character starts a line.
-    column: usize,
+    line: String,
+    columns: usize,
 }
 
 impl Quote {
     pub fn new(mark: &'static str) -> Self {
-        Self { mark, column: 0 }
+        Self { mark, line: String::new(), columns: 0 }
     }
 
+    /// Takes the next part and returns the lines that are now complete.
     pub fn add(&mut self, s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
+        let mut out = String::new();
         for c in reveal(s).chars() {
             // Tabs vary in width, and characters outside plain English can be two columns wide.
-            let (c, wide) = match c {
-                '\t' => ("    ".to_string(), 4),
-                c => (c.to_string(), if c.is_ascii() { 1 } else { 2 }),
+            let wide = match c {
+                '\n' => {
+                    self.finish(&mut out);
+                    continue;
+                }
+                '\t' => 4,
+                c if c.is_ascii() => 1,
+                _ => 2,
             };
-            if self.column + wide > WIDTH && c != "\n" {
-                out.push('\n');
-                self.column = 0;
+            if self.mark.len() + self.columns + wide > WIDTH {
+                self.finish(&mut out);
             }
-            if self.column == 0 {
-                out.push_str(self.mark);
-                self.column = self.mark.len();
+            self.columns += wide;
+            if c == '\t' {
+                self.line.push_str("    ");
+            } else {
+                self.line.push(c);
             }
-            out.push_str(&c);
-            self.column = if c == "\n" { 0 } else { self.column + wide };
         }
         out
     }
 
-    /// Ends an unfinished line.
-    pub fn end(&mut self) -> &'static str {
-        if std::mem::take(&mut self.column) > 0 {
-            "\n"
-        } else {
-            ""
+    /// The last line, if it is not finished yet.
+    pub fn end(&mut self) -> String {
+        let mut out = String::new();
+        if !self.line.is_empty() {
+            self.finish(&mut out);
         }
+        out
     }
 
-    /// The person pressed Enter, so the terminal has already moved to a new line.
-    pub fn entered(&mut self) {
-        self.column = 0;
+    fn finish(&mut self, out: &mut String) {
+        out.push_str(self.mark);
+        out.push_str(&self.line);
+        out.push('\n');
+        self.line.clear();
+        self.columns = 0;
     }
 }
 
@@ -107,7 +117,7 @@ impl Quote {
 pub fn block(mark: &'static str, s: &str) -> String {
     let mut q = Quote::new(mark);
     let mut out = q.add(s);
-    out.push_str(q.end());
+    out.push_str(&q.end());
     out
 }
 

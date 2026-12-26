@@ -53,3 +53,17 @@ pub fn check(program: &Path, folder: &Path) -> Result<PathBuf, Problem> {
     }
     std::path::absolute(program).map_err(|_| Problem::NotFound)
 }
+
+/// The search path without entries that a project could fill: relative ones, which are looked up in
+/// the project folder, and ones inside it. `None` when nothing is left, because an empty search path
+/// means "the current folder" on some systems.
+pub fn safe_path(path: &std::ffi::OsStr, folder: &Path) -> Option<std::ffi::OsString> {
+    let folder = folder.canonicalize().ok()?;
+    let inside = |d: &Path| d.canonicalize().is_ok_and(|d| d.starts_with(&folder)) || d.starts_with(&folder);
+    let kept: Vec<_> = std::env::split_paths(path).filter(|d| d.is_absolute() && !inside(d)).collect();
+    if kept.is_empty() {
+        None
+    } else {
+        std::env::join_paths(kept).ok()
+    }
+}

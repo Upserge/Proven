@@ -1,6 +1,6 @@
 //! What a folder would make `claude` run by itself, shown before the folder is trusted.
 //! Anything not known to be harmless is listed, so a setting added to `claude` later is shown too.
-use crate::text::{line, short};
+use crate::text::line;
 use serde_json::Value;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -20,8 +20,9 @@ const HARMLESS: &[&str] = &[
 /// Files in `.claude` that hold only words, or that are read here one by one.
 const KNOWN: &[&str] = &[".gitignore", "CLAUDE.md", "settings.json", "settings.local.json"];
 
-/// The most of one setting that is shown, so that a huge one cannot push the others off the screen.
-const LONGEST: usize = 400;
+/// The most that a person can be expected to read. A longer list is refused, never cut: the part
+/// left out could be the part that matters.
+pub const TOO_LONG: usize = 20_000;
 
 /// Plain descriptions of everything found. An unreadable file is reported, not skipped.
 /// `claude` also uses some files from the folders above, so those are looked at too. `home` and the
@@ -33,7 +34,7 @@ pub fn scan(folder: &Path, home: Option<&Path>) -> Vec<String> {
         let mut here = Vec::new();
         look(f, &mut here);
         let place = if i == 0 { String::new() } else { format!("In {}: ", f.display()) };
-        found.extend(here.iter().map(|s| short(&line(&format!("{place}{s}")), LONGEST)));
+        found.extend(here.iter().map(|s| line(&format!("{place}{s}"))));
     }
     found
 }
@@ -57,7 +58,9 @@ fn look(folder: &Path, found: &mut Vec<String>) {
         for (key, v) in &settings {
             match (key.as_str(), v) {
                 ("hooks", Value::Object(hooks)) => {
-                    found.extend(hooks.iter().map(|(event, h)| format!("{name} runs on {event}: {h}")));
+                    for (event, h) in hooks {
+                        found.extend(each(h).map(|h| format!("{name} runs on {event}: {h}")));
+                    }
                 }
                 ("mcpServers", Value::Object(servers)) => {
                     let servers = servers.iter();
@@ -90,9 +93,16 @@ fn permissions(name: &str, p: &serde_json::Map<String, Value>, found: &mut Vec<S
         match key.as_str() {
             "deny" | "ask" => {}
             "allow" if v.as_array().is_some_and(Vec::is_empty) => {}
-            "allow" => found.push(format!("{name} lets Claude use these without asking: {v}")),
+            "allow" => {
+                found.extend(each(v).map(|v| format!("{name} lets Claude use this without asking: {v}")))
+            }
             "defaultMode" => found.push(format!("{name} sets the permission mode: {v}")),
             _ => found.push(format!("{name} sets permissions.{key}: {v}")),
         }
     }
+}
+
+/// The items of a list, or the value itself when it is not one.
+fn each(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice).iter()
 }

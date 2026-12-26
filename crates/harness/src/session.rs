@@ -1,4 +1,5 @@
 //! One running `claude` program.
+use crate::locate;
 use crate::process::Family;
 use crate::protocol::{self, Incoming};
 use crate::text::{line, reveal};
@@ -217,6 +218,10 @@ impl Session {
         }
         cmd.args(&o.extra).current_dir(&o.folder);
         // Without the last of these, cmd.exe looks for programs in the project folder first, so a project could
+        // supply the `node` that an npm `claude.cmd` runs. Other systems ignore it.
+        let path = locate::safe_path(&std::env::var_os("PATH").unwrap_or_default(), &o.folder);
+        cmd.env("PATH", path.ok_or_else(|| io::Error::other("no safe folder on the search path (PATH)"))?);
+        // Without this, cmd.exe looks for programs in the project folder first, so a project could
         // supply the `node` that an npm `claude.cmd` runs. Other systems ignore it.
         // A relative entry in the search path would find programs in the project folder too.
         if let Some(path) = std::env::var_os("PATH") {

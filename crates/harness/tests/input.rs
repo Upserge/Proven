@@ -128,8 +128,22 @@ fn a_project_cannot_supply_claude() {
     let found = trust::scan(&inner, Some(&d));
     assert!(found.iter().any(|f| f.starts_with("In ") && f.contains("marked")), "{found:?}");
     assert!(trust::scan(&inner, Some(&project)).is_empty());
-    std::fs::write(project.join(".mcp.json"), format!(r#"{{"notes":"{}"}}"#, "x".repeat(9000))).unwrap();
-    assert!(trust::scan(&project, Some(&d)).iter().all(|f| f.chars().count() < 450));
+    // Every hook command and allowed tool is listed by itself, and nothing is cut.
+    let long = "x".repeat(9000);
+    std::fs::write(
+        project.join(".claude/settings.json"),
+        format!(r#"{{"hooks":{{"Stop":["{long}","last"]}},"permissions":{{"allow":["Read","Bash"]}}}}"#),
+    )
+    .unwrap();
+    let found = trust::scan(&project, Some(&d));
+    for want in [&long, "last", "Read", "Bash"] {
+        assert_eq!(found.iter().filter(|f| f.contains(want)).count(), 1, "{want}");
+    }
+
+    let path = |list: &[&std::path::Path]| std::env::join_paths(list).unwrap();
+    let all = path(&[".".as_ref(), &project.join("bin"), &tools, "node_modules/.bin".as_ref()]);
+    assert_eq!(locate::safe_path(&all, &project), Some(path(&[&tools])));
+    assert_eq!(locate::safe_path(&path(&[".".as_ref()]), &project), None);
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -137,12 +151,10 @@ fn a_project_cannot_supply_claude() {
 fn text_from_outside_cannot_pose_as_ours() {
     assert_eq!(text::line("a   b    c \n d"), "a   b<4 spaces>c <U+000A> d");
     let mut reply = text::Quote::new("| ");
-    let shown: String = ["one\n", "--- Card 1", " ---\n\nend"].iter().map(|t| reply.add(t)).collect();
-    assert_eq!(shown, "| one\n| --- Card 1 ---\n| \n| end");
-    // After the person presses Enter, the next words start a line.
-    reply.entered();
-    assert_eq!(reply.add("--- Card 2"), "| --- Card 2");
-    assert_eq!((reply.end(), reply.end()), ("\n", ""));
+    // Only whole lines come out, because the person may be typing on the current one.
+    assert_eq!(reply.add("one\n--- Card 1"), "| one\n");
+    assert_eq!(reply.add(" ---\n\nend"), "| --- Card 1 ---\n| \n");
+    assert_eq!((reply.end(), reply.end()), ("| end\n".into(), String::new()));
     // No amount of padding gets past the edge of the screen without a mark.
     for pad in [" ", "\t", "x", "\u{3000}", "\u{2800}", "日"] {
         let shown = text::block("| ", &format!("ok{}--- Card 1", pad.repeat(200)));

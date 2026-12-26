@@ -151,8 +151,8 @@ const RECOVER: usize = 60_000;
 
 struct Running {
     chat: i64,
-    /// The session and version of `claude`, until they are saved.
-    session: Option<(Session, String)>,
+    /// The session, the version of `claude` and the time, until they are saved.
+    session: Option<(Session, String, i64)>,
     /// Entries that are not saved yet or can still change, in the order they happened.
     items: Vec<Item>,
     /// The last entry is a reply that is still being written.
@@ -194,12 +194,12 @@ impl Running {
         let mut known = true;
         if self.session.is_some() || self.items.iter().any(|i| i.unsaved) {
             let t = db.unchecked_transaction()?;
-            if let Some((s, version)) = &self.session {
+            if let Some((s, version, at)) = &self.session {
                 let q = "INSERT INTO sessions (id, chat, version, used, folder)
                        SELECT ?1, id, ?3, ?4, folder FROM chats WHERE id = ?2
                      ON CONFLICT (id) DO UPDATE SET version = ?3, used = ?4, folder = excluded.folder
                        WHERE chat = ?2";
-                known = t.execute(q, (s.id(), self.chat, version, now()))? > 0;
+                known = t.execute(q, (s.id(), self.chat, version, at))? > 0;
             }
             let mut ids = Vec::new();
             for i in &self.items {
@@ -310,7 +310,7 @@ impl History {
     pub fn begin(&mut self, thread: u64, chat: Option<ChatId>, folder: &Path) -> Result<ChatId> {
         let folder = text(folder)?;
         if let Some(chat) = chat {
-            self.not_running(chat.0 as i64)?;
+            self.at_rest(chat.0 as i64)?;
         }
         let t = self.db.transaction()?;
         let id = match chat {
@@ -365,7 +365,7 @@ impl History {
                 None => other = Err(Error("There is no open request with this number.".into())),
             },
             Event::Loaded { session, version } => match Session::new(session) {
-                Some(s) => r.session = Some((s, version.to_owned())),
+                Some(s) => r.session = Some((s, version.to_owned(), now())),
                 None => {
                     let why = "claude gave a session ID in an unknown form, so this chat's transcript cannot be kept.";
                     other = Err(Error(why.into()));
@@ -453,18 +453,16 @@ impl History {
     pub fn search(&self, words: &str, most: u32) -> Result<Vec<Found>> {
         let words: Vec<String> = words
             .split(|c: char| c.is_whitespace() || c.is_control())
+            .map(store::fold)
             .filter(|w| !w.is_empty())
-            .map(str::to_owned)
             .collect();
         if words.is_empty() {
             return Ok(vec![]);
         }
         // The index holds every three letters in a row, so shorter words need a slower look.
-        let (long, short): (Vec<_>, Vec<_>) = words.iter().partition(|w| store::fold(w).chars().count() >= 3);
+        let (long, short): (Vec<_>, Vec<_>) = words.iter().partition(|w| w.chars().count() >= 3);
         let quoted: Vec<_> = long.iter().map(|w| format!("\"{}\"", w.replace('"', "\"\""))).collect();
-        let list = |w: &[&String]| {
-            serde_json::json!(w.iter().map(|w| store::fold(w)).collect::<Vec<_>>()).to_string()
-        };
+        let list = |w: &[&String]| serde_json::json!(w).to_string();
         let mut q = self.db.prepare(
             "SELECT chats.*, max(hits.entry) AS entry FROM (
                SELECT chat, max(id) AS entry FROM entries
@@ -501,7 +499,7 @@ impl History {
     pub fn reopen(&mut self, id: ChatId, folder: &Path) -> Result<Reopen> {
         self.chat(id)?;
         let chat = id.0 as i64;
-        self.not_running(chat)?;
+        self.at_rest(chat)?;
         if let Some(s) = self.sessions(chat)?.first() {
             let up_to_date = self.keep(chat, s);
             let kept = self.kept(chat);
@@ -578,7 +576,7 @@ impl History {
     /// The text is gone from the history at once. A file that is in use is reported and tried again later.
     pub fn delete(&mut self, id: ChatId) -> Result<Deleted> {
         let id = id.0 as i64;
-        self.not_running(id)?;
+        self.at_rest(id)?;
         let t = self.db.transaction()?;
         let known = t.execute("UPDATE chats SET title = '', folder = '', deleted = 1 WHERE id = ?", [id])?;
         if known == 0 {
@@ -587,7 +585,6 @@ impl History {
         t.execute("DELETE FROM entries WHERE chat = ?", [id])?;
         t.execute("UPDATE sessions SET folder = '' WHERE chat = ?", [id])?;
         t.commit()?;
-        self.running.retain(|_, r| r.chat != id);
         self.erase(id)
     }
 
@@ -637,6 +634,16 @@ impl History {
             let _ = store::settle(&self.db); // Only numbers are left in the side file by now.
         }
         Ok(Deleted { threads, left })
+    }
+
+    /// Nothing is running this chat, and everything that happened in it is saved.
+    fn at_rest(&mut self, chat: i64) -> Result<()> {
+        self.not_running(chat)?;
+        for r in self.running.values_mut().filter(|r| r.chat == chat) {
+            r.save(&self.db)?;
+        }
+        self.running.retain(|_, r| r.chat != chat);
+        Ok(())
     }
 
     fn not_running(&self, chat: i64) -> Result<()> {

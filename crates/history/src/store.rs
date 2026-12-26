@@ -38,19 +38,20 @@ CREATE TABLE entries (
   text TEXT NOT NULL
 );
 CREATE INDEX entries_chat ON entries (chat);
+-- Holds fold(text). After a change to fold, it must be filled again, and not with 'rebuild'.
 CREATE VIRTUAL TABLE words USING fts5 (
-  text, content='entries', content_rowid='id', tokenize='trigram remove_diacritics 1'
+  text, content='entries', content_rowid='id', tokenize='trigram case_sensitive 1'
 );
 INSERT INTO words (words, rank) VALUES ('secure-delete', 1);
 CREATE TRIGGER entries_added AFTER INSERT ON entries BEGIN
-  INSERT INTO words (rowid, text) VALUES (new.id, new.text);
+  INSERT INTO words (rowid, text) VALUES (new.id, fold(new.text));
 END;
 CREATE TRIGGER entries_removed AFTER DELETE ON entries BEGIN
-  INSERT INTO words (words, rowid, text) VALUES ('delete', old.id, old.text);
+  INSERT INTO words (words, rowid, text) VALUES ('delete', old.id, fold(old.text));
 END;
 CREATE TRIGGER entries_changed AFTER UPDATE OF text ON entries BEGIN
-  INSERT INTO words (words, rowid, text) VALUES ('delete', old.id, old.text);
-  INSERT INTO words (rowid, text) VALUES (new.id, new.text);
+  INSERT INTO words (words, rowid, text) VALUES ('delete', old.id, fold(old.text));
+  INSERT INTO words (rowid, text) VALUES (new.id, fold(new.text));
 END;
 ";
 
@@ -59,7 +60,8 @@ pub fn fold(s: &str) -> String {
     if s.is_ascii() {
         return s.to_ascii_lowercase();
     }
-    s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+    // Put together again at the end, so that a Korean syllable counts as one letter.
+    s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).nfc().collect()
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -71,7 +73,8 @@ pub fn open(path: &Path) -> Result<Connection> {
         "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;
          PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;",
     )?;
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    let flags =
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS;
     db.create_scalar_function("fold", 1, flags, |c| Ok(fold(c.get_raw(0).as_str()?)))?;
     let found: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if found > VERSION {

@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 
 const S1: &str = "20ab8444-711c-4d93-97c5-c3b75056c268";
 const S2: &str = "11111111-1111-4111-8111-111111111111";
+const S3: &str = "31111111-1111-4111-8111-111111111111";
 
 /// A folder that is removed again, with a pretend `claude` home in it.
 struct Place(PathBuf);
@@ -128,12 +129,31 @@ fn saves_and_lists() {
 fn searches() {
     let p = Place::new("search");
     let mut h = p.open();
-    let a = talk(&mut h, 1, S1, "Größe of the PARSER table", "It is \"40\" wide, 100% sure_thing");
+    let a = talk(
+        &mut h,
+        1,
+        S1,
+        "Größe of the PARSER table",
+        "It is \"40\" wide, 100% sure_thing 한국 Καλημέρα всё",
+    );
     let b = talk(&mut h, 2, S2, "日本語のテキスト", "Hello there");
     let ids = |h: &History, q: &str| h.search(q, 10).unwrap().iter().map(|f| f.chat.id).collect::<Vec<_>>();
-    for q in
-        ["parser", "arse", "grosse OR", "table größe", "\"40\"", "40", "100%", "sure_", "of ta", "PARSER of"]
-    {
+    for q in [
+        "parser",
+        "arse",
+        "grosse OR",
+        "table größe",
+        "\"40\"",
+        "40",
+        "100%",
+        "sure_",
+        "of ta",
+        "PARSER of",
+        "한국",
+        "국",
+        "καλημερα",
+        "все",
+    ] {
         let want: &[ChatId] = if q == "grosse OR" { &[] } else { &[a] };
         assert_eq!(ids(&h, q), want, "{q}");
     }
@@ -156,7 +176,7 @@ fn searches() {
     }
     assert_eq!(ids(&h, "ö\u{308}\u{308}ß"), [a], "extra accents do not make a word longer");
     let long = format!("{} needle {}", "x ".repeat(5000), "y ".repeat(5000));
-    talk(&mut h, 3, "31111111-1111-4111-8111-111111111111", &long, "ok");
+    talk(&mut h, 3, S3, &long, "ok");
     let around = h.search("needle", 10).unwrap()[0].entry.clone().unwrap().1;
     assert!(
         around.contains("needle") && around.starts_with('…') && around.ends_with('…') && around.len() < 200
@@ -298,6 +318,45 @@ fn nothing_is_lost_when_saving_fails_for_a_while() {
     assert!(h.catch_up().unwrap().is_empty() && h.delete(c).is_err());
 }
 
+/// What could not be saved when a thread ended is saved before anything else happens to its chat.
+#[test]
+fn a_chat_that_could_not_be_saved_can_still_be_deleted_and_reopened() {
+    let p = Place::new("unsaved");
+    let mut h = p.open();
+    let other = rusqlite::Connection::open(p.0.join("history/history.db")).unwrap();
+    let end = |h: &mut History, thread, session: &str| {
+        let c = h.begin(thread, None, work()).unwrap();
+        p.transcript(session, "x");
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(h.record(thread, E::Loaded { session, version: "" }).is_err());
+        assert!(h.record(thread, E::Ended).is_err());
+        assert!(h.delete(c).is_err() && h.reopen(c, work()).is_err());
+        other.execute_batch("ROLLBACK").unwrap();
+        c
+    };
+    let c = end(&mut h, 1, S1);
+    assert_eq!(h.reopen(c, work()).unwrap(), Reopen::Resume(S1.into()));
+    let c = end(&mut h, 2, S2);
+    assert!(h.delete(c).unwrap().left.is_empty());
+    assert!(!files(&p.0).iter().any(|f| f.to_string_lossy().contains(S2)));
+}
+
+#[test]
+fn a_wrong_clock_does_not_stop_copying() {
+    let p = Place::new("clock");
+    let mut h = p.open();
+    let own = p.transcript(S1, "one\n");
+    let f = fs::OpenOptions::new().write(true).open(&own).unwrap();
+    f.set_modified(SystemTime::now() + Duration::from_secs(99_999)).unwrap();
+    drop(f);
+    let c = talk(&mut h, 1, S1, "hi", "ok");
+    fs::write(&own, "one\ntwo\n").unwrap();
+    assert!(h.catch_up().unwrap().is_empty());
+    fs::remove_file(&own).unwrap();
+    let Reopen::Resume(file) = h.reopen(c, work()).unwrap() else { panic!() };
+    assert_eq!(fs::read_to_string(file).unwrap(), "one\ntwo\n");
+}
+
 #[test]
 fn recovers_from_the_saved_text() {
     let p = Place::new("recovers");
@@ -345,6 +404,12 @@ fn deletes_every_copy() {
     }
     p.write("home/history.jsonl", &format!("{}broken {S1}\n{}{}", line(S1), line(S2), line(S1)));
     p.write("home/projects/-work/memory/MEMORY.md", "keep");
+    // Folders for a project whose path leads through the first session's temporary folder.
+    let shared = [
+        format!("home/projects/-tmp-{S1}-scratchpad/{S3}.jsonl"),
+        format!("temp/-tmp-{S1}-scratchpad/{S3}/images/1.png"),
+    ];
+    let shared = shared.map(|name| p.write(&name, "keep"));
     let a = talk(&mut h, 1, S1, secret, secret);
     h.begin(2, Some(a), work()).unwrap();
     h.record(2, E::Said(secret)).unwrap();
@@ -362,7 +427,9 @@ fn deletes_every_copy() {
     );
     assert!(h.delete(a).is_err() && h.reopen(a, work()).is_err() && h.recover(a).is_err());
     assert!(h.begin(4, Some(a), work()).is_err(), "a deleted chat cannot come back");
-    assert!(!files(&p.0).iter().any(|f| f.to_string_lossy().contains(S1)));
+    assert!(shared.iter().all(|f| f.exists()), "they belong to another session");
+    shared.iter().for_each(|f| fs::remove_file(f).unwrap());
+    assert!(!files(&p.0).iter().any(|f| f.is_file() && f.to_string_lossy().contains(S1)));
     assert!(
         !holds(&p.0.join("history/history.db"), secret)
             && !holds(&p.0.join("history/history.db-wal"), secret)
@@ -379,11 +446,7 @@ fn deletes_every_copy() {
     assert!(pastes.len() == 2 && !pastes.iter().any(|f| f.ends_with("aa11.txt")));
     assert!(p.0.join("home/projects/-work/memory/MEMORY.md").exists());
     assert_eq!(h.reopen(b, work()).unwrap(), Reopen::Resume(S2.into()));
-    assert_ne!(
-        talk(&mut h, 5, "31111111-1111-4111-8111-111111111111", "x", "y"),
-        a,
-        "numbers are not reused"
-    );
+    assert_ne!(talk(&mut h, 5, S3, "x", "y"), a, "numbers are not reused");
 }
 
 /// A file that cannot be removed: on Windows because it is open, elsewhere because of its folder.

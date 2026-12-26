@@ -1,7 +1,7 @@
 //! Copying and removing files without ever leaving a half-written one in place of a good one.
 use crate::{at, Result};
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -67,16 +67,35 @@ impl Drop for Partial<'_> {
     }
 }
 
+fn begins_with(f: &mut File, start: &Path) -> Result<bool> {
+    let mut start_file = File::open(start).map_err(at(start))?;
+    let (mut a, mut b) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    loop {
+        let n = start_file.read(&mut a).map_err(at(start))?;
+        if n == 0 {
+            return Ok(true);
+        }
+        f.read_exact(&mut b[..n]).map_err(at(start))?;
+        if a[..n] != b[..n] {
+            return Ok(false);
+        }
+    }
+}
+
 /// Copies one file, unless the copy already matches or is newer.
 pub fn copy(from: &Path, to: &Path) -> Result<()> {
     let mut f = File::open(from).map_err(at(from))?;
     let m = f.metadata().map_err(at(from))?;
     let when = m.modified().map_err(at(from))?;
     if let Ok(old) = fs::metadata(to) {
-        let same = old.modified().is_ok_and(|t| t > when || (t == when && old.len() == m.len()));
-        if same || m.len() == 0 {
+        let time = old.modified().map_err(at(to))?;
+        let same = time == when && old.len() == m.len();
+        // When the clock was wrong, a longer file that begins with the whole copy is still the newer one.
+        let older = time > when && !(m.len() > old.len() && begins_with(&mut f, to)?);
+        if same || older || m.len() == 0 {
             return Ok(());
         }
+        f.rewind().map_err(at(from))?;
     }
     // The time is what tells later whether the original has changed since.
     Partial::write(to, &mut f, Some(when))?.finish()

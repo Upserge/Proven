@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 pub struct Claude {
     /// Usually `.claude` in the person's home folder.
     pub home: PathBuf,
-    /// Its folder for temporary files, which can hold images from a chat.
+    /// Its folder for temporary files, which can hold images from a chat. On Linux and macOS its name
+    /// has the person's user number in it. `usual` takes that from the owner of the home folder.
     pub temp: Option<PathBuf>,
 }
 
@@ -48,19 +49,28 @@ impl Claude {
     /// Everything named after this session: transcripts, helper agents, saved edits, images. Also what
     /// kept some folder from being searched.
     pub(crate) fn traces(&self, s: &Session) -> (Vec<PathBuf>, Vec<Error>) {
-        let (mut found, mut unreadable) = (Vec::new(), Vec::new());
-        let mut look = |folder: &Path| {
-            let inside = files::list(folder).unwrap_or_else(|e| {
+        let mut unreadable = Vec::new();
+        let mut list = |folder: &Path| {
+            files::list(folder).unwrap_or_else(|e| {
                 unreadable.push(e);
                 Vec::new()
-            });
-            let (ours, others): (Vec<_>, Vec<_>) = inside.into_iter().partition(|p| s.names(p));
-            found.extend(ours);
-            others
+            })
         };
-        for root in [Some(&self.home), Some(&self.home.join("projects")), self.temp.as_ref()] {
-            for folder in root.map(|r| look(r)).unwrap_or_default() {
-                look(&folder);
+        let mut found = Vec::new();
+        let projects = self.home.join("projects");
+        for root in [Some(&self.home), Some(&projects), self.temp.as_ref()].into_iter().flatten() {
+            for p in list(root) {
+                if p == projects {
+                    continue;
+                }
+                if p.is_dir() {
+                    // Folders at this level are shared. One can still have the ID in its name, because
+                    // it is named after a project's path, and that path can lead through a session's
+                    // own temporary folder. So only what is inside counts.
+                    found.extend(list(&p).into_iter().filter(|p| s.names(p)));
+                } else if s.names(&p) {
+                    found.push(p);
+                }
             }
         }
         (found, unreadable)

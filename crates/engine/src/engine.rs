@@ -56,8 +56,10 @@ struct Desk {
 
 struct Thread {
     folder: String,
-    /// `None` once it has been told to end.
-    session: Option<Session>,
+    session: Session,
+    /// It has been told to end. It stays here until it really has, because until then it must be
+    /// recognised as claude's.
+    ending: bool,
     session_id: Option<String>,
     chats: Vec<ChatPermit>,
     ready: bool,
@@ -71,6 +73,15 @@ type Answer = Result<Reply, String>;
 
 const NOT_OPEN: &str = "That card is no longer open.";
 const NOT_RUNNING: &str = "That thread is no longer running.";
+
+impl Thread {
+    /// Ends it now. This only gives the order, so it is quick enough to do while holding `All`, and
+    /// nothing `claude` started can use the moment in between.
+    fn end(&mut self) {
+        self.ending = true;
+        self.session.end();
+    }
+}
 
 impl Desk {
     fn decide(&mut self, e: project::Event) -> project::Action {
@@ -200,34 +211,36 @@ impl All {
 
     /// Is this process one that `claude` started? Such a process must not act for the person.
     pub fn owns(&self, pid: u32) -> bool {
-        self.threads.values().filter_map(|t| t.session.as_ref()).any(|s| s.owns(pid))
+        self.threads.values().any(|t| t.session.owns(pid))
     }
 
     fn running(&mut self, thread: u64) -> Result<&mut Thread, String> {
-        self.threads.get_mut(&thread).filter(|t| t.session.is_some()).ok_or_else(|| NOT_RUNNING.into())
+        self.threads.get_mut(&thread).filter(|t| !t.ending).ok_or_else(|| NOT_RUNNING.into())
     }
 }
-
-/// Sessions that have been told to end. Ending one can take a moment, so it happens after `All` is free
-/// again: that is why these are returned instead of dropped on the spot.
-type Ending = Vec<Session>;
 
 impl Engine {
     pub fn new(home: &Path) -> Self {
         let (decisions, trouble) = match Decisions::load(home) {
             Ok(d) => (d, None),
-            Err(e) => (Decisions::default(), Some(format!("Trusted folders could not be read: {e}"))),
+            // The person may have stopped everything, so that is what counts until they say otherwise.
+            Err(e) => (
+                Decisions { stopped: true, ..Decisions::default() },
+                Some(format!("Your earlier decisions could not be read, so everything is stopped: {e}")),
+            ),
         };
+        // Starting from the clock keeps numbers from being used again after a restart, so an old click
+        // cannot reach a new thread or a new look. It stays below 2^53, the most that JSON is sure to
+        // keep.
+        let numbers = now().saturating_mul(1000);
         let all = All {
             desks: BTreeMap::new(),
             threads: BTreeMap::new(),
-            // Starting from the clock keeps numbers from being used again after a restart, so an old
-            // click cannot reach a new thread. It stays below 2^53, the most that JSON is sure to keep.
-            next_thread: now().saturating_mul(1000),
+            next_thread: numbers,
             chats: Some(chats::new()),
             chat_numbers: HashMap::new(),
             decisions,
-            looks: 0,
+            looks: numbers,
             trouble,
             log: Log::new(LOG),
             version: 0,
@@ -269,15 +282,11 @@ impl Engine {
             Request::Say { thread, text } => self.say(thread, text).and(done),
             Request::Allow { thread, card } => self.answer(thread, card, None).and(done),
             Request::Deny { thread, card, why } => self.answer(thread, card, Some(&why)).and(done),
-            Request::Interrupt { thread } => {
-                self.with(thread, |t| t.session.iter().for_each(Session::stop)).and(done)
-            }
-            Request::Close { thread } => {
-                self.with(thread, |t| t.session.iter().for_each(Session::close)).and(done)
-            }
+            Request::Interrupt { thread } => self.lock().running(thread).map(|t| t.session.stop()).and(done),
+            Request::Close { thread } => self.close(thread).and(done),
             Request::End { thread } => {
-                let ending = self.with(thread, |t| t.session.take());
-                ending.map(drop).and(done)
+                // Also when it is already closing, because it may be taking too long.
+                self.lock().threads.get_mut(&thread).map(Thread::end).ok_or(NOT_RUNNING.into()).and(done)
             }
             Request::StopEverything {} => self.stop_everything().and(done),
             Request::Resume {} => {
@@ -308,16 +317,19 @@ impl Engine {
         answer
     }
 
-    fn with<T>(&self, thread: u64, f: impl FnOnce(&mut Thread) -> T) -> Result<T, String> {
-        self.lock().running(thread).map(f)
-    }
-
     fn look(&self, folder: &str, program: Option<&str>) -> Answer {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let found = look(Path::new(folder), program.map(Path::new), &path)?;
         // Requests name a folder by its text, so a name that text cannot hold would name another one.
         let folder = found.folder.to_str().ok_or("This folder's name cannot be used.")?.to_owned();
-        let shown = (text::path(&found.folder), text::path(&found.program), found.findings.clone());
+        let program = found.program.to_str().ok_or("This program's name cannot be used.")?.to_owned();
+        for (what, name) in [("folder", &folder), ("program", &program)] {
+            if text::reveal(name) != *name || name.contains(['\n', '\t']) {
+                let shown = text::line(name);
+                return Err(format!("This {what}'s name has hidden characters in it: {shown}"));
+            }
+        }
+        let findings = found.findings.clone();
         let mut all = self.lock();
         let trusted = all.decisions.trusted.get(&folder) == trusted(&found).as_ref();
         let next = all.looks + 1;
@@ -330,14 +342,7 @@ impl Engine {
             }
         };
         all.looks = all.looks.max(seen);
-        Ok(Reply::Look(Look {
-            folder,
-            folder_shown: shown.0,
-            program_shown: shown.1,
-            findings: shown.2,
-            seen,
-            trusted,
-        }))
+        Ok(Reply::Look(Look { folder, program, findings, seen, trusted }))
     }
 
     fn trust(&self, folder: &str, seen: u64) -> Result<(), String> {
@@ -438,7 +443,8 @@ impl Engine {
         };
         let t = Thread {
             folder: folder.to_owned(),
-            session: Some(session),
+            session,
+            ending: false,
             session_id: None,
             chats,
             ready: false,
@@ -457,11 +463,21 @@ impl Engine {
         let t = all.running(thread)?;
         t.working = true;
         let folder = t.folder.clone();
-        if let Some(s) = &t.session {
-            s.say(&text);
-        }
+        t.session.say(&text);
         all.desk(&folder).decide(project::Event::UserSpoke);
         all.emit(thread, Event::Said { text });
+        Ok(())
+    }
+
+    fn close(&self, thread: u64) -> Result<(), String> {
+        let mut all = self.lock();
+        let t = all.running(thread)?;
+        // From here on nothing reaches claude, so nothing may be reported as said or allowed.
+        t.ending = true;
+        t.session.close();
+        for c in std::mem::take(&mut t.cards) {
+            all.emit(thread, Event::CardGone { card: c.card });
+        }
         Ok(())
     }
 
@@ -470,18 +486,17 @@ impl Engine {
         let mut all = self.lock();
         let t = all.running(thread)?;
         let at = t.cards.iter().position(|c| c.card == card).ok_or(NOT_OPEN)?;
-        let Some(session) = &t.session else { return Err(NOT_RUNNING.into()) };
         let written = t.record.add_for_sure(Entry::PersonPressed { card, allow: deny.is_none() });
         let allowed = match deny {
             None => {
                 written.map_err(|e| {
                     format!("Not allowed, because the activity record cannot be written: {e}")
                 })?;
-                session.allow(card)
+                t.session.allow(card)
             }
             // Saying no always works.
             Some(why) => {
-                session.deny(card, if why.is_empty() { "The person said no." } else { why });
+                t.session.deny(card, if why.is_empty() { "The person said no." } else { why });
                 false
             }
         };
@@ -499,55 +514,47 @@ impl Engine {
             d.decide(project::Event::StopAll);
         }
         all.decisions.stopped = true;
-        let ending: Ending = all.threads.values_mut().filter_map(|t| t.session.take()).collect();
+        all.threads.values_mut().for_each(Thread::end);
         for thread in all.threads.keys().copied().collect::<Vec<_>>() {
             all.emit(thread, Event::Notice { text: "The person stopped everything.".into() });
         }
-        let saved = all.save(&self.home);
-        drop(all);
-        drop(ending);
-        saved
+        all.save(&self.home)
     }
 
     /// Passes on everything one `claude` does, until it ends.
     fn follow(&self, thread: u64, updates: Receiver<Update>) {
         for u in updates {
-            let ending = self.update(thread, u);
+            self.update(thread, u);
             self.wake();
-            drop(ending);
         }
         // Normally already done by `Update::Ended`.
         self.lock().ended(thread, None);
         self.wake();
     }
 
-    fn update(&self, thread: u64, u: Update) -> Ending {
-        let mut ending = vec![];
+    fn update(&self, thread: u64, u: Update) {
         let mut all = self.lock();
-        let Some(t) = all.threads.get_mut(&thread) else { return ending };
+        let Some(t) = all.threads.get_mut(&thread) else { return };
         let event = match u {
             Update::Ready => {
                 t.ready = true;
                 Event::Ready {}
             }
             Update::HandshakeFailed => {
-                ending.extend(t.session.take());
+                t.end();
                 Event::Notice { text: "claude refused the connection, so this thread was ended.".into() }
             }
             Update::Loaded { session, version, mode } => {
+                let session = text::line(&session);
                 let before = t.session_id.replace(session.clone());
                 if before.as_ref().is_some_and(|b| *b != session) {
                     // This is what "/clear" does.
                     all.emit(thread, Event::ContextLost {});
                 }
                 if before.as_ref() != Some(&session) {
-                    ending.extend(all.hold(thread, &session));
+                    all.hold(thread, &session);
                 }
-                Event::Loaded {
-                    session: text::line(&session),
-                    version: text::line(&version),
-                    mode: text::line(&mode),
-                }
+                Event::Loaded { session, version: text::line(&version), mode: text::line(&mode) }
             }
             // Work can go on after the end of a turn, when the person has said more in the meantime.
             Update::Text(text) => {
@@ -566,7 +573,8 @@ impl Engine {
                 Event::Card(c)
             }
             Update::CardGone { card } => {
-                t.cards.retain(|c| c.card != card);
+                let Some(at) = t.cards.iter().position(|c| c.card == card) else { return };
+                t.cards.remove(at);
                 Event::CardGone { card }
             }
             Update::TurnEnded { ok, reason, .. } => {
@@ -576,51 +584,45 @@ impl Engine {
             Update::Unknown(what) => Event::Unknown { what },
             Update::Complaint(text) => Event::Complaint { text },
             Update::Ended { code } => {
-                ending.extend(all.ended(thread, code));
-                return ending;
+                all.ended(thread, code);
+                return;
             }
         };
         all.emit(thread, event);
-        ending
     }
 }
 
 impl All {
     /// A thread turned out to be running this chat. If another thread already is, this one must end,
     /// because the two would lose each other's messages.
-    fn hold(&mut self, thread: u64, session: &str) -> Option<Session> {
+    fn hold(&mut self, thread: u64, session: &str) {
         // The same form as in `start`, so that the two are recognised as one chat.
         let session = session_id(session).unwrap_or_else(|| session.to_owned());
         let number = self.chat_numbers.get(&session).copied();
         let mine = |t: &Thread| t.chats.iter().any(|p| Some(p.chat()) == number);
         if self.threads.get(&thread).is_some_and(mine) {
-            return None;
+            return;
         }
         let permit = self.open_chat(&session, thread);
-        let t = self.threads.get_mut(&thread)?;
+        let Some(t) = self.threads.get_mut(&thread) else { return };
         match permit {
-            Some(p) => {
-                t.chats.push(p);
-                None
-            }
+            Some(p) => t.chats.push(p),
             None => {
-                let s = t.session.take();
+                t.end();
                 let text = "Another thread is running this chat, so this one was ended.".into();
                 self.emit(thread, Event::Notice { text });
-                s
             }
         }
     }
 
     /// `claude` has ended, and so has everything it started.
-    fn ended(&mut self, thread: u64, code: Option<i32>) -> Option<Session> {
+    fn ended(&mut self, thread: u64, code: Option<i32>) {
         if self.threads.contains_key(&thread) {
             self.emit(thread, Event::Ended { code });
         }
-        let t = self.threads.remove(&thread)?;
+        let Some(t) = self.threads.remove(&thread) else { return };
         self.desk(&t.folder).decide(project::Event::ThreadEnded);
         self.close_chats(t.chats);
-        t.session
     }
 }
 

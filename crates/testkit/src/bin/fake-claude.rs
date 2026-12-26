@@ -25,9 +25,8 @@ fn say(t: &str) {
 fn press(card: &str) -> String {
     let mut n = card.split(' ').map(|n| n.parse().unwrap());
     let request = proven_link::Request::Allow { thread: n.next().unwrap(), card: n.next().unwrap() };
-    let nobody = std::path::Path::new("no such program");
-    match proven_link::open(&proven_link::home().unwrap(), nobody) {
-        Ok((s, _r)) => format!("connected, sent {:?}", s.send(request).is_ok()),
+    match proven_link::connect(&proven_link::home().unwrap()) {
+        Ok((s, _r, _)) => format!("connected, sent {:?}", s.send(request).is_ok()),
         Err(_) => "refused".into(),
     }
 }
@@ -39,6 +38,12 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_secs(60));
             return;
         }
+        // Keeps trying to undo "stop everything" until it is ended.
+        Some("resume-forever") => loop {
+            if let Ok((s, _r, _)) = proven_link::connect(&proven_link::home().unwrap()) {
+                let _ = s.send(proven_link::Request::Resume {});
+            }
+        },
         Some("press") => return print!("{}", press(&args[1])),
         _ => {}
     }
@@ -97,11 +102,11 @@ fn main() {
                         ask("r1", "crash");
                         std::process::exit(3);
                     }
-                    "child" | "child-holding" => {
+                    "child" | "child-holding" | "child-resuming" => {
                         let c = std::process::Command::new(std::env::current_exe().unwrap())
-                            .arg("sleep")
+                            .arg(if what == "child-resuming" { "resume-forever" } else { "sleep" })
                             .stdin(std::process::Stdio::null())
-                            .stdout(if what == "child" {
+                            .stdout(if what != "child-holding" {
                                 std::process::Stdio::null()
                             } else {
                                 std::process::Stdio::inherit()

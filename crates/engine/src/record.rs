@@ -31,25 +31,34 @@ pub fn now() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-pub struct Record(File);
+pub struct Record {
+    file: File,
+    /// The last line may be incomplete, because writing it failed.
+    torn: bool,
+}
 
 impl Record {
     pub fn new(home: &Path, thread: u64) -> io::Result<Self> {
         let folder = home.join("record");
         private_folder(&folder)?;
         let at = folder.join(format!("{thread}.jsonl"));
-        Ok(Self(private_file(OpenOptions::new().append(true).create_new(true), &at)?))
+        Ok(Self { file: private_file(OpenOptions::new().append(true).create_new(true), &at)?, torn: false })
     }
 
     pub fn add(&mut self, what: Entry) -> io::Result<()> {
-        let mut line = serde_json::to_vec(&Line { at: now(), what })?;
+        // Keeps this line readable when the one before it is not.
+        let mut line = if self.torn { vec![b'\n'] } else { vec![] };
+        serde_json::to_writer(&mut line, &Line { at: now(), what })?;
         line.push(b'\n');
-        self.0.write_all(&line)
+        self.torn = true;
+        self.file.write_all(&line)?;
+        self.torn = false;
+        Ok(())
     }
 
     /// Returns once the line is really on the disk.
     pub fn add_for_sure(&mut self, what: Entry) -> io::Result<()> {
         self.add(what)?;
-        self.0.sync_data()
+        self.file.sync_data()
     }
 }

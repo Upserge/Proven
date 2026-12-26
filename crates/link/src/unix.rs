@@ -63,11 +63,10 @@ fn peer(s: &UnixStream) -> io::Result<(u32, u32)> {
     Err(io::Error::other("this system is not supported yet"))
 }
 
-/// Does this process belong to the person running this program?
-pub fn same_person(pid: u32) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    // SAFETY: a plain system call that cannot fail.
-    std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == unsafe { libc::geteuid() })
+/// The folder of the program that a process runs. An error if the process has ended.
+pub fn program_folder(pid: u32) -> io::Result<PathBuf> {
+    let program = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+    program.parent().map(Path::to_path_buf).ok_or_else(|| io::Error::other("no folder"))
 }
 
 impl Read for Conn {

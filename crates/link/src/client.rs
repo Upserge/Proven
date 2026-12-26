@@ -1,5 +1,5 @@
 //! The window's end.
-use crate::{Ask, Conn, Hello, Message, Request, VERSION};
+use crate::{system, Ask, Conn, Hello, Message, Request, VERSION};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -105,6 +105,9 @@ pub fn open(home: &Path, program: &Path) -> Result<(Sender, Receiver), OpenError
     let mut started: Option<Instant> = None;
     loop {
         let e = match connect(home) {
+            Ok((_, receiver, _)) if !beside(program, receiver.process) => {
+                io::Error::other("another program answered instead of the background process")
+            }
             Ok((sender, receiver, VERSION)) => return Ok((sender, receiver)),
             Ok((sender, mut receiver, other)) => {
                 sender.send(Request::Quit {})?;
@@ -129,16 +132,23 @@ pub fn open(home: &Path, program: &Path) -> Result<(Sender, Receiver), OpenError
     }
 }
 
-fn connect(home: &Path) -> io::Result<(Sender, Receiver, u32)> {
+/// Does this process run a program from the same folder as `program`?
+fn beside(program: &Path, process: u32) -> bool {
+    let folder = program.parent().and_then(|f| f.canonicalize().ok());
+    folder.is_some() && system::program_folder(process).ok() == folder
+}
+
+/// Connects to a background process that is already running. Also returns its version.
+pub fn connect(home: &Path) -> io::Result<(Sender, Receiver, u32)> {
     let conn = Conn::connect(home)?;
+    let process = conn.peer()?;
     let mut hello = serde_json::to_vec(&Hello { version: VERSION })?;
     hello.push(b'\n');
     (&conn).write_all(&hello)?;
-    let mut receiver = Receiver { lines: Lines::new(conn.clone(), MOST), process: 0 };
-    let Some(Message::Welcome { version, process }) = receiver.receive()? else {
+    let mut receiver = Receiver { lines: Lines::new(conn.clone(), MOST), process };
+    let Some(Message::Welcome { version }) = receiver.receive()? else {
         return Err(io::Error::other("the background process refused this window"));
     };
-    receiver.process = process;
     let out = Out { conn, turn: Mutex::new(()), next: AtomicU64::new(1) };
     Ok((Sender(Arc::new(out)), receiver, version))
 }
@@ -151,7 +161,7 @@ fn launch(home: &Path, program: &Path) -> io::Result<()> {
         cmd.current_dir(folder);
     }
     cmd.env("PROVEN_HOME", home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = crate::system::spawn_apart(&mut cmd)?;
+    let mut child = system::spawn_apart(&mut cmd)?;
     // On Unix an ended child stays listed until someone collects it.
     std::thread::Builder::new().name("background-process".into()).spawn(move || child.wait())?;
     Ok(())

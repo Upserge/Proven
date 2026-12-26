@@ -39,7 +39,6 @@ fn decisions(home: &Path) -> PathBuf {
 }
 
 impl Decisions {
-    /// If the file cannot be used, nothing is trusted.
     pub fn load(home: &Path) -> Result<Self, String> {
         match std::fs::read(decisions(home)) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),

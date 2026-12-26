@@ -10,8 +10,8 @@ mod system;
 mod system;
 
 mod client;
-pub use client::{open, Lines, OpenError, Receiver, Sender};
-pub use system::{same_person, Conn, Listener};
+pub use client::{connect, open, Lines, OpenError, Receiver, Sender};
+pub use system::{program_folder, Conn, Listener};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -47,7 +47,8 @@ pub struct Ask {
     pub request: Request,
 }
 
-/// What the person did. Every request gets exactly one answer.
+/// What the person did. Every request gets exactly one answer. Answers to `Look` and `Start` can come
+/// after answers to later requests, so that a slow folder never holds up a stop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
@@ -90,7 +91,7 @@ pub enum Request {
     Interrupt {
         thread: u64,
     },
-    /// Let `claude` finish what it is writing and end.
+    /// Let `claude` finish what it is writing and end. Its open cards go away.
     Close {
         thread: u64,
     },
@@ -117,11 +118,9 @@ pub enum Reply {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Look {
-    /// Use this exact text in later requests.
+    /// The folder with every link followed. Use this exact text in later requests.
     pub folder: String,
-    /// The same, safe to show.
-    pub folder_shown: String,
-    pub program_shown: String,
+    pub program: String,
     /// What `claude` would do by itself in this folder. Safe to show. All of it must be shown.
     pub findings: Vec<String>,
     pub seen: u64,
@@ -136,7 +135,6 @@ pub enum Message {
     /// Always the first.
     Welcome {
         version: u32,
-        process: u32,
     },
     Answer {
         id: u64,

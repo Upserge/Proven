@@ -1,9 +1,9 @@
 //! A named pipe that only this person's programs can open.
 use std::io::{self, Read, Write};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
@@ -75,8 +75,28 @@ fn account(process: HANDLE) -> io::Result<String> {
     }
 }
 
+/// The folder of the program that a process runs. An error if the process has ended.
+pub fn program_folder(pid: u32) -> io::Result<PathBuf> {
+    let mut name = vec![0_u16; 32 * 1024];
+    let mut size = name.len() as u32;
+    // SAFETY: plain calls. `name` and `size` describe each other and outlive the call.
+    unsafe {
+        let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+        let process = own(OpenProcess(rights, 0, pid))?;
+        // An ended process can still be opened while someone holds on to it.
+        if WaitForSingleObject(process.as_raw_handle(), 0) != WAIT_TIMEOUT {
+            return Err(io::Error::other("this process has ended"));
+        }
+        check(QueryFullProcessImageNameW(process.as_raw_handle(), 0, name.as_mut_ptr(), &mut size))?;
+    }
+    let program = PathBuf::from(std::ffi::OsString::from_wide(&name[..size as usize]));
+    // In the same form whichever way it was started.
+    let folder = program.parent().ok_or_else(|| io::Error::other("no folder"))?;
+    folder.canonicalize()
+}
+
 /// Does this process belong to the person running this program?
-pub fn same_person(pid: u32) -> bool {
+fn same_person(pid: u32) -> bool {
     // SAFETY: plain calls. GetCurrentProcess returns a constant that needs no closing.
     let (other, me) =
         unsafe { (OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid), GetCurrentProcess()) };

@@ -377,6 +377,11 @@ impl Session {
         lock(&self.shared.state).send(&protocol::interrupt(STOP));
     }
 
+    /// End `claude` and everything it started. `Update::Ended` follows.
+    pub fn end(&self) {
+        lock(&self.shared.family).kill();
+    }
+
     /// Is this process `claude`, or something it started? "Yes" when that cannot be found out.
     pub fn owns(&self, pid: u32) -> bool {
         lock(&self.shared.family).owns(pid)
@@ -390,6 +395,6 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        lock(&self.shared.family).kill();
+        self.end();
     }
 }

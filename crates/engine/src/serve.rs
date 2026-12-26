@@ -1,12 +1,13 @@
 //! Windows: letting them in, answering them, and sending each one what it has not seen.
 use crate::engine::Engine;
 use crate::files::{private_file, private_folder};
-use proven_link::{Ask, Conn, Hello, Lines, Listener, Message, Request, VERSION};
+use proven_link::{Ask, Conn, Hello, Lines, Listener, Message, Reply, Request, VERSION};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::fs::{OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -17,8 +18,13 @@ const BATCH: usize = 1 << 20;
 /// A window with this many answers waiting is not reading them.
 const ANSWERS: usize = 1000;
 
-/// Runs until asked to quit, or until no window and no thread has been there for `idle`.
-pub fn serve(home: &Path, idle: Duration) -> io::Result<()> {
+/// Requests from one window that may be waiting for a disk at the same time.
+const SLOW: usize = 8;
+
+/// Runs until asked to quit, or until no window and no thread has been there for `idle`. Only programs
+/// from the folder `windows` may connect. This stops a script that claude started in a way that hides
+/// where it came from. `None` lets in every program of this person.
+pub fn serve(home: &Path, idle: Duration, windows: Option<PathBuf>) -> io::Result<()> {
     private_folder(home)?;
     // Held until this process ends, however it ends. Only the holder may write in the folder.
     let lock = private_file(OpenOptions::new().write(true).create(true).truncate(false), &home.join("lock"))?;
@@ -34,11 +40,11 @@ pub fn serve(home: &Path, idle: Duration) -> io::Result<()> {
     std::thread::Builder::new().name("door".into()).spawn(move || loop {
         match listener.accept() {
             Ok(conn) => {
-                let engine = Arc::clone(&letting_in);
+                let (engine, windows) = (Arc::clone(&letting_in), windows.clone());
                 // If there is no room for another thread, this window is turned away.
                 let _ = std::thread::Builder::new()
                     .name("window".into())
-                    .spawn(move || Window::new(&engine, conn).run());
+                    .spawn(move || Window::new(&engine, conn).run(windows.as_deref()));
             }
             // Not worth ending every session for. Waiting keeps a lasting problem from using up the
             // processor.
@@ -73,6 +79,7 @@ struct Window {
     conn: Conn,
     /// Answers not sent yet. `None` once the window has gone. Always locked after `Engine::lock`.
     answers: Mutex<Option<VecDeque<String>>>,
+    slow: AtomicUsize,
 }
 
 fn json(v: &impl Serialize) -> io::Result<String> {
@@ -82,25 +89,31 @@ fn json(v: &impl Serialize) -> io::Result<String> {
 impl Window {
     fn new(engine: &Arc<Engine>, conn: Conn) -> Arc<Self> {
         let answers = Mutex::new(Some(VecDeque::new()));
-        Arc::new(Self { engine: Arc::clone(engine), conn, answers })
+        Arc::new(Self { engine: Arc::clone(engine), conn, answers, slow: AtomicUsize::new(0) })
     }
 
-    fn run(self: Arc<Self>) {
+    fn run(self: Arc<Self>, from: Option<&Path>) {
         // Any error means the window has gone or is not one of ours. Threads carry on either way.
-        let _ = self.talk();
+        let _ = self.talk(from);
         self.conn.hang_up();
     }
 
-    fn talk(self: &Arc<Self>) -> io::Result<()> {
+    fn talk(self: &Arc<Self>, from: Option<&Path>) -> io::Result<()> {
         // Fails if the other end belongs to another person.
         let pid = self.conn.peer()?;
         if self.engine.lock().owns(pid) {
             return Err(io::Error::other("claude may not answer for the person"));
         }
+        // After the check above, because this fails for a process that has ended. One that claude
+        // started and that has just been ended would otherwise no longer be recognised.
+        let folder = proven_link::program_folder(pid)?;
+        if from.is_some_and(|f| f != folder) {
+            return Err(io::Error::other("this is not our window"));
+        }
         let mut lines = Lines::new(self.conn.clone(), MOST);
         let Some(hello) = lines.read()? else { return Ok(()) };
         let hello: Hello = serde_json::from_slice(hello)?;
-        self.send(&json(&Message::Welcome { version: VERSION, process: std::process::id() })?)?;
+        self.send(&json(&Message::Welcome { version: VERSION })?)?;
         if hello.version != VERSION {
             // All a window of another version can do is ask this process to make way for its own.
             let Some(line) = lines.read()? else { return Ok(()) };
@@ -129,26 +142,46 @@ impl Window {
         r
     }
 
-    fn listen(&self, lines: &mut Lines<Conn>) -> io::Result<()> {
+    fn listen(self: &Arc<Self>, lines: &mut Lines<Conn>) -> io::Result<()> {
         while let Some(line) = lines.read()? {
             // Anything not understood is refused, and the window carries on.
             let (id, result) = match serde_json::from_slice::<Ask>(line) {
                 Ok(Ask { request: Request::Bye {}, .. }) => return Ok(()),
+                Ok(ask) if matches!(ask.request, Request::Look { .. } | Request::Start { .. }) => {
+                    if self.slow.fetch_add(1, Ordering::Relaxed) < SLOW {
+                        let me = Arc::clone(self);
+                        std::thread::Builder::new().name("slow-request".into()).spawn(move || {
+                            let result = me.engine.request(ask.request);
+                            me.slow.fetch_sub(1, Ordering::Relaxed);
+                            if me.answer(ask.id, result).is_err() {
+                                me.conn.hang_up();
+                            }
+                        })?;
+                        continue;
+                    }
+                    self.slow.fetch_sub(1, Ordering::Relaxed);
+                    (ask.id, Err("Still busy with earlier requests. Try again.".into()))
+                }
                 Ok(ask) => (ask.id, self.engine.request(ask.request)),
                 Err(e) => (number(line), Err(format!("This request was not understood: {e}"))),
             };
-            let answer = json(&Message::Answer { id, result })?;
-            // Taken so that a sender about to wait cannot miss this.
-            let all = self.engine.lock();
-            if let Some(a) = &mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner) {
-                if a.len() >= ANSWERS {
-                    return Err(io::Error::other("this window does not read its answers"));
-                }
-                a.push_back(answer);
-            }
-            drop(all);
-            self.engine.wake();
+            self.answer(id, result)?;
         }
+        Ok(())
+    }
+
+    fn answer(&self, id: u64, result: Result<Reply, String>) -> io::Result<()> {
+        let answer = json(&Message::Answer { id, result })?;
+        // Taken so that a sender about to wait cannot miss this.
+        let all = self.engine.lock();
+        if let Some(a) = &mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner) {
+            if a.len() >= ANSWERS {
+                return Err(io::Error::other("this window does not read its answers"));
+            }
+            a.push_back(answer);
+        }
+        drop(all);
+        self.engine.wake();
         Ok(())
     }
 

@@ -24,7 +24,9 @@ The harness can only tell `claude` "allowed" by using up an `Approval`, and only
 
 The rules are in `proofs/Proofs.lean`; search for "RULE". **A change to a rule, or to the shared vocabulary above it, needs a person to agree with it.** Proofs show that the code follows the rules, not that the rules are the right ones.
 
-A window can only report what the person pressed. The background process refuses a connection from another person's programs, and from `claude` or anything `claude` started, so that Claude cannot press Allow. On Windows a program cannot leave the group it was started in. On Linux it can, so there this check, and the clean-up after the background process is killed, can miss a program that hides on purpose.
+A window can only report what the person pressed. The background process refuses a connection from another person's programs, and from `claude` or anything `claude` started, so that Claude cannot press Allow. It also only accepts programs installed next to it.
+
+These checks stop scripts and accidents, not a determined attack: a program you allow Claude to run has all the rights of your account. On Windows it could ask a system service to start something outside the group that gets cleaned up. On Linux it can leave that group by itself, and ordinary programs can also stay behind there if the background process is killed.
 
 Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
 

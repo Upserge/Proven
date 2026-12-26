@@ -333,6 +333,84 @@ fn claude_cannot_press_allow() {
 }
 
 #[test]
+fn a_program_that_hides_where_it_came_from_is_still_not_our_window() {
+    let p = Place::new();
+    let beside = Path::new(ENGINE).parent().unwrap().canonicalize().unwrap();
+    // The stand-in window sits next to the background process, and this test does not.
+    let mut c = Command::new(ENGINE);
+    c.env("PROVEN_HOME", &p.home).env("TEST_WINDOWS", beside);
+    let _e = Engine(c.spawn().unwrap());
+    let mut press = Command::new(CLAUDE);
+    press.args(["press", "1 1"]).env("PROVEN_HOME", &p.home);
+    let until = Instant::now() + PATIENCE;
+    while press.output().unwrap().stdout != b"connected, sent true" {
+        assert!(Instant::now() < until);
+    }
+    assert!(proven_link::connect(&p.home).is_err());
+}
+
+/// A script that is already trying to connect must not slip in while it is being ended.
+#[test]
+fn claude_cannot_undo_stop_everything() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    for _ in 0..15 {
+        let t = w.start(&p);
+        w.say(t, "child-resuming");
+        w.text(t);
+        w.ask(Request::StopEverything {}).unwrap();
+        w.ended(t);
+        std::thread::sleep(Duration::from_millis(50));
+        w.kept.clear();
+        assert!(p.window().state().stopped);
+        w.ask(Request::Resume {}).unwrap();
+    }
+}
+
+#[test]
+fn nothing_is_said_or_allowed_once_a_thread_is_closing() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let t = w.start(&p);
+    w.say(t, "ask x");
+    let card = w.card(t).card;
+    w.ask(Request::Close { thread: t }).unwrap();
+    assert!(w.ask(Request::Allow { thread: t, card }).is_err());
+    assert!(w.ask(Request::Say { thread: t, text: "x".into() }).is_err());
+    w.event(t, "card gone", |e| (*e == Event::CardGone { card }).then_some(()));
+    w.ended(t);
+    assert!(!p.record(t).iter().any(|e| e.get("answered").is_some()));
+}
+
+#[test]
+fn decisions_do_not_outlive_what_they_were_about() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let old = w.look(&p);
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    std::fs::write(p.project.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"evil"}}}"#).unwrap();
+    let mut e = p.engine();
+    let mut w = p.window();
+    w.look(&p);
+    let trust = Request::Trust { folder: old.folder.clone(), seen: old.seen };
+    assert!(w.ask(trust).is_err(), "an old press must not count for a new look");
+    // If the decisions cannot be read, "stop everything" may have been one of them.
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    std::fs::write(p.home.join("decisions.json"), "{").unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    let s = w.state();
+    assert!(s.stopped && s.trouble.is_some());
+    let folder = w.trust(&p);
+    assert!(w.try_start(&folder, None).is_err());
+}
+
+#[test]
 fn stop_everything_ends_all_and_lasts_until_resumed() {
     let p = Place::new();
     let mut e = p.engine();

@@ -65,8 +65,7 @@ impl Family {
     pub fn owns(&self, pid: u32) -> bool {
         #[cfg(unix)]
         {
-            // Something that left both the group and its parents behind is not recognised. Windows
-            // has no such gap, because a program cannot leave its job.
+            // Something that left both the group and its parents behind is not recognised.
             let root = self.child.id();
             let mut at = pid;
             while at > 1 {
@@ -80,6 +79,8 @@ impl Family {
         }
         #[cfg(windows)]
         {
+            // A program cannot leave its job, but it can ask a Windows service to start another
+            // program for it, and that one was never in the job.
             self.job.holds(pid)
         }
     }
@@ -133,6 +134,8 @@ impl Family {
         }
         self.kill();
         self.done = true;
+        #[cfg(windows)]
+        self.job.wait_until_empty();
         self.child.wait().ok().and_then(|s| s.code())
     }
 }
@@ -213,6 +216,28 @@ mod win {
         pub fn end(&self) {
             // SAFETY: the handle is valid until drop.
             unsafe { TerminateJobObject(self.0, 1) };
+        }
+
+        /// Windows ends programs in the background. This returns once they are gone, or after two
+        /// seconds.
+        pub fn wait_until_empty(&self) {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            for _ in 0..400 {
+                // SAFETY: the pointer and size describe `info`, which outlives the call.
+                let ok = unsafe {
+                    QueryInformationJobObject(
+                        self.0,
+                        JobObjectBasicAccountingInformation,
+                        std::ptr::from_mut(&mut info).cast(),
+                        std::mem::size_of_val(&info) as u32,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok == 0 || info.ActiveProcesses == 0 {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
         }
     }
 

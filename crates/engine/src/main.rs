@@ -7,9 +7,13 @@ use std::time::Duration;
 const IDLE: Duration = Duration::from_secs(30);
 
 fn main() -> ExitCode {
-    match proven_link::home().map(|home| proven_engine::serve(&home, IDLE)) {
-        Some(Ok(())) => ExitCode::SUCCESS,
+    // The window is installed next to this program.
+    let windows = proven_link::program_folder(std::process::id()).ok();
+    match (proven_link::home(), windows) {
+        (Some(home), windows @ Some(_)) if proven_engine::serve(&home, IDLE, windows.clone()).is_ok() => {
+            ExitCode::SUCCESS
+        }
         // A window that finds nobody answering says so. There is nowhere to show anything here.
-        Some(Err(_)) | None => ExitCode::FAILURE,
+        _ => ExitCode::FAILURE,
     }
 }

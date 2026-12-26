@@ -1,7 +1,8 @@
 //! A plain terminal front end, to try the engine before there is a window.
 use proven_core::project::{self, Action, Event};
+use proven_harness::look::{look, Look};
 use proven_harness::session::{Options, Session, Update};
-use proven_harness::{locate, text, trust};
+use proven_harness::text;
 use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
@@ -51,26 +52,11 @@ fn run() -> Result<(), String> {
             _ => return Err(HELP.into()),
         }
     }
-    let folder =
-        locate::folder(&folder.unwrap_or_else(|| PathBuf::from("."))).map_err(|e| format!("Folder: {e}"))?;
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let program = program
-        .or_else(|| locate::on_path(&path))
-        .ok_or("claude was not found. Give its full path with --claude.")?;
-    let program = locate::check(&program, &folder).map_err(|p| match p {
-        locate::Problem::NotFound => "That claude program does not exist.".to_string(),
-        locate::Problem::InsideProject(p) => {
-            format!("Refusing to run {}: it is inside the project folder.", text::path(&p))
-        }
-    })?;
+    let folder = folder.unwrap_or_else(|| PathBuf::from("."));
+    let Look { folder, program, findings: found } = look(&folder, program.as_deref(), &path)?;
 
     println!("Folder:  {}\nProgram: {}", text::path(&folder), text::path(&program));
-    // The same form as `folder`, so that the two can be compared.
-    let home = std::env::home_dir().and_then(|h| locate::folder(&h).ok());
-    let mut found = trust::scan(&folder, home.as_deref());
-    found.extend(locate::inside(&path, &folder).iter().map(|d| {
-        format!("Claude will use programs from {}, because it is on your search path (PATH)", text::path(d))
-    }));
     if found.is_empty() {
         println!("This folder's own settings do not start anything.");
     } else {
@@ -165,7 +151,7 @@ fn run() -> Result<(), String> {
                         );
                     }
                     Update::Text(t) => print!("{}", reply.add(&t)),
-                    Update::Card { card, tool, details } => {
+                    Update::Card { card, tool, details, .. } => {
                         open.insert(card);
                         println!("--- Card {card}: Claude wants to use ---\n{}{}--- y {card} to allow, n {card} to deny ---", text::block("  ", &tool), text::block("  ", &details));
                     }
@@ -174,6 +160,9 @@ fn run() -> Result<(), String> {
                             println!("Card {card} was cancelled.");
                         }
                     }
+                    Update::Tool { tool, .. } => println!("[Claude is using {}]", text::short(&tool, 60)),
+                    Update::ToolDone { .. } => {}
+                    Update::Compacted => println!("[claude shortened the conversation]"),
                     Update::TurnEnded { ok, reason, .. } => {
                         println!(
                             "[{}: {}]",

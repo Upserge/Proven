@@ -60,6 +60,30 @@ impl Family {
         }
     }
 
+    /// Is this process the program, or something it started? "Yes" when that cannot be found out,
+    /// because the answer is used to refuse things.
+    pub fn owns(&self, pid: u32) -> bool {
+        #[cfg(unix)]
+        {
+            // Something that left both the group and its parents behind is not recognised. Windows
+            // has no such gap, because a program cannot leave its job.
+            let root = self.child.id();
+            let mut at = pid;
+            while at > 1 {
+                let Some((parent, group)) = parent_and_group(at) else { return true };
+                if at == root || group == root {
+                    return true;
+                }
+                at = parent;
+            }
+            false
+        }
+        #[cfg(windows)]
+        {
+            self.job.holds(pid)
+        }
+    }
+
     /// End the program and everything it started.
     pub fn kill(&mut self) {
         if self.done {
@@ -113,6 +137,14 @@ impl Family {
     }
 }
 
+#[cfg(unix)]
+fn parent_and_group(pid: u32) -> Option<(u32, u32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name comes first, in brackets, and may itself contain brackets and spaces.
+    let mut rest = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+    Some((rest.next()?.parse().ok()?, rest.next()?.parse().ok()?))
+}
+
 impl Drop for Family {
     fn drop(&mut self) {
         self.finish(Duration::ZERO);
@@ -123,11 +155,13 @@ impl Drop for Family {
 mod win {
     use std::io;
     use std::os::windows::io::AsRawHandle;
-    use std::os::windows::process::CommandExt;
+    use std::os::windows::process::{ChildExt, CommandExt};
     use std::process::{Child, Command};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::*;
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
 
     /// A Windows job. Windows ends every program in it when the job is closed, including when our
     /// own app crashes.
@@ -162,6 +196,20 @@ mod win {
             }
         }
 
+        pub fn holds(&self, pid: u32) -> bool {
+            // SAFETY: plain calls. The process handle is closed before returning.
+            unsafe {
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if process.is_null() {
+                    return true;
+                }
+                let mut inside = 0;
+                let ok = IsProcessInJob(process, self.0, &mut inside);
+                CloseHandle(process);
+                ok == 0 || inside != 0
+            }
+        }
+
         pub fn end(&self) {
             // SAFETY: the handle is valid until drop.
             unsafe { TerminateJobObject(self.0, 1) };
@@ -176,9 +224,14 @@ mod win {
     }
 
     pub fn spawn_in(job: &Job, cmd: &mut Command) -> io::Result<Child> {
-        let mut child = cmd.creation_flags(CREATE_NO_WINDOW).spawn()?;
-        // SAFETY: both handles are valid here.
-        if unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } == 0 {
+        // It starts paused, so it cannot start anything of its own before it is in the job.
+        let mut child = cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED).spawn()?;
+        // SAFETY: all handles are valid here.
+        let running = unsafe {
+            AssignProcessToJobObject(job.0, child.as_raw_handle()) != 0
+                && ResumeThread(child.main_thread_handle().as_raw_handle()) != u32::MAX
+        };
+        if !running {
             let e = io::Error::last_os_error();
             let _ = child.kill();
             let _ = child.wait();

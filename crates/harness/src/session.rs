@@ -2,7 +2,7 @@
 use crate::locate;
 use crate::process::Family;
 use crate::protocol::{self, Incoming};
-use crate::text::{line, reveal};
+use crate::text::{line, reveal, short};
 use proven_core::approval::{self, Action, Approval, Event, Gate};
 use proven_core::project::StartPermit;
 use serde_json::{Map, Value};
@@ -18,6 +18,8 @@ use std::time::Duration;
 const MAX_LINE: u64 = 256 * 1024 * 1024;
 /// Longer error lines are shown in parts.
 const MAX_COMPLAINT: u64 = 4096;
+/// Characters shown of what a tool returned.
+const MAX_RESULT: usize = 2000;
 const HELLO: &str = "proven-hello";
 const STOP: &str = "proven-stop";
 
@@ -48,11 +50,27 @@ pub enum Update {
         card: u64,
         tool: String,
         details: String,
+        /// The matching `Tool`. Empty if claude did not say.
+        call: String,
     },
     /// This card can no longer be answered.
     CardGone {
         card: u64,
     },
+    /// claude is using a tool, whether or not it asks first. Only for showing and recording.
+    Tool {
+        call: String,
+        tool: String,
+        details: String,
+    },
+    ToolDone {
+        call: String,
+        ok: bool,
+        /// The start of what came back, safe to show.
+        result: String,
+    },
+    /// claude replaced the conversation so far with a summary.
+    Compacted,
     TurnEnded {
         session: String,
         ok: bool,
@@ -97,6 +115,11 @@ pub struct Session {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A tool's input, safe to show.
+fn pretty(input: &Value) -> String {
+    reveal(&serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()))
 }
 
 impl State {
@@ -148,9 +171,8 @@ impl Shared {
 
     fn handle(&self, message: &str) {
         match protocol::parse(message) {
-            Incoming::ToolRequest { request, tool, input } => {
-                let details = Value::Object(input.clone());
-                let details = serde_json::to_string_pretty(&details).unwrap_or_else(|_| details.to_string());
+            Incoming::ToolRequest { request, tool, input, call } => {
+                let details = pretty(&Value::Object(input.clone()));
                 let mut s = lock(&self.state);
                 let id = s.number(&request);
                 let gone = s.drop_cards(Some(id));
@@ -160,7 +182,7 @@ impl Shared {
                 s.decide(Event::Request { id, card });
                 drop(s);
                 gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
-                self.tell(Update::Card { card, tool: line(&tool), details: reveal(&details) });
+                self.tell(Update::Card { card, tool: line(&tool), details, call: line(&call) });
             }
             Incoming::RequestCancelled { request } => {
                 let mut s = lock(&self.state);
@@ -182,6 +204,19 @@ impl Shared {
             }
             Incoming::Init { session, version, mode } => self.tell(Update::Loaded { session, version, mode }),
             Incoming::Text(t) => self.tell(Update::Text(reveal(&t))),
+            Incoming::Tools(calls) => {
+                for c in calls {
+                    let details = pretty(&c.input);
+                    self.tell(Update::Tool { call: line(&c.call), tool: line(&c.tool), details });
+                }
+            }
+            Incoming::ToolsDone(done) => {
+                for d in done {
+                    let result = reveal(&short(&d.result, MAX_RESULT));
+                    self.tell(Update::ToolDone { call: line(&d.call), ok: d.ok, result });
+                }
+            }
+            Incoming::Compacted => self.tell(Update::Compacted),
             Incoming::TurnEnded { session, ok, reason } => {
                 self.tell(Update::TurnEnded { session, ok, reason })
             }
@@ -340,6 +375,11 @@ impl Session {
     /// Stop the current reply. Open cards are cancelled by `claude`.
     pub fn stop(&self) {
         lock(&self.shared.state).send(&protocol::interrupt(STOP));
+    }
+
+    /// Is this process `claude`, or something it started? "Yes" when that cannot be found out.
+    pub fn owns(&self, pid: u32) -> bool {
+        lock(&self.shared.family).owns(pid)
     }
 
     /// Let `claude` finish writing its transcript and end by itself.

@@ -21,10 +21,26 @@ fn say(t: &str) {
     out(json!({"type":"result","subtype":"success","is_error":false,"session_id":"s1"}));
 }
 
+/// Tries to press "Allow" itself, as a program that claude runs could.
+fn press(card: &str) -> String {
+    let mut n = card.split(' ').map(|n| n.parse().unwrap());
+    let request = proven_link::Request::Allow { thread: n.next().unwrap(), card: n.next().unwrap() };
+    let nobody = std::path::Path::new("no such program");
+    match proven_link::open(&proven_link::home().unwrap(), nobody) {
+        Ok((s, _r)) => format!("connected, sent {:?}", s.send(request).is_ok()),
+        Err(_) => "refused".into(),
+    }
+}
+
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("sleep") {
-        std::thread::sleep(std::time::Duration::from_secs(60));
-        return;
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("sleep") => {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            return;
+        }
+        Some("press") => return print!("{}", press(&args[1])),
+        _ => {}
     }
     let mut allowed = Vec::new();
     for line in stdin().lock().lines() {
@@ -93,6 +109,44 @@ fn main() {
                             .spawn()
                             .unwrap();
                         say(&format!("child {}", c.id()));
+                    }
+                    "pid" => say(&format!("pid {}", std::process::id())),
+                    // A reply that never ends.
+                    "partial" => ["half ", "a reply"].iter().for_each(|t| {
+                        out(json!({"type":"stream_event","parent_tool_use_id":null,
+                            "event":{"type":"content_block_delta","delta":{"type":"text_delta","text":t}}}));
+                    }),
+                    "press" => say(&press(rest)),
+                    "press-child" => {
+                        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+                        let o = c.args(["press", rest]).output().unwrap();
+                        say(&String::from_utf8_lossy(&o.stdout));
+                    }
+                    "load" => {
+                        out(json!({"type":"system","subtype":"init","session_id":rest,
+                            "claude_code_version":"0","permissionMode":"default"}));
+                        say("loaded");
+                    }
+                    "tool" => {
+                        out(json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[
+                            {"type":"tool_use","id":"t1","name":"Read","input":{"file":"a\u{202e}b"}}]}}));
+                        out(
+                            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1",
+                            "is_error":true,"content":[{"type":"text","text":"x".repeat(5000)}]}]}}),
+                        );
+                        say("used");
+                    }
+                    "compact" => {
+                        out(json!({"type":"system","subtype":"compact_boundary"}));
+                        say("compacted");
+                    }
+                    "flood" => {
+                        for i in 0..rest.parse().unwrap() {
+                            out(json!({"type":"stream_event","parent_tool_use_id":null,
+                                "event":{"type":"content_block_delta","delta":{"type":"text_delta",
+                                "text":format!("{i} {}", "x".repeat(1 << 16))}}}));
+                        }
+                        say("flooded");
                     }
                     "allowed" => say(&format!("allowed {allowed:?}")),
                     _ => say(&format!("echo {text}")),

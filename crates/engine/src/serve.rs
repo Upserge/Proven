@@ -1,0 +1,197 @@
+//! Windows: letting them in, answering them, and sending each one what it has not seen.
+use crate::engine::Engine;
+use crate::files::{private_file, private_folder};
+use proven_link::{Ask, Conn, Hello, Lines, Listener, Message, Request, VERSION};
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::fs::{OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Longest request.
+const MOST: u64 = 64 << 20;
+/// Sent to one window before looking again for anything more urgent.
+const BATCH: usize = 1 << 20;
+/// A window with this many answers waiting is not reading them.
+const ANSWERS: usize = 1000;
+
+/// Runs until asked to quit, or until no window and no thread has been there for `idle`.
+pub fn serve(home: &Path, idle: Duration) -> io::Result<()> {
+    private_folder(home)?;
+    // Held until this process ends, however it ends. Only the holder may write in the folder.
+    let lock = private_file(OpenOptions::new().write(true).create(true).truncate(false), &home.join("lock"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        // Another one is running already, which is all the window wanted.
+        Err(TryLockError::WouldBlock) => return Ok(()),
+        Err(TryLockError::Error(e)) => return Err(e),
+    }
+    let mut listener = Listener::new(home)?;
+    let engine = Arc::new(Engine::new(home));
+    let letting_in = Arc::clone(&engine);
+    std::thread::Builder::new().name("door".into()).spawn(move || loop {
+        match listener.accept() {
+            Ok(conn) => {
+                let engine = Arc::clone(&letting_in);
+                // If there is no room for another thread, this window is turned away.
+                let _ = std::thread::Builder::new()
+                    .name("window".into())
+                    .spawn(move || Window::new(&engine, conn).run());
+            }
+            // Not worth ending every session for. Waiting keeps a lasting problem from using up the
+            // processor.
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    })?;
+
+    let (mut since, mut busy) = (Instant::now(), false);
+    let mut all = engine.lock();
+    loop {
+        if all.quitting {
+            // Let the answer reach the window.
+            drop(all);
+            std::thread::sleep(Duration::from_millis(200));
+            return Ok(());
+        }
+        // Counted from the moment the last window or thread went away.
+        if busy || !all.idle() {
+            since = Instant::now();
+            busy = !all.idle();
+        }
+        match idle.checked_sub(since.elapsed()) {
+            // Set before leaving, so that a request arriving now cannot start anything.
+            None => all.quitting = true,
+            Some(left) => all = engine.wait_for(all, left.max(Duration::from_millis(1))),
+        }
+    }
+}
+
+struct Window {
+    engine: Arc<Engine>,
+    conn: Conn,
+    /// Answers not sent yet. `None` once the window has gone. Always locked after `Engine::lock`.
+    answers: Mutex<Option<VecDeque<String>>>,
+}
+
+fn json(v: &impl Serialize) -> io::Result<String> {
+    Ok(serde_json::to_string(v)?)
+}
+
+impl Window {
+    fn new(engine: &Arc<Engine>, conn: Conn) -> Arc<Self> {
+        let answers = Mutex::new(Some(VecDeque::new()));
+        Arc::new(Self { engine: Arc::clone(engine), conn, answers })
+    }
+
+    fn run(self: Arc<Self>) {
+        // Any error means the window has gone or is not one of ours. Threads carry on either way.
+        let _ = self.talk();
+        self.conn.hang_up();
+    }
+
+    fn talk(self: &Arc<Self>) -> io::Result<()> {
+        // Fails if the other end belongs to another person.
+        let pid = self.conn.peer()?;
+        if self.engine.lock().owns(pid) {
+            return Err(io::Error::other("claude may not answer for the person"));
+        }
+        let mut lines = Lines::new(self.conn.clone(), MOST);
+        let Some(hello) = lines.read()? else { return Ok(()) };
+        let hello: Hello = serde_json::from_slice(hello)?;
+        self.send(&json(&Message::Welcome { version: VERSION, process: std::process::id() })?)?;
+        if hello.version != VERSION {
+            // All a window of another version can do is ask this process to make way for its own.
+            let Some(line) = lines.read()? else { return Ok(()) };
+            let ask: Ask = serde_json::from_slice(line)?;
+            let result = match ask.request {
+                Request::Quit {} => self.engine.request(Request::Quit {}),
+                _ => Err("This window is from another version of the app.".into()),
+            };
+            self.send(&json(&Message::Answer { id: ask.id, result })?)?;
+            // Hanging up at once could lose the answer.
+            let _ = lines.read();
+            return Ok(());
+        }
+        self.engine.lock().windows += 1;
+        let me = Arc::clone(self);
+        let sending = std::thread::Builder::new().name("to-window".into()).spawn(move || {
+            let _ = me.feed();
+            me.conn.hang_up();
+        });
+        let r = sending.and_then(|_| self.listen(&mut lines));
+        let mut all = self.engine.lock();
+        *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        all.windows -= 1;
+        drop(all);
+        self.engine.wake();
+        r
+    }
+
+    fn listen(&self, lines: &mut Lines<Conn>) -> io::Result<()> {
+        while let Some(line) = lines.read()? {
+            // Anything not understood is refused, and the window carries on.
+            let (id, result) = match serde_json::from_slice::<Ask>(line) {
+                Ok(Ask { request: Request::Bye {}, .. }) => return Ok(()),
+                Ok(ask) => (ask.id, self.engine.request(ask.request)),
+                Err(e) => (number(line), Err(format!("This request was not understood: {e}"))),
+            };
+            let answer = json(&Message::Answer { id, result })?;
+            // Taken so that a sender about to wait cannot miss this.
+            let all = self.engine.lock();
+            if let Some(a) = &mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner) {
+                if a.len() >= ANSWERS {
+                    return Err(io::Error::other("this window does not read its answers"));
+                }
+                a.push_back(answer);
+            }
+            drop(all);
+            self.engine.wake();
+        }
+        Ok(())
+    }
+
+    /// Sends answers, then events, then the state whenever the window needs it.
+    fn feed(&self) -> io::Result<()> {
+        let (mut seen, mut version, mut needs_state) = (0, 0, true);
+        loop {
+            let mut out = Vec::new();
+            let mut all = self.engine.lock();
+            loop {
+                match &mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner) {
+                    Some(a) => out.extend(a.drain(..).map(Arc::<str>::from)),
+                    None => return Ok(()),
+                }
+                let (events, last, missed) = all.log.after(seen, BATCH);
+                out.extend(events);
+                seen = last;
+                needs_state |= missed || version != all.version;
+                version = all.version;
+                // The state says what is true after the newest event, so it goes after that one.
+                if needs_state && seen == all.log.last() {
+                    out.push(json(&Message::State(all.state()))?.into());
+                    needs_state = false;
+                }
+                if !out.is_empty() {
+                    break;
+                }
+                all = self.engine.wait(all);
+            }
+            drop(all);
+            for line in out {
+                self.send(&line)?;
+            }
+        }
+    }
+
+    fn send(&self, line: &str) -> io::Result<()> {
+        (&self.conn).write_all(format!("{line}\n").as_bytes())
+    }
+}
+
+/// The number of a request that was not understood, so that its sender can still be told. 0 if none.
+fn number(line: &[u8]) -> u64 {
+    let v: serde_json::Value = serde_json::from_slice(line).unwrap_or_default();
+    v.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0)
+}

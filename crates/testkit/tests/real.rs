@@ -29,7 +29,7 @@ fn turn(s: &Session, rx: &Receiver<Update>, allow: bool) -> (u32, String, String
     let (mut cards, mut text) = (0, String::new());
     loop {
         match next(rx) {
-            Update::Card { card, tool, details } => {
+            Update::Card { card, tool, details, .. } => {
                 assert_eq!(tool, "Write");
                 assert!(details.contains("hello.txt"));
                 cards += 1;

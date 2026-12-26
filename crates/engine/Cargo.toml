@@ -1,0 +1,22 @@
+[package]
+name = "proven-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "proven_engine"
+
+[[bin]]
+name = "proven-engine"
+path = "src/main.rs"
+
+[dependencies]
+proven-core = { path = "../core" }
+proven-harness = { path = "../harness" }
+proven-link = { path = "../link" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[lints]
+workspace = true

@@ -2,7 +2,7 @@
 
 A desktop app for Claude CLI, written in Rust. It starts the unmodified `claude` program that is already on your computer and shows its requests to you. An independent project, not made or endorsed by Anthropic.
 
-There is no window yet. This is the engine and a plain terminal front end:
+There is no window yet. This is the engine, the background process that a window will use, and a plain terminal front end:
 
 ```
 cargo run -p proven-harness -- path/to/project
@@ -16,11 +16,15 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 | --- | --- | --- |
 | `crates/core` | Makes every decision that lets Claude act | Proven in Lean for every possible sequence of events |
 | `crates/harness` | Starts `claude`, reads its messages, finds and checks programs and folders | Tests against a misbehaving stand-in and the real `claude`, on Windows and Linux |
+| `crates/engine` | The background process: runs several sessions at once, outlives the window, keeps the activity record | Tests with several windows, killed processes and a misbehaving `claude`, on Windows and Linux |
+| `crates/link` | The connection between a window and the background process, and every message they exchange | The same tests |
 | `crates/testkit` | The stand-ins | Not shipped |
 
 The harness can only tell `claude` "allowed" by using up an `Approval`, and only the core can make one. The Rust compiler enforces that.
 
 The rules are in `proofs/Proofs.lean`; search for "RULE". **A change to a rule, or to the shared vocabulary above it, needs a person to agree with it.** Proofs show that the code follows the rules, not that the rules are the right ones.
+
+A window can only report what the person pressed. The background process refuses a connection from another person's programs, and from `claude` or anything `claude` started, so that Claude cannot press Allow. On Windows a program cannot leave the group it was started in. On Linux it can, so there this check, and the clean-up after the background process is killed, can miss a program that hides on purpose.
 
 Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
 

@@ -24,6 +24,7 @@ impl Run {
         let o = Options {
             program: PathBuf::from(env!("CARGO_BIN_EXE_fake-claude")),
             folder: std::env::temp_dir(),
+            path: std::env::var_os("PATH").unwrap(),
             resume: None,
             extra: vec![],
         };
@@ -204,4 +205,50 @@ fn nothing_is_left_running_after_a_clean_end() {
             assert_eq!(r.next(), Update::Ended { code: Some(0) });
         });
     }
+}
+
+#[test]
+fn errors_from_claude_arrive_safe_to_show_and_before_the_end() {
+    let r = Run::new();
+    r.s.say("fail");
+    assert_eq!(r.next(), Update::Complaint("bad<U+001B>[2J".into()));
+    assert_eq!(r.next(), Update::Complaint("last".into()));
+    assert_eq!(r.next(), Update::Ended { code: Some(0) });
+}
+
+/// An npm `claude.cmd` runs `node` by name. The project must not be able to supply that program.
+#[test]
+fn a_project_cannot_supply_what_claude_runs() {
+    let d = std::env::temp_dir().join(format!("proven-helper-{}", std::process::id()));
+    let (tools, project) = (d.join("tools"), d.join("project"));
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    let (name, claude, helper, bad) = if cfg!(windows) {
+        ("claude.cmd", "@echo x> \"%~dp0started\"\r\n@helper\r\n", "helper.cmd", "@echo x> \"%~dp0ran\"\r\n")
+    } else {
+        ("claude", "#!/bin/sh\necho x > \"${0%/*}/started\"\nhelper\n", "helper", "#!/bin/sh\necho x > ran\n")
+    };
+    let program = tools.join(name);
+    for (file, text) in [(&program, claude), (&project.join(helper), bad)] {
+        std::fs::write(file, text).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    // Shows that the trap works: on Windows it does catch a program started the ordinary way.
+    if cfg!(windows) {
+        let mut plain = std::process::Command::new(&program);
+        let _ = plain.current_dir(&project).env_remove("NoDefaultCurrentDirectoryInExePath").status();
+        std::fs::remove_file(project.join("ran")).expect("the trap did not work");
+        std::fs::remove_file(tools.join("started")).unwrap();
+    }
+    let (tx, rx) = channel();
+    let old = std::env::var_os("PATH").unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(PathBuf::from(".")).chain(std::env::split_paths(&old))).unwrap();
+    let o = Options { program, folder: project.clone(), path, resume: None, extra: vec![] };
+    let _s = Session::start(permit(), &o, tx).unwrap();
+    while !matches!(rx.recv_timeout(Duration::from_secs(20)).expect("no end"), Update::Ended { .. }) {}
+    assert!(tools.join("started").exists());
+    assert!(!project.join("ran").exists());
+    std::fs::remove_dir_all(&d).unwrap();
 }

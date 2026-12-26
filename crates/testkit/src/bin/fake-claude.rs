@@ -49,6 +49,10 @@ fn main() {
                 let (what, rest) = text.split_once(' ').unwrap_or((text, ""));
                 match what {
                     "ask" => ask("r1", rest),
+                    "fail" => {
+                        eprint!("bad\u{1b}[2J\n\nlast");
+                        return;
+                    }
                     "two" => {
                         ask("r1", "first");
                         ask("r2", "second");

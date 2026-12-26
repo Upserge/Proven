@@ -17,7 +17,11 @@ fn permit() -> StartPermit {
 fn next(rx: &Receiver<Update>) -> Update {
     let u = rx.recv_timeout(Duration::from_secs(60)).expect("no update in time");
     println!("{u:?}");
-    u
+    if matches!(u, Update::Complaint(_)) {
+        next(rx)
+    } else {
+        u
+    }
 }
 
 /// Read until the reply ends. Cards are answered with `allow`.
@@ -41,7 +45,13 @@ fn turn(s: &Session, rx: &Receiver<Update>, allow: bool) -> (u32, String, String
 
 fn start(program: &Path, folder: &Path, resume: Option<String>) -> (Session, Receiver<Update>) {
     let (tx, rx) = channel();
-    let o = Options { program: program.into(), folder: folder.into(), resume, extra: vec![] };
+    let o = Options {
+        program: program.into(),
+        folder: folder.into(),
+        path: std::env::var_os("PATH").unwrap(),
+        resume,
+        extra: vec![],
+    };
     let s = Session::start(permit(), &o, tx).unwrap();
     assert_eq!(next(&rx), Update::Ready);
     (s, rx)

@@ -21,6 +21,24 @@ pub fn on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The real project folder, with every link followed once, so that the folder shown, checked and used
+/// is the same one. Windows writes it with a `\\?\` start that cmd.exe and many tools cannot work in,
+/// so that is removed when the shorter path still leads to the same folder.
+pub fn folder(given: &Path) -> std::io::Result<PathBuf> {
+    let real = given.canonicalize()?;
+    if !real.is_dir() {
+        return Err(std::io::Error::other("this is not a folder"));
+    }
+    let short = real.to_str().and_then(|s| {
+        let s = s.strip_prefix(r"\\?\")?;
+        Some(PathBuf::from(s.strip_prefix(r"UNC\").map_or(s.to_string(), |share| format!(r"\\{share}"))))
+    });
+    Ok(match short {
+        Some(short) if short.canonicalize().is_ok_and(|p| p == real) => short,
+        _ => real,
+    })
+}
+
 /// Check a program before running it for `folder`. Both the given path and the file it really
 /// points at must be outside the folder.
 pub fn check(program: &Path, folder: &Path) -> Result<PathBuf, Problem> {
@@ -34,4 +52,26 @@ pub fn check(program: &Path, folder: &Path) -> Result<PathBuf, Problem> {
         return Err(Problem::InsideProject(real));
     }
     std::path::absolute(program).map_err(|_| Problem::NotFound)
+}
+
+/// The search path without relative entries, which are looked up in the project folder. `None` when
+/// nothing is left, because an empty search path means "the current folder" on some systems.
+pub fn safe_path(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let kept: Vec<_> = std::env::split_paths(path).filter(|d| d.is_absolute()).collect();
+    if kept.is_empty() {
+        None
+    } else {
+        std::env::join_paths(kept).ok()
+    }
+}
+
+/// Entries of the search path inside the project, such as an active Python environment. They keep
+/// working, because the person set them up, but the person is told before trusting the folder.
+pub fn inside(path: &std::ffi::OsStr, folder: &Path) -> Vec<PathBuf> {
+    let Ok(folder) = folder.canonicalize() else { return Vec::new() };
+    // A folder that does not exist yet could be made later, so its nearest real parent decides.
+    let real = |d: &Path| d.ancestors().find_map(|a| a.canonicalize().ok());
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute() && real(d).is_none_or(|r| r.starts_with(&folder)))
+        .collect()
 }

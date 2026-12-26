@@ -1,57 +1,118 @@
 //! What a folder would make `claude` run by itself, shown before the folder is trusted.
+//! Anything not known to be harmless is listed, so a setting added to `claude` later is shown too.
+use crate::text::line;
 use serde_json::Value;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
+/// Settings that cannot start a program, let Claude do more or delete anything.
+const HARMLESS: &[&str] = &[
+    "$schema",
+    "attribution",
+    "includeCoAuthoredBy",
+    "language",
+    "model",
+    "outputStyle",
+    "spinnerTipsEnabled",
+];
+
+/// Files in `.claude` that hold only words, or that are read here one by one.
+const KNOWN: &[&str] = &[".gitignore", "CLAUDE.md", "settings.json", "settings.local.json"];
+
 /// Plain descriptions of everything found. An unreadable file is reported, not skipped.
-pub fn scan(folder: &Path) -> Vec<String> {
+/// `claude` also uses some files from the folders above, so those are looked at too. The settings
+/// in `home` are left out, because those are the person's own.
+pub fn scan(folder: &Path, home: Option<&Path>) -> Vec<String> {
     let mut found = Vec::new();
+    let above = folder.ancestors().skip(1).filter(|f| home != Some(*f));
+    for (i, f) in std::iter::once(folder).chain(above).enumerate() {
+        let mut here = Vec::new();
+        look(f, &mut here);
+        let place = if i == 0 { String::new() } else { format!("In {}: ", f.display()) };
+        found.extend(here.iter().map(|s| line(&format!("{place}{s}"))));
+    }
+    found
+}
+
+fn look(folder: &Path, found: &mut Vec<String>) {
     for name in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
-        let path = folder.join(name);
-        let text = match std::fs::read_to_string(&path) {
+        let text = match read(&folder.join(name)) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(e) => {
-                found.push(format!("{name} could not be read: {e}"));
+                found.push(format!("{name} could not be read, so it may start anything: {e}"));
                 continue;
             }
         };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else {
-            found.push(format!("{name} is not valid JSON"));
+        // Windows programs often start a file with this mark, and `claude` may accept it.
+        let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
+        let Ok(Value::Object(settings)) = serde_json::from_str(text) else {
+            found.push(format!("{name} could not be understood, so it may start anything"));
             continue;
         };
-        if let Some(hooks) = v.get("hooks").and_then(Value::as_object) {
-            for (event, h) in hooks {
-                found.push(format!("{name} runs on {event}: {h}"));
+        for (key, v) in &settings {
+            match (key.as_str(), v) {
+                ("hooks", Value::Object(hooks)) => {
+                    for (event, h) in hooks {
+                        found.extend(each(h).map(|h| format!("{name} runs on {event}: {h}")));
+                    }
+                }
+                ("mcpServers", Value::Object(servers)) => {
+                    let servers = servers.iter();
+                    found.extend(servers.map(|(s, v)| format!("{name} connects tool server {s}: {v}")));
+                }
+                ("permissions", Value::Object(p)) => permissions(name, p, found),
+                (k, _) if HARMLESS.contains(&k) => {}
+                _ => found.push(format!("{name} sets {key}: {v}")),
             }
-        }
-        if let Some(servers) = v.get("mcpServers").and_then(Value::as_object) {
-            for (server, s) in servers {
-                found.push(format!("{name} connects tool server {server}: {s}"));
-            }
-        }
-        for key in [
-            "env",
-            "apiKeyHelper",
-            "statusLine",
-            "awsAuthRefresh",
-            "awsCredentialExport",
-            "otelHeadersHelper",
-        ] {
-            if let Some(x) = v.get(key) {
-                found.push(format!("{name} sets {key}: {x}"));
-            }
-        }
-        if let Some(allow) = v.pointer("/permissions/allow").and_then(Value::as_array) {
-            if !allow.is_empty() {
-                found.push(format!(
-                    "{name} lets Claude use these without asking: {}",
-                    Value::from(allow.clone())
-                ));
-            }
-        }
-        if let Some(mode) = v.pointer("/permissions/defaultMode") {
-            found.push(format!("{name} sets the permission mode: {mode}"));
         }
     }
-    found.iter().map(|s| crate::text::reveal(s)).collect()
+    match std::fs::read_dir(folder.join(".claude")) {
+        Ok(entries) => {
+            let names = entries.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()));
+            let mut names: Vec<_> =
+                names.map(|n| n.unwrap_or_else(|e| format!("(something unreadable: {e})"))).collect();
+            names.sort_unstable();
+            names.retain(|n| !KNOWN.contains(&n.as_str()));
+            found.extend(
+                names.iter().map(|n| format!(".claude/{n} is there, and may bring its own commands")),
+            );
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => found.push(format!(".claude could not be read, so it may start anything: {e}")),
+    }
+}
+
+/// Reads an ordinary file of ordinary size. A project could link to something endless.
+fn read(path: &Path) -> std::io::Result<String> {
+    const MOST: u64 = 1 << 20;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("it is not a file"));
+    }
+    let mut text = String::new();
+    let size = std::fs::File::open(path)?.take(MOST).read_to_string(&mut text)?;
+    if size as u64 == MOST {
+        Err(std::io::Error::other("it is too big"))
+    } else {
+        Ok(text)
+    }
+}
+
+fn permissions(name: &str, p: &serde_json::Map<String, Value>, found: &mut Vec<String>) {
+    for (key, v) in p {
+        match key.as_str() {
+            "deny" | "ask" => {}
+            "allow" if v.as_array().is_some_and(Vec::is_empty) => {}
+            "allow" => {
+                found.extend(each(v).map(|v| format!("{name} lets Claude use this without asking: {v}")))
+            }
+            "defaultMode" => found.push(format!("{name} sets the permission mode: {v}")),
+            _ => found.push(format!("{name} sets permissions.{key}: {v}")),
+        }
+    }
+}
+
+/// The items of a list, or the value itself when it is not one.
+fn each(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice).iter()
 }

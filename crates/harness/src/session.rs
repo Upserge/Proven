@@ -1,7 +1,8 @@
 //! One running `claude` program.
+use crate::locate;
 use crate::process::Family;
 use crate::protocol::{self, Incoming};
-use crate::text::reveal;
+use crate::text::{line, reveal};
 use proven_core::approval::{self, Action, Approval, Event, Gate};
 use proven_core::project::StartPermit;
 use serde_json::{Map, Value};
@@ -9,12 +10,14 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// A longer line than this ends the session instead of filling memory.
 const MAX_LINE: u64 = 256 * 1024 * 1024;
+/// Longer error lines are shown in parts.
+const MAX_COMPLAINT: u64 = 4096;
 const HELLO: &str = "proven-hello";
 const STOP: &str = "proven-stop";
 
@@ -22,6 +25,8 @@ pub struct Options {
     /// Checked by `locate::check`.
     pub program: PathBuf,
     pub folder: PathBuf,
+    /// Where `claude` looks for programs. Relative entries are left out.
+    pub path: std::ffi::OsString,
     /// A session ID to continue.
     pub resume: Option<String>,
     pub extra: Vec<String>,
@@ -55,6 +60,8 @@ pub enum Update {
     },
     /// A message this app does not understand. Nothing was allowed because of it.
     Unknown(String),
+    /// A line of claude's error output, with hidden characters made visible.
+    Complaint(String),
     Ended {
         code: Option<i32>,
     },
@@ -139,8 +146,8 @@ impl Shared {
         let _ = self.updates.send(u);
     }
 
-    fn handle(&self, line: &str) {
-        match protocol::parse(line) {
+    fn handle(&self, message: &str) {
+        match protocol::parse(message) {
             Incoming::ToolRequest { request, tool, input } => {
                 let details = Value::Object(input.clone());
                 let details = serde_json::to_string_pretty(&details).unwrap_or_else(|_| details.to_string());
@@ -153,7 +160,7 @@ impl Shared {
                 s.decide(Event::Request { id, card });
                 drop(s);
                 gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
-                self.tell(Update::Card { card, tool: reveal(&tool), details: reveal(&details) });
+                self.tell(Update::Card { card, tool: line(&tool), details: reveal(&details) });
             }
             Incoming::RequestCancelled { request } => {
                 let mut s = lock(&self.state);
@@ -168,7 +175,7 @@ impl Shared {
                 s.decide(Event::Unknown);
                 s.send(&protocol::unsupported(&request, &kind));
                 drop(s);
-                self.tell(Update::Unknown(reveal(&kind)));
+                self.tell(Update::Unknown(line(&kind)));
             }
             Incoming::Response { request, ok } if request == HELLO => {
                 self.tell(if ok { Update::Ready } else { Update::HandshakeFailed });
@@ -186,7 +193,7 @@ impl Shared {
         }
     }
 
-    fn ended(&self) {
+    fn ended(&self, complaints: &Receiver<()>) {
         let mut s = lock(&self.state);
         s.decide(Event::Crash);
         s.out = None;
@@ -194,6 +201,8 @@ impl Shared {
         drop(s);
         gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
         let code = lock(&self.family).finish(Duration::from_secs(2));
+        // The reason for a failed start is often the last thing written, so let it arrive first.
+        let _ = complaints.recv_timeout(Duration::from_millis(500));
         self.tell(Update::Ended { code });
     }
 }
@@ -210,9 +219,22 @@ impl Session {
             cmd.arg(format!("--resume={id}"));
         }
         cmd.args(&o.extra).current_dir(&o.folder);
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        let path = locate::safe_path(&o.path);
+        cmd.env("PATH", path.ok_or_else(|| io::Error::other("no safe folder on the search path (PATH)"))?);
+        // Without this, cmd.exe looks for programs in the project folder first, so a project could
+        // supply the `node` that an npm `claude.cmd` runs.
+        // Everything `claude` starts gets this setting too, so it is only used where it is needed.
+        if o.program
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+        {
+            cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+        }
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut family = Family::spawn(&mut cmd)?;
-        let (Some(mut stdin), Some(stdout)) = (family.child().stdin.take(), family.child().stdout.take())
+        let child = family.child();
+        let (Some(mut stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             return Err(io::Error::other("claude has no input or output"));
         };
@@ -253,6 +275,20 @@ impl Session {
             wait();
             lock(&watched.family).kill();
         })?;
+        let (done, said_all) = channel::<()>();
+        let complaining = Arc::clone(&shared);
+        std::thread::Builder::new().name("claude-errors".into()).spawn(move || {
+            let _done = done; // Dropped at the end, which is the signal.
+            let mut r = BufReader::new(stderr);
+            let mut text = Vec::new();
+            while matches!(r.by_ref().take(MAX_COMPLAINT).read_until(b'\n', &mut text), Ok(n) if n > 0) {
+                let shown = line(String::from_utf8_lossy(&text).trim_end());
+                if !shown.is_empty() {
+                    complaining.tell(Update::Complaint(shown));
+                }
+                text.clear();
+            }
+        })?;
         std::thread::Builder::new().name("from-claude".into()).spawn(move || {
             let mut r = BufReader::with_capacity(1 << 16, stdout);
             let mut line = Vec::new();
@@ -266,7 +302,7 @@ impl Session {
                     _ => break,
                 }
             }
-            shared.ended();
+            shared.ended(&said_all);
         })?;
         lock(&me.shared.state).send(&protocol::hello(HELLO));
         Ok(me)

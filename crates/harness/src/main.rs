@@ -48,11 +48,11 @@ fn run() -> Result<(), String> {
     let program = locate::check(&program, &folder).map_err(|p| match p {
         locate::Problem::NotFound => "That claude program does not exist.".to_string(),
         locate::Problem::InsideProject(p) => {
-            format!("Refusing to run {}: it is inside the project folder.", p.display())
+            format!("Refusing to run {}: it is inside the project folder.", text::path(&p))
         }
     })?;
 
-    println!("Folder:  {}\nProgram: {}", folder.display(), program.display());
+    println!("Folder:  {}\nProgram: {}", text::path(&folder), text::path(&program));
     let found = trust::scan(&folder);
     if found.is_empty() {
         println!("This folder's own settings do not start anything.");

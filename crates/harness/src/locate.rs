@@ -21,15 +21,22 @@ pub fn on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The project folder as a plain full path. `canonicalize` is avoided on purpose: on Windows it gives a
-/// `\\?\` path, which cmd.exe and many tools cannot work in.
+/// The real project folder, with every link followed once, so that the folder shown, checked and used
+/// is the same one. Windows writes it with a `\\?\` start that cmd.exe and many tools cannot work in,
+/// so that is removed when the shorter path still leads to the same folder.
 pub fn folder(given: &Path) -> std::io::Result<PathBuf> {
-    let full = std::path::absolute(given)?;
-    if std::fs::metadata(&full)?.is_dir() {
-        Ok(full)
-    } else {
-        Err(std::io::Error::other("this is not a folder"))
+    let real = given.canonicalize()?;
+    if !real.is_dir() {
+        return Err(std::io::Error::other("this is not a folder"));
     }
+    let short = real.to_str().and_then(|s| {
+        let s = s.strip_prefix(r"\\?\")?;
+        Some(PathBuf::from(s.strip_prefix(r"UNC\").map_or(s.to_string(), |share| format!(r"\\{share}"))))
+    });
+    Ok(match short {
+        Some(short) if short.canonicalize().is_ok_and(|p| p == real) => short,
+        _ => real,
+    })
 }
 
 /// Check a program before running it for `folder`. Both the given path and the file it really

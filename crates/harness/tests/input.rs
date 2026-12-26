@@ -55,6 +55,8 @@ fn hidden_characters_become_visible() {
     for c in '\0'..=char::MAX {
         assert!(!text::reveal(&c.to_string()).chars().any(text::is_hidden));
     }
+    let odd = std::path::Path::new("a\nb\u{1b}[8m\tc");
+    assert_eq!(text::path(odd), "a<U+000A>b<U+001B>[8m<U+0009>c");
     assert_eq!(text::reveal("naïve 日本語\n\tok"), "naïve 日本語\n\tok");
 }
 
@@ -79,6 +81,19 @@ fn a_project_cannot_supply_claude() {
     let plain = locate::folder(&project).unwrap();
     assert!(plain.is_absolute() && !plain.to_string_lossy().starts_with(r"\\?\"), "{plain:?}");
     assert!(locate::folder(&tools.join(name)).is_err() && locate::folder(&d.join("missing")).is_err());
+
+    // A link is followed once, so changing it later cannot swap the folder that was checked.
+    let link = d.join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([&link, &project])
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(locate::folder(&link).unwrap(), plain);
 
     assert!(trust::scan(&project).is_empty());
     std::fs::create_dir_all(project.join(".claude")).unwrap();

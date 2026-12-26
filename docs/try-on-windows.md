@@ -5,7 +5,7 @@ About ten minutes. Use a personal PC, unless work has approved this. It uses you
 ## Set up
 
 1. In PowerShell, run `claude`. Sign in if it asks, then type `/exit`. If it is not installed, run `irm https://claude.ai/install.ps1 | iex` first and open a new PowerShell window.
-2. On GitHub, open the newest passing run under **Actions**, scroll to **Artifacts** and download **proven-windows**. You must be signed in.
+2. Open the newest passing run in [this list](https://github.com/Upserge/Proven/actions/workflows/checks.yml?query=branch%3Amain+event%3Apush+is%3Asuccess), scroll to **Artifacts** and download **proven-windows**. You must be signed in.
 3. In PowerShell, unpack it and make an empty test folder:
 
 ```powershell

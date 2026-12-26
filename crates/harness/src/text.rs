@@ -23,3 +23,8 @@ pub fn reveal(s: &str) -> String {
     }
     out
 }
+
+/// A path made safe to show on one line. A folder name can hold line breaks and terminal codes.
+pub fn path(p: &std::path::Path) -> String {
+    reveal(&p.to_string_lossy()).replace('\n', "<U+000A>").replace('\t', "<U+0009>")
+}

@@ -56,11 +56,13 @@ pub fn from(n: i64) -> u64 {
 
 pub fn open(folder: &Path) -> Result<Connection> {
     let path = folder.join("memory.db");
+    // Only when there is no file yet: on Unix, opening and closing a file that this program already has
+    // open would silently give up SQLite's lock on it.
     #[cfg(unix)]
-    {
+    if !path.exists() {
         use std::os::unix::fs::OpenOptionsExt;
         let mut options = std::fs::OpenOptions::new();
-        options.append(true).create(true).mode(0o600);
+        options.write(true).create_new(true).mode(0o600);
         options.open(&path).map_err(|e| Error::Storage(e.to_string()))?;
     }
     let mut db = Connection::open(path)?;

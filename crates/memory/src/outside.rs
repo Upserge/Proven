@@ -48,6 +48,7 @@ const NETWORK: &[&str] = &[
     "bunx",
     "choco",
     "curl",
+    "dig",
     "docker",
     "downloadstring",
     "ftp",
@@ -65,8 +66,10 @@ const NETWORK: &[&str] = &[
     "nc",
     "ncat",
     "npx",
+    "nslookup",
     "pipx",
     "podman",
+    "resolve-dnsname",
     "rsync",
     "scoop",
     "scp",
@@ -81,26 +84,44 @@ const NETWORK: &[&str] = &[
 
 /// Programs that read from another computer only when used with certain words. `npm test` is local,
 /// `npm view` shows text that anyone can publish.
-const SOMETIMES: &[(&[&str], &[&str])] = &[
-    (&["git"], &["clone", "fetch", "ls-remote", "pull", "remote", "submodule"]),
-    (
-        &["npm", "pnpm", "yarn", "bun"],
-        &[
-            "add", "audit", "ci", "create", "dlx", "exec", "i", "info", "init", "install", "outdated",
-            "search", "show", "update", "view", "x",
-        ],
-    ),
-    (&["pip", "pip3", "uv", "poetry"], &["add", "download", "index", "install", "search", "sync", "update"]),
-    (&["cargo"], &["add", "info", "install", "search", "update"]),
-    (&["go"], &["get", "install", "list", "mod"]),
-    (
-        &["gem", "composer", "dotnet", "nuget"],
-        &["add", "info", "install", "require", "restore", "search", "show"],
-    ),
-    (
-        &["apt", "apt-get", "dnf", "yum", "pacman", "apk"],
-        &["add", "info", "install", "search", "show", "update"],
-    ),
+const SOMETIMES: &[&str] = &[
+    "apk", "apt", "apt-get", "bun", "cargo", "composer", "dnf", "dotnet", "gem", "git", "go", "npm", "nuget",
+    "pacman", "pip", "pip3", "pnpm", "poetry", "uv", "yarn", "yum",
+];
+const USES: &[&str] = &[
+    "add",
+    "audit",
+    "ci",
+    "clone",
+    "create",
+    "dlx",
+    "download",
+    "exec",
+    "fetch",
+    "get",
+    "i",
+    "index",
+    "info",
+    "init",
+    "install",
+    "list",
+    "lock",
+    "ls-remote",
+    "mod",
+    "outdated",
+    "pull",
+    "remote",
+    "require",
+    "restore",
+    "search",
+    "show",
+    "submodule",
+    "sync",
+    "up",
+    "update",
+    "upgrade",
+    "view",
+    "x",
 ];
 
 /// `\\server\share`, which Windows fetches from another computer. It takes either kind of slash.
@@ -108,6 +129,23 @@ fn on_network(path: &str) -> bool {
     let mut c = path.trim_start().chars();
     let slash = |c: Option<char>| matches!(c, Some('/' | '\\'));
     slash(c.next()) && slash(c.next()) && c.next().is_some_and(|c| !c.is_whitespace())
+}
+
+/// Is there a network path anywhere in this command? A single name after the slashes, as in a search
+/// for `\\d`, is not one: a network path always goes on.
+fn names_network(command: &str) -> bool {
+    let slash = |c: &char| matches!(c, '/' | '\\');
+    let c: Vec<char> = command.chars().collect();
+    (0..c.len()).any(|at| {
+        let inside_a_path = at > 0 && (slash(&c[at - 1]) || c[at - 1].is_alphanumeric() || c[at - 1] == '.');
+        let slashes = c[at..].iter().take_while(|c| slash(c)).count();
+        let rest = &c[at + slashes..];
+        let host = rest.iter().take_while(|c| {
+            c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '$' | '%' | '{' | '}' | '@' | '?')
+        });
+        let host = host.count();
+        !inside_a_path && slashes >= 2 && host > 0 && rest.get(host).is_some_and(slash)
+    })
 }
 
 /// A shell command can hide what it does, so for shells this catches the ordinary cases, not a
@@ -123,9 +161,7 @@ pub fn reads_outside(tool: &str, input: &Value) -> bool {
     let command = command.to_lowercase();
     let words: Vec<&str> = command.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').collect();
     let any = |list: &[&str]| words.iter().any(|w| list.contains(w));
-    any(NETWORK)
-        || SOMETIMES.iter().any(|(programs, uses)| any(programs) && any(uses))
-        || command.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | '(')).any(on_network)
+    any(NETWORK) || (any(SOMETIMES) && any(USES)) || words == ["yarn"] || names_network(&command)
 }
 
 #[cfg(test)]
@@ -170,6 +206,16 @@ mod tests {
             ("PowerShell", "winget show git", true),
             ("PowerShell", "type \\\\evil.example\\share\\a.txt", true),
             ("PowerShell", "Get-Content \"\\\\evil.example\\a.txt\"", true),
+            ("PowerShell", "Get-Content -Path:\\\\evil.example\\s\\a.txt", true),
+            ("PowerShell", "gc a.txt,\\\\evil.example\\s\\a.txt", true),
+            ("PowerShell", "gc \\\\$h\\s\\a.txt", true),
+            ("Bash", "cat <//evil.example/s/a", true),
+            ("Bash", "cat \\\\\\\\evil.example\\\\s\\\\a", true),
+            ("Bash", "cat src//lib.rs ..//a/b # // comment", false),
+            ("Bash", "grep -E '\\\\d+' notes.txt", false),
+            ("Bash", "yarn", true),
+            ("Bash", "yarn upgrade", true),
+            ("Bash", "nslookup -type=txt evil.example", true),
             ("PowerShell", "type C:\\a\\b.txt", false),
         ] {
             assert_eq!(reads_outside(tool, &json!({ "command": command })), outside, "{command}");

@@ -503,7 +503,10 @@ impl Change<'_> {
         if let Some(old) = replaces {
             let old = self.fact(old)?.ok_or(Error::NoSuchFact)?;
             match (old.status, store::current(&self.tx, old.id)?) {
-                (Status::InUse, _) if old.text.as_deref() == Some(text) => return Ok(Saved::Already(old.id)),
+                (Status::InUse, _) if old.text.as_deref() == Some(text) => {
+                    self.told(who, old.id)?;
+                    return Ok(Saved::Already(old.id));
+                }
                 (Status::InUse, _) => {}
                 (Status::Replaced, Some(by)) => return Err(Error::AlreadyReplaced { by }),
                 _ => return Err(Error::NoSuchFact),
@@ -519,11 +522,13 @@ impl Change<'_> {
         };
         if replaces.is_none() {
             if let Some(id) = same(Status::InUse)? {
+                self.told(who, id)?;
                 return Ok(Saved::Already(id));
             }
         }
         if outside {
             if let Some(id) = same(Status::Waiting)? {
+                self.told(who, id)?;
                 return Ok(Saved::Waits(id));
             }
             self.room(Status::Waiting, MOST_WAITING)?;
@@ -537,11 +542,9 @@ impl Change<'_> {
             params![store::to(self.project), text, who.map(|(c, _)| store::to(c)), replaces.map(store::to)],
         )?;
         let id = store::from(self.tx.last_insert_rowid());
+        self.told(who, id)?;
         let action = match who {
-            Some((chat, _)) => {
-                self.now_knows(chat, id)?;
-                self.report(store::Kind::ChatSaved, chat, id)?
-            }
+            Some((chat, _)) => self.report(store::Kind::ChatSaved, chat, id)?,
             None => self.report(store::Kind::PersonSaved, id, 0)?,
         };
         match action {
@@ -557,18 +560,36 @@ impl Change<'_> {
         }
     }
 
-    /// The core has just brought this fact into use, so it now takes the place of the old one.
+    /// The core has just brought this fact into use, so it now takes the place of the one it corrects,
+    /// and of any that says the same. Two copies would later be corrected one at a time.
     fn in_use(&mut self, id: u64, replaces: Option<u64>) -> Result<()> {
         self.tx.execute("UPDATE facts SET status = 'in use' WHERE id = ?", [store::to(id)])?;
-        let Some(old) = replaces else { return Ok(()) };
-        if !matches!(self.report(store::Kind::Replaced, old, id)?, Action::Replaced) {
-            return Err(Error::Damaged);
+        let mut old: Vec<u64> = {
+            let mut q = self.tx.prepare(
+                "SELECT f.id FROM facts f JOIN facts new ON new.id = ? AND f.text = new.text
+                 WHERE f.project = new.project AND f.status = 'in use' AND f.id <> new.id",
+            )?;
+            let rows = q.query_map([store::to(id)], |r| Ok(store::from(r.get(0)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        old.extend(replaces);
+        for old in old {
+            if !matches!(self.report(store::Kind::Replaced, old, id)?, Action::Replaced) {
+                return Err(Error::Damaged);
+            }
+            let ids = [store::to(id), store::to(old)];
+            self.tx.execute("UPDATE facts SET status = 'replaced', replaced_by = ? WHERE id = ?", ids)?;
+            // Other corrections to the old fact now correct this one. The person sees that before
+            // approving.
+            self.tx
+                .execute("UPDATE facts SET replaces = ? WHERE replaces = ? AND status = 'waiting'", ids)?;
         }
-        let ids = [store::to(id), store::to(old)];
-        self.tx.execute("UPDATE facts SET status = 'replaced', replaced_by = ? WHERE id = ?", ids)?;
-        // Other corrections to the old fact now correct this one. The person sees that before approving.
-        self.tx.execute("UPDATE facts SET replaces = ? WHERE replaces = ? AND status = 'waiting'", ids)?;
         Ok(())
+    }
+
+    /// The chat that saved this fact, or saved it again, has it and must hear if it stops holding.
+    fn told(&self, who: Option<(u64, bool)>, fact: u64) -> Result<()> {
+        who.map_or(Ok(()), |(chat, _)| self.now_knows(chat, fact))
     }
 
     fn now_knows(&self, chat: u64, fact: u64) -> Result<()> {

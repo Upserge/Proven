@@ -29,24 +29,25 @@ const PREFIXES: &[&str] = &[
     "xoxs-",
 ];
 
+/// Compared with `_` and `-` read as spaces.
 const LABELS: &[&str] = &[
-    "access_key",
-    "access-key",
-    "account_key",
+    "access key",
+    "accesskey",
+    "account key",
     "accountkey",
-    "api_key",
-    "api-key",
-    "apikey",
     "api key",
+    "apikey",
     "credential",
     "credentials",
+    "passcode",
     "passphrase",
     "passwd",
     "password",
-    "private_key",
+    "private key",
     "pwd",
     "secret",
-    "secret_key",
+    "secret key",
+    "secretkey",
     "token",
 ];
 
@@ -117,7 +118,7 @@ fn value_at(rest: &str, least: usize, letters: bool) -> bool {
 
 /// `password: hunter2`, `DB_TOKEN="…"`, `the api key is …`, `Bearer …`
 fn labelled(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase(); // keeps every position the same
+    let lower = text.to_ascii_lowercase().replace(['_', '-'], " "); // keeps every position the same
     let after =
         |label: &'static str| lower.match_indices(label).map(move |(at, _)| &text[at + label.len()..]);
     LABELS.iter().flat_map(|l| after(l)).any(|rest| {
@@ -160,6 +161,11 @@ mod tests {
             "password=letmeinplease".into(),
             "password: $ecret123".into(),
             "Log in as admin, password: letmein.\nThen restart.".into(),
+            "Secret access key: wJalrXUtnFEMI/K7MDENG/bPxRfiCYzzzzzzzzzz".into(),
+            "Secret key: abc12345xyz".into(),
+            "The private key is abc12345xyz".into(),
+            "aws_secret_access_key = abc12345xyz".into(),
+            "x-api-key: abc12345xyz".into(),
             "token={abc12345".into(),
             "{\"api_key\": \"abc12345\"}".into(),
             "postgres://admin:letmein@db.internal/app".into(),

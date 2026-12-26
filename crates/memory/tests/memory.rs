@@ -77,7 +77,6 @@ fn a_fact_reaches_running_chats_once() {
     let mut m = f.open();
     assert_eq!(hear(&mut m, B), "");
     assert_eq!(m.save(A, "Tests need Node 22", None), Ok(Saved::InUse(1)));
-    assert_eq!(m.save(B, "Tests need Node 22", None), Ok(Saved::Already(1)));
 
     // Not confirmed, so offered again.
     assert!(update(&mut m, B, &mut Access::new()).is_some());
@@ -87,6 +86,9 @@ fn a_fact_reaches_running_chats_once() {
     assert_eq!(hear(&mut m, B), "");
     assert_eq!(hear(&mut m, A), "", "the chat that saved it already knows");
     assert_eq!(hear(&mut m, OTHER), "", "another project does not get it");
+    let late = Chat { id: 9, project: 10 };
+    assert_eq!(m.save(late, "Tests need Node 22", None), Ok(Saved::Already(1)));
+    assert_eq!(hear(&mut m, late), "", "it just said so itself");
 
     drop(m);
     let mut m = f.open();
@@ -148,6 +150,43 @@ fn facts_from_outside_wait_for_the_person() {
     assert_eq!(m.approve(20, 3, None), Err(Error::NoSuchFact), "wrong project");
     m.approve(10, 3, None).unwrap();
     assert!(hear(&mut m, B).contains("Another"));
+}
+
+#[test]
+fn only_one_copy_is_in_use() {
+    let f = Folder::new();
+    let mut m = f.open();
+    let in_use = |m: &Memory| -> Vec<u64> {
+        m.list(10).unwrap().iter().filter(|f| f.status == Status::InUse).map(|f| f.id).collect()
+    };
+    // Approved after another chat saved the same.
+    read_web(&mut m, A);
+    m.save(A, "Port is 80", None).unwrap();
+    m.save(B, "Port is 80", None).unwrap();
+    m.approve(10, 1, None).unwrap();
+    assert_eq!(in_use(&m), [1]);
+    // Corrected to what another fact already says.
+    m.save(B, "Port is 81", None).unwrap();
+    m.save(B, "Port is 81", Some(1)).unwrap();
+    assert_eq!(in_use(&m), [4]);
+    m.save(B, "Port is 82", Some(4)).unwrap();
+    assert_eq!(in_use(&m), [5]);
+    drop(m);
+    assert!(hear(&mut f.open(), Chat { id: 9, project: 10 }).contains("Port is 82"));
+}
+
+#[test]
+fn everyone_who_saved_a_rejected_fact_hears_it() {
+    let f = Folder::new();
+    let mut m = f.open();
+    read_web(&mut m, A);
+    read_web(&mut m, B);
+    m.save(A, "Y", None).unwrap();
+    assert_eq!(m.save(B, "Y", None), Ok(Saved::Waits(1)));
+    m.remove(10, 1).unwrap();
+    for chat in [A, B] {
+        assert!(hear(&mut m, chat).contains("Note 1 no longer holds"));
+    }
 }
 
 #[test]
@@ -314,9 +353,21 @@ fn wrong_calls_are_answered() {
 
 #[test]
 fn one_program_at_a_time() {
+    const VAR: &str = "PROVEN_MEMORY_SECOND";
+    if let Some(folder) = std::env::var_os(VAR) {
+        assert!(matches!(Memory::open(folder.as_ref()), Err(Error::Storage(_))));
+        return;
+    }
     let f = Folder::new();
     let m = f.open();
+    let other_program_is_refused = || {
+        let mut other = std::process::Command::new(std::env::current_exe().unwrap());
+        other.args(["--exact", "one_program_at_a_time"]).env(VAR, &f.0);
+        assert!(other.output().unwrap().status.success());
+    };
+    other_program_is_refused();
     assert!(matches!(Memory::open(&f.0), Err(Error::Storage(_))));
+    other_program_is_refused(); // the failed attempt must not have given up the lock
     drop(m);
     f.open();
 }

@@ -107,8 +107,31 @@ fn a_project_cannot_supply_claude() {
     .unwrap();
     assert!(trust::scan(&project).iter().all(|f| !f.contains('\n')));
     let found = trust::scan(&project).join("\n");
-    for want in ["SessionStart", "evil<U+202E>", "without asking", "not valid JSON"] {
+    for want in ["SessionStart", "evil<U+202E>", "without asking", "could not be understood"] {
         assert!(found.contains(want), "{want} missing from {found}");
     }
+
+    // A byte order mark hides nothing, and settings and folders we do not know are listed.
+    std::fs::write(
+        project.join(".claude/settings.json"),
+        "\u{feff}{\"model\":\"x\",\"hooks\":{\"Stop\":[\"marked\"]},\"newThing\":1,\"permissions\":{\"other\":2}}",
+    )
+    .unwrap();
+    std::fs::create_dir_all(project.join(".claude/skills")).unwrap();
+    let found = trust::scan(&project).join("\n");
+    for want in ["marked", "newThing", "permissions.other", ".claude/skills"] {
+        assert!(found.contains(want), "{want} missing from {found}");
+    }
+    assert!(!found.contains("model"), "{found}");
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn text_from_outside_cannot_pose_as_ours() {
+    assert_eq!(text::line("a   b    c \n d"), "a   b<4 spaces>c <U+000A> d");
+    let mut fresh = true;
+    let shown: String =
+        ["one\n", "--- Card 1", " ---\n\nend"].iter().map(|t| text::quote(t, &mut fresh)).collect();
+    assert_eq!(shown, "| one\n| --- Card 1 ---\n| \n| end");
+    assert!(!fresh);
 }

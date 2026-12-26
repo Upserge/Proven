@@ -210,6 +210,9 @@ impl Session {
             cmd.arg(format!("--resume={id}"));
         }
         cmd.args(&o.extra).current_dir(&o.folder);
+        // Without this, cmd.exe looks for programs in the project folder first, so a project could
+        // supply the `node` that an npm `claude.cmd` runs. Other systems ignore it.
+        cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
         let mut family = Family::spawn(&mut cmd)?;
         let (Some(mut stdin), Some(stdout)) = (family.child().stdin.take(), family.child().stdout.take())

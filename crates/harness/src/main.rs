@@ -89,6 +89,7 @@ fn run() -> Result<(), String> {
     });
 
     let mut open = BTreeSet::new();
+    let mut fresh = true;
     for input in rx {
         match input {
             Input::Typed(line) => {
@@ -119,39 +120,45 @@ fn run() -> Result<(), String> {
                 }
             }
             Input::TypingEnded => session.close(),
-            Input::Claude(u) => match u {
-                Update::Ready => println!("Ready."),
-                Update::HandshakeFailed => return Err("claude refused the connection.".into()),
-                Update::Loaded { session, version, mode } => {
-                    println!(
-                        "[session {}, claude {}, mode {}]",
-                        text::line(&session),
-                        text::line(&version),
-                        text::line(&mode)
-                    );
+            Input::Claude(u) => {
+                if !fresh && !matches!(u, Update::Text(_)) {
+                    println!();
+                    fresh = true;
                 }
-                Update::Text(t) => print!("{t}"),
-                Update::Card { card, tool, details } => {
-                    open.insert(card);
-                    println!("\n--- Card {card}: Claude wants to use {tool} ---\n{details}\n--- y {card} to allow, n {card} to deny ---");
-                }
-                Update::CardGone { card } => {
-                    if open.remove(&card) {
-                        println!("Card {card} was cancelled.");
+                match u {
+                    Update::Ready => println!("Ready."),
+                    Update::HandshakeFailed => return Err("claude refused the connection.".into()),
+                    Update::Loaded { session, version, mode } => {
+                        println!(
+                            "[session {}, claude {}, mode {}]",
+                            text::line(&session),
+                            text::line(&version),
+                            text::line(&mode)
+                        );
+                    }
+                    Update::Text(t) => print!("{}", text::quote(&t, &mut fresh)),
+                    Update::Card { card, tool, details } => {
+                        open.insert(card);
+                        println!("--- Card {card}: Claude wants to use {tool} ---\n{details}\n--- y {card} to allow, n {card} to deny ---");
+                    }
+                    Update::CardGone { card } => {
+                        if open.remove(&card) {
+                            println!("Card {card} was cancelled.");
+                        }
+                    }
+                    Update::TurnEnded { ok, reason, .. } => {
+                        println!("[{}: {}]", if ok { "done" } else { "stopped" }, text::line(&reason))
+                    }
+                    Update::Unknown(k) => println!("[ignored an unknown message: {k}]"),
+                    Update::Ended { code } => {
+                        println!(
+                            "claude has ended{}.",
+                            code.map(|c| format!(" with code {c}")).unwrap_or_default()
+                        );
+                        return Ok(());
                     }
                 }
-                Update::TurnEnded { ok, reason, .. } => {
-                    println!("\n[{}: {}]", if ok { "done" } else { "stopped" }, text::line(&reason))
-                }
-                Update::Unknown(k) => println!("[ignored an unknown message: {k}]"),
-                Update::Ended { code } => {
-                    println!(
-                        "claude has ended{}.",
-                        code.map(|c| format!(" with code {c}")).unwrap_or_default()
-                    );
-                    return Ok(());
-                }
-            },
+            }
         }
         let _ = std::io::stdout().flush();
     }

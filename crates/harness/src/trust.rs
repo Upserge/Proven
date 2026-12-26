@@ -5,11 +5,10 @@ use serde_json::Value;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
-/// Settings that cannot start a program or let Claude do more.
+/// Settings that cannot start a program, let Claude do more or delete anything.
 const HARMLESS: &[&str] = &[
     "$schema",
     "attribution",
-    "cleanupPeriodDays",
     "includeCoAuthoredBy",
     "language",
     "model",
@@ -19,10 +18,6 @@ const HARMLESS: &[&str] = &[
 
 /// Files in `.claude` that hold only words, or that are read here one by one.
 const KNOWN: &[&str] = &[".gitignore", "CLAUDE.md", "settings.json", "settings.local.json"];
-
-/// The most that a person can be expected to read. A longer list is refused, never cut: the part
-/// left out could be the part that matters.
-pub const TOO_LONG: usize = 20_000;
 
 /// Plain descriptions of everything found. An unreadable file is reported, not skipped.
 /// `claude` also uses some files from the folders above, so those are looked at too. The settings

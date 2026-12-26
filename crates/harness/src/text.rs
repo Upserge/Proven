@@ -31,7 +31,7 @@ pub fn line(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut spaces = 0;
     for c in reveal(s).chars().chain(['\0']) {
-        if c != '\n' && c != '\t' && c.is_whitespace() {
+        if c == ' ' {
             spaces += 1;
             continue;
         }
@@ -43,7 +43,7 @@ pub fn line(s: &str) -> String {
         spaces = 0;
         match c {
             '\0' => {}
-            '\n' | '\t' => out.push_str(&format!("<U+{:04X}>", c as u32)),
+            c if c.is_whitespace() => out.push_str(&format!("<U+{:04X}>", c as u32)),
             _ => out.push(c),
         }
     }

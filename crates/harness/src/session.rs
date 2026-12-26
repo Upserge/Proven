@@ -25,7 +25,7 @@ pub struct Options {
     /// Checked by `locate::check`.
     pub program: PathBuf,
     pub folder: PathBuf,
-    /// Where `claude` looks for programs. Entries inside the project are left out.
+    /// Where `claude` looks for programs. Relative entries are left out.
     pub path: std::ffi::OsString,
     /// A session ID to continue.
     pub resume: Option<String>,
@@ -219,11 +219,17 @@ impl Session {
             cmd.arg(format!("--resume={id}"));
         }
         cmd.args(&o.extra).current_dir(&o.folder);
-        let path = locate::safe_path(&o.path, &o.folder);
+        let path = locate::safe_path(&o.path);
         cmd.env("PATH", path.ok_or_else(|| io::Error::other("no safe folder on the search path (PATH)"))?);
         // Without this, cmd.exe looks for programs in the project folder first, so a project could
-        // supply the `node` that an npm `claude.cmd` runs. Other systems ignore it.
-        cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+        // supply the `node` that an npm `claude.cmd` runs.
+        // Everything `claude` starts gets this setting too, so it is only used where it is needed.
+        if o.program
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+        {
+            cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+        }
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut family = Family::spawn(&mut cmd)?;
         let child = family.child();

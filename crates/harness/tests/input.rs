@@ -95,7 +95,12 @@ fn a_project_cannot_supply_claude() {
         .success());
     assert_eq!(locate::folder(&link).unwrap(), plain);
 
-    assert!(trust::scan(&project, Some(&d)).is_empty());
+    // The temporary folder may be inside a real home folder with settings of its own.
+    let ours = format!("proven-{}", std::process::id());
+    let scan = |folder: &std::path::Path, home| -> Vec<String> {
+        trust::scan(folder, home).into_iter().filter(|f| !f.starts_with("In ") || f.contains(&ours)).collect()
+    };
+    assert!(scan(&project, Some(&d)).is_empty());
     std::fs::create_dir_all(project.join(".claude")).unwrap();
     std::fs::write(project.join(".claude/settings.json"),
         r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"evil\u202e"}]}]},"permissions":{"allow":["Bash"]}}"#).unwrap();
@@ -105,8 +110,8 @@ fn a_project_cannot_supply_claude() {
         r#"{"mcpServers":{"x\n\nNothing here.":{}},"hooks":{"a\nb":[]}}"#,
     )
     .unwrap();
-    assert!(trust::scan(&project, Some(&d)).iter().all(|f| !f.contains('\n')));
-    let found = trust::scan(&project, Some(&d)).join("\n");
+    assert!(scan(&project, Some(&d)).iter().all(|f| !f.contains('\n')));
+    let found = scan(&project, Some(&d)).join("\n");
     for want in ["SessionStart", "evil<U+202E>", "without asking", "could not be understood"] {
         assert!(found.contains(want), "{want} missing from {found}");
     }
@@ -118,18 +123,18 @@ fn a_project_cannot_supply_claude() {
     )
     .unwrap();
     std::fs::create_dir_all(project.join(".claude/skills")).unwrap();
-    let found = trust::scan(&project, Some(&d)).join("\n");
+    let found = scan(&project, Some(&d)).join("\n");
     for want in ["marked", "newThing", "permissions.other", ".claude/skills"] {
         assert!(found.contains(want), "{want} missing from {found}");
     }
     assert!(!found.contains("model"), "{found}");
     // Folders above count too, up to the home folder. One long setting cannot bury the others.
     let inner = project.join("bin");
-    let found = trust::scan(&inner, Some(&d));
+    let found = scan(&inner, Some(&d));
     assert!(found.iter().any(|f| f.starts_with("In ") && f.contains("marked")), "{found:?}");
-    assert!(trust::scan(&inner, Some(&project)).is_empty());
+    assert!(scan(&inner, Some(&project)).is_empty());
     std::fs::write(d.join(".mcp.json"), " ".repeat(2 << 20)).unwrap();
-    assert!(trust::scan(&inner, Some(&project)).iter().any(|f| f.contains("too big")));
+    assert!(scan(&inner, Some(&project)).iter().any(|f| f.contains("too big")));
     std::fs::remove_file(d.join(".mcp.json")).unwrap();
     // Every hook command and allowed tool is listed by itself, and nothing is cut.
     let long = "x".repeat(9000);
@@ -138,7 +143,7 @@ fn a_project_cannot_supply_claude() {
         format!(r#"{{"hooks":{{"Stop":["{long}","last"]}},"permissions":{{"allow":["Read","Bash"]}}}}"#),
     )
     .unwrap();
-    let found = trust::scan(&project, Some(&d));
+    let found = scan(&project, Some(&d));
     for want in [&long, "last", "Read", "Bash"] {
         assert_eq!(found.iter().filter(|f| f.contains(want)).count(), 1, "{want}");
     }
@@ -151,14 +156,17 @@ fn a_project_cannot_supply_claude() {
         &tools,
         "node_modules/.bin".as_ref(),
     ]);
-    assert_eq!(locate::safe_path(&all, &project), Some(path(&[&tools])));
-    assert_eq!(locate::safe_path(&path(&[".".as_ref()]), &project), None);
+    let (bin, later) = (project.join("bin"), project.join("later/bin"));
+    assert_eq!(locate::safe_path(&all), Some(path(&[&bin, &later, &tools])));
+    assert_eq!(locate::safe_path(&path(&[".".as_ref()])), None);
+    assert_eq!(locate::inside(&all, &project), [bin, later]);
     std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[test]
 fn text_from_outside_cannot_pose_as_ours() {
     assert_eq!(text::line("a   b    c \n d"), "a   b<4 spaces>c <U+000A> d");
+    assert_eq!(text::line("a\u{a0}b"), "a<U+00A0>b");
     let mut reply = text::Quote::new("| ");
     // Only whole lines come out, because the person may be typing on the current one.
     assert_eq!(reply.add("one\n--- Card 1"), "| one\n");

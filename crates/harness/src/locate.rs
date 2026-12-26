@@ -54,18 +54,24 @@ pub fn check(program: &Path, folder: &Path) -> Result<PathBuf, Problem> {
     std::path::absolute(program).map_err(|_| Problem::NotFound)
 }
 
-/// The search path without entries that a project could fill: relative ones, which are looked up in
-/// the project folder, and ones inside it. `None` when nothing is left, because an empty search path
-/// means "the current folder" on some systems.
-pub fn safe_path(path: &std::ffi::OsStr, folder: &Path) -> Option<std::ffi::OsString> {
-    let folder = folder.canonicalize().ok()?;
-    // A folder that does not exist yet could be made later, so its nearest real parent decides.
-    let inside =
-        |d: &Path| d.ancestors().find_map(|a| a.canonicalize().ok()).is_none_or(|a| a.starts_with(&folder));
-    let kept: Vec<_> = std::env::split_paths(path).filter(|d| d.is_absolute() && !inside(d)).collect();
+/// The search path without relative entries, which are looked up in the project folder. `None` when
+/// nothing is left, because an empty search path means "the current folder" on some systems.
+pub fn safe_path(path: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let kept: Vec<_> = std::env::split_paths(path).filter(|d| d.is_absolute()).collect();
     if kept.is_empty() {
         None
     } else {
         std::env::join_paths(kept).ok()
     }
+}
+
+/// Entries of the search path inside the project, such as an active Python environment. They keep
+/// working, because the person set them up, but the person is told before trusting the folder.
+pub fn inside(path: &std::ffi::OsStr, folder: &Path) -> Vec<PathBuf> {
+    let Ok(folder) = folder.canonicalize() else { return Vec::new() };
+    // A folder that does not exist yet could be made later, so its nearest real parent decides.
+    let real = |d: &Path| d.ancestors().find_map(|a| a.canonicalize().ok());
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute() && real(d).is_none_or(|r| r.starts_with(&folder)))
+        .collect()
 }

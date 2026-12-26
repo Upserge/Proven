@@ -21,6 +21,17 @@ enum Input {
     Claude(Update),
 }
 
+fn ask(question: &str) -> Result<String, String> {
+    print!("{question}");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    match std::io::stdin().read_line(&mut answer) {
+        Ok(0) => Err("Nothing was started.".into()),
+        Ok(_) => Ok(answer),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn run() -> Result<(), String> {
     let (mut program, mut resume, mut folder) = (None, None, None);
     let mut args = std::env::args_os().skip(1);
@@ -56,23 +67,28 @@ fn run() -> Result<(), String> {
     println!("Folder:  {}\nProgram: {}", text::path(&folder), text::path(&program));
     // The same form as `folder`, so that the two can be compared.
     let home = std::env::home_dir().and_then(|h| locate::folder(&h).ok());
-    let found = trust::scan(&folder, home.as_deref());
+    let mut found = trust::scan(&folder, home.as_deref());
+    found.extend(locate::inside(&path, &folder).iter().map(|d| {
+        format!("Claude will use programs from {}, because it is on your search path (PATH)", text::path(d))
+    }));
     if found.is_empty() {
         println!("This folder's own settings do not start anything.");
     } else {
-        if found.iter().map(String::len).sum::<usize>() > trust::TOO_LONG {
-            return Err("This folder's own settings are too long to show and check. Look at its .claude folder and .mcp.json yourself.".into());
-        }
         println!("If you trust this folder, its settings will do the following:");
-        for (i, f) in found.iter().enumerate() {
-            print!("  {}.\n{}", i + 1, text::block("      ", f));
+        // One screen at a time, so that nothing can be pushed out of sight.
+        let list: String = found
+            .iter()
+            .enumerate()
+            .map(|(i, f)| format!("  {}.\n{}", i + 1, text::block("      ", f)))
+            .collect();
+        for (i, line) in list.lines().enumerate() {
+            if i > 0 && i % 20 == 0 {
+                ask("Press Enter to see more: ")?;
+            }
+            println!("{line}");
         }
-        println!("That is {} in all. If you cannot see every one, scroll up first.", found.len());
     }
-    print!("Type trust to continue: ");
-    let _ = std::io::stdout().flush();
-    let mut answer = String::new();
-    std::io::stdin().read_line(&mut answer).map_err(|e| e.to_string())?;
+    let answer = ask("Type trust to continue: ")?;
 
     let mut desk = project::new(1, 0);
     if answer.trim() == "trust" {

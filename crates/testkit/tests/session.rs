@@ -244,7 +244,7 @@ fn a_project_cannot_supply_what_claude_runs() {
     let (tx, rx) = channel();
     let old = std::env::var_os("PATH").unwrap();
     let path =
-        std::env::join_paths(std::iter::once(project.clone()).chain(std::env::split_paths(&old))).unwrap();
+        std::env::join_paths(std::iter::once(PathBuf::from(".")).chain(std::env::split_paths(&old))).unwrap();
     let o = Options { program, folder: project.clone(), path, resume: None, extra: vec![] };
     let _s = Session::start(permit(), &o, tx).unwrap();
     while !matches!(rx.recv_timeout(Duration::from_secs(20)).expect("no end"), Update::Ended { .. }) {}

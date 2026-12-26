@@ -7,5 +7,11 @@ project.loops_stop
 project.stop_holds
 memory.never_fails
 memory.read_iff
+facts.never_fails
+facts.given_iff
+facts.saved_iff
+facts.approved_iff
+facts.replaced_iff
+facts.outside_needs_person
 chats.never_fails
 chats.opened_iff

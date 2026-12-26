@@ -1,0 +1,17 @@
+[package]
+name = "proven-memory"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "proven_memory"
+
+[dependencies]
+proven-core = { path = "../core" }
+proven-harness = { path = "../harness" }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+serde_json = "1"
+
+[lints]
+workspace = true

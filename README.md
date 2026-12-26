@@ -16,6 +16,7 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 | --- | --- | --- |
 | `crates/core` | Makes every decision that lets Claude act | Proven in Lean for every possible sequence of events |
 | `crates/harness` | Starts `claude`, reads its messages, finds and checks programs and folders | Tests against a misbehaving stand-in and the real `claude`, on Windows and Linux |
+| `crates/memory` | Keeps the notes that a project's chats share, and works out what each running chat should be told next | Tests, including one that kills it mid-write |
 | `crates/testkit` | The stand-ins | Not shipped |
 
 The harness can only tell `claude` "allowed" by using up an `Approval`, and only the core can make one. The Rust compiler enforces that.
@@ -24,12 +25,14 @@ The rules are in `proofs/Proofs.lean`; search for "RULE". **A change to a rule, 
 
 Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
 
+Shared notes: a note waits for you if its chat has read the web or a connected tool. Shell commands are judged by the words in them, so a disguised download is not noticed. Text that looks like a password or key is refused, but no such check finds every secret.
+
 ## Checks
 
 ```
 cargo test
 proofs/tools.sh && proofs/check.sh      # Linux
-python3 proofs/mutants.py               # breaks the core 20 ways; every one must be caught
+python3 proofs/mutants.py               # breaks the core 32 ways; every one must be caught
 CLAUDE_BIN=/path/to/claude cargo test -p testkit --test real -- --ignored
 ```
 

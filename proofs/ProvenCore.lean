@@ -240,6 +240,135 @@ def chats.step
     let p ← pairs.remove c.open chat holder
     ok ({ «open» := p }, chats.Action.Nothing)
 
+/-- [proven_core::facts::Facts]
+    Source: 'crates/core/src/facts.rs', lines 5:0-13:1
+    Visibility: public -/
+structure facts.Facts where
+  outside : pairs.Pairs
+  waiting : pairs.Pairs
+  shared : pairs.Pairs
+
+/-- [proven_core::memory::ReadPermit]
+    Source: 'crates/core/src/memory.rs', lines 26:0-28:1
+    Visibility: public -/
+structure memory.ReadPermit where
+  owner : Std.U64
+
+/-- [proven_core::facts::Event]
+    Source: 'crates/core/src/facts.rs', lines 15:0-49:1
+    Visibility: public -/
+@[discriminant isize]
+inductive facts.Event where
+| ReadOutside : Std.U64 → facts.Event
+| ChatSaves : Std.U64 → Std.U64 → Std.U64 → facts.Event
+| UserSaves : Std.U64 → Std.U64 → facts.Event
+| UserApproves : Std.U64 → Std.U64 → facts.Event
+| UserRemoves : Std.U64 → facts.Event
+| Replace : Std.U64 → Std.U64 → Std.U64 → facts.Event
+| Give : Std.U64 → memory.ReadPermit → facts.Event
+
+/-- [proven_core::facts::GivePermit]
+    Source: 'crates/core/src/facts.rs', lines 52:0-54:1
+    Visibility: public -/
+structure facts.GivePermit where
+  fact : Std.U64
+
+/-- [proven_core::facts::{proven_core::facts::GivePermit}::fact]:
+    Source: 'crates/core/src/facts.rs', lines 57:4-59:5
+    Visibility: public -/
+def facts.GivePermit.impl.fact (self : facts.GivePermit) : Result Std.U64 := do
+  ok self.fact
+
+/-- [proven_core::facts::Action]
+    Source: 'crates/core/src/facts.rs', lines 62:0-71:1
+    Visibility: public -/
+@[discriminant isize]
+inductive facts.Action where
+| Nothing : facts.Action
+| Shared : facts.Action
+| Waits : facts.Action
+| Replaced : facts.Action
+| Give : facts.GivePermit → facts.Action
+| Refuse : facts.Action
+
+/-- [proven_core::facts::new]:
+    Source: 'crates/core/src/facts.rs', lines 73:0-75:1
+    Visibility: public -/
+def facts.new : Result facts.Facts := do
+  ok
+    {
+      outside := pairs.Pairs.Nil,
+      waiting := pairs.Pairs.Nil,
+      shared := pairs.Pairs.Nil
+    }
+
+/-- [proven_core::memory::{proven_core::memory::ReadPermit}::owner]:
+    Source: 'crates/core/src/memory.rs', lines 31:4-33:5
+    Visibility: public -/
+def memory.ReadPermit.impl.owner
+  (self : memory.ReadPermit) : Result Std.U64 := do
+  ok self.owner
+
+/-- [proven_core::facts::step]:
+    Source: 'crates/core/src/facts.rs', lines 77:0-125:1
+    Visibility: public -/
+def facts.step
+  (f : facts.Facts) (e : facts.Event) :
+  Result (facts.Facts × facts.Action)
+  := do
+  match e with
+  | facts.Event.ReadOutside chat =>
+    let p ← pairs.add f.outside chat 0#u64
+    ok ({ f with outside := p }, facts.Action.Nothing)
+  | facts.Event.ChatSaves chat fact project =>
+    let waiting ← pairs.remove_first f.waiting fact
+    let shared ← pairs.remove_first f.shared fact
+    let b ← pairs.has_first f.outside chat
+    if b
+    then
+      let p ← pairs.add waiting fact project
+      ok ({ f with waiting := p, shared }, facts.Action.Waits)
+    else
+      let p ← pairs.add shared fact project
+      ok ({ f with waiting, shared := p }, facts.Action.Shared)
+  | facts.Event.UserSaves fact project =>
+    let waiting ← pairs.remove_first f.waiting fact
+    let shared ← pairs.remove_first f.shared fact
+    let p ← pairs.add shared fact project
+    ok ({ f with waiting, shared := p }, facts.Action.Shared)
+  | facts.Event.UserApproves fact project =>
+    let b ← pairs.has f.waiting fact project
+    if b
+    then
+      let waiting ← pairs.remove_first f.waiting fact
+      let p ← pairs.add f.shared fact project
+      ok ({ f with waiting, shared := p }, facts.Action.Shared)
+    else ok (f, facts.Action.Refuse)
+  | facts.Event.UserRemoves fact =>
+    let waiting ← pairs.remove_first f.waiting fact
+    let shared ← pairs.remove_first f.shared fact
+    ok ({ f with waiting, shared }, facts.Action.Nothing)
+  | facts.Event.Replace old new project =>
+    if old != new
+    then
+      let b ← pairs.has f.shared new project
+      if b
+      then
+        let b1 ← pairs.has f.shared old project
+        if b1
+        then
+          let p ← pairs.remove_first f.shared old
+          ok ({ f with shared := p }, facts.Action.Replaced)
+        else ok (f, facts.Action.Refuse)
+      else ok (f, facts.Action.Refuse)
+    else ok (f, facts.Action.Refuse)
+  | facts.Event.Give fact permit =>
+    let i ← memory.ReadPermit.impl.owner permit
+    let b ← pairs.has f.shared fact i
+    if b
+    then ok (f, facts.Action.Give { fact })
+    else ok (f, facts.Action.Refuse)
+
 /-- [proven_core::memory::Grants]
     Source: 'crates/core/src/memory.rs', lines 4:0-7:1
     Visibility: public -/
@@ -254,19 +383,6 @@ inductive memory.Event where
 | UserGrant : Std.U64 → Std.U64 → memory.Event
 | UserRevoke : Std.U64 → Std.U64 → memory.Event
 | Read : Std.U64 → Std.U64 → memory.Event
-
-/-- [proven_core::memory::ReadPermit]
-    Source: 'crates/core/src/memory.rs', lines 26:0-28:1
-    Visibility: public -/
-structure memory.ReadPermit where
-  owner : Std.U64
-
-/-- [proven_core::memory::{proven_core::memory::ReadPermit}::owner]:
-    Source: 'crates/core/src/memory.rs', lines 31:4-33:5
-    Visibility: public -/
-def memory.ReadPermit.impl.owner
-  (self : memory.ReadPermit) : Result Std.U64 := do
-  ok self.owner
 
 /-- [proven_core::memory::Action]
     Source: 'crates/core/src/memory.rs', lines 36:0-40:1

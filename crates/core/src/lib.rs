@@ -12,6 +12,7 @@ extern crate alloc;
 
 pub mod approval;
 pub mod chats;
+pub mod facts;
 pub mod memory;
 pub mod pairs;
 pub mod project;

@@ -4,7 +4,7 @@ If a broken version is accepted, a rule is missing or too weak."""
 import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-A, P, M, C, S = (f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "chats", "pairs"))
+A, P, M, F, C, S = (f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "facts", "chats", "pairs"))
 MUTANTS = [
     ("a click approves whatever is on screen now", A, "has(&waiting, id, card)", "crate::pairs::has_first(&waiting, id)"),
     ("any click approves", A, "if ok {", "if ok || !ok {"),
@@ -23,6 +23,18 @@ MUTANTS = [
     ("every memory is readable", M, "reader == owner || has(&given, reader, owner)", "reader == owner || !has(&given, reader, owner)"),
     ("access works in both directions", M, "has(&given, reader, owner)", "has(&given, reader, owner) || has(&given, owner, reader)"),
     ("access cannot be taken back", M, "given: remove(given, reader, owner)", "given"),
+    ("facts from the web are shared at once", F, "if has_first(&outside, chat) {", "if has_first(&outside, chat) && fact == 0 {"),
+    ("reading the web is forgotten", F, "outside: add(outside, chat, 0)", "outside"),
+    ("every saved fact waits", F, "if has_first(&outside, chat) {", "if has_first(&outside, chat) || project == 0 {"),
+    ("a fact can be approved into another project", F, "has(&waiting, fact, project)", "has_first(&waiting, fact)"),
+    ("approval is not needed to be waiting", F, "if has(&waiting, fact, project) {", "if has(&waiting, fact, project) || fact == 0 {"),
+    ("waiting facts reach a chat", F, "has(&shared, fact, permit.owner())", "has(&shared, fact, permit.owner()) || has(&waiting, fact, permit.owner())"),
+    ("a read permit opens every project", F, "has(&shared, fact, permit.owner())", "has_first(&shared, fact)"),
+    ("removed facts stay in use", F, "(Facts { outside, waiting, shared }, Action::Nothing)", "(Facts { outside, waiting, shared: add(shared, fact, 0) }, Action::Nothing)"),
+    ("replaced facts stay in use", F, "shared: remove_first(shared, old) }", "shared }"),
+    ("a waiting correction replaces a fact", F, "old != new && has(&shared, new, project) && has(&shared, old, project)", "old != new && has(&shared, old, project)"),
+    ("a fact can be replaced twice", F, "old != new && has(&shared, new, project) && has(&shared, old, project)", "old != new && has(&shared, new, project)"),
+    ("a fact can replace itself", F, "old != new && has(&shared, new, project)", "has(&shared, new, project)"),
     ("a chat can be opened twice", C, "if has_first(&open, chat) {", "if has_first(&open, holder) {"),
     ("anyone can close a chat", C, "open: remove(open, chat, holder)", "open: crate::pairs::remove_first(open, chat)"),
     ("list lookup ignores the second number", S, "*x == a && *y == b", "*x == a"),

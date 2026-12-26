@@ -318,6 +318,188 @@ theorem read_iff {init h g reader owner g' a} (n : new = ok init) (H : History s
   rw [m]; simp only [inv n H]; simp; grind
 end memory
 
+/-! ## Facts shared between chats -/
+namespace facts
+open pairs
+
+/-- The chat has read the web or a connected tool at some point. -/
+def Outside (h : List (Event × Action)) (chat : Std.U64) : Prop :=
+  ∃ x ∈ h, x.1 = .ReadOutside chat
+
+/-- After these, a fact no longer waits for the person. -/
+def WaitEnds (fact : Std.U64) (x : Event × Action) : Prop :=
+  match x with
+  | (.ChatSaves _ f _, _) | (.UserSaves f _, _) | (.UserRemoves f, _) | (.UserApproves f _, .Shared) => f = fact
+  | _ => False
+
+/-- The fact was held for the person, who has not dealt with it yet. -/
+def Waiting (h : List (Event × Action)) (fact project : Std.U64) : Prop :=
+  Since h (fun x => ∃ chat, x = (.ChatSaves chat fact project, .Waits)) (WaitEnds fact)
+
+/-- After these, a fact is no longer in use. -/
+def UseEnds (fact : Std.U64) (x : Event × Action) : Prop :=
+  match x with
+  | (.ChatSaves _ f _, _) | (.UserSaves f _, _) | (.UserRemoves f, _) | (.Replace f _ _, .Replaced) => f = fact
+  | _ => False
+
+/-- The fact came into use in this project, and has not been removed or replaced since. -/
+def InUse (h : List (Event × Action)) (fact project : Std.U64) : Prop :=
+  Since h (fun x => x = (.UserSaves fact project, .Shared) ∨ x = (.UserApproves fact project, .Shared) ∨
+    ∃ chat, x = (.ChatSaves chat fact project, .Shared)) (UseEnds fact)
+
+theorem facts (s : Facts) (e : Event) : ∃ s' a, step s e = ok (s', a) ∧
+    (∀ c, (∃ b, (c, b) ∈ toList s'.outside) ↔ e = .ReadOutside c ∨ ∃ b, (c, b) ∈ toList s.outside) ∧
+    (∀ f p, (f, p) ∈ toList s'.waiting ↔
+      (∃ c, (e, a) = (.ChatSaves c f p, .Waits)) ∨ ((f, p) ∈ toList s.waiting ∧ ¬ WaitEnds f (e, a))) ∧
+    (∀ f p, (f, p) ∈ toList s'.shared ↔
+      ((e, a) = (.UserSaves f p, .Shared) ∨ (e, a) = (.UserApproves f p, .Shared) ∨
+        ∃ c, (e, a) = (.ChatSaves c f p, .Shared)) ∨ ((f, p) ∈ toList s.shared ∧ ¬ UseEnds f (e, a))) ∧
+    (∀ c f p, e = .ChatSaves c f p → (a = .Waits ↔ ∃ b, (c, b) ∈ toList s.outside) ∧
+      (a = .Shared ↔ ¬ ∃ b, (c, b) ∈ toList s.outside)) ∧
+    (∀ f p, e = .UserApproves f p → (a = .Shared ↔ (f, p) ∈ toList s.waiting)) ∧
+    (∀ o n p, e = .Replace o n p →
+      (a = .Replaced ↔ o ≠ n ∧ (n, p) ∈ toList s.shared ∧ (o, p) ∈ toList s.shared)) ∧
+    (∀ q, a = .Give q ↔ ∃ t, e = .Give q.fact t ∧ (q.fact, t.owner) ∈ toList s.shared) := by
+  cases e with
+  | ReadOutside c =>
+    exact ⟨_, _, by simp only [step, add_eq, Std.bind_ok]; rfl, by intro i; simp [toList]; grind,
+      by simp [WaitEnds], by simp [UseEnds], by simp, by simp, by simp, by simp⟩
+  | ChatSaves c f p =>
+    obtain ⟨w, hw, mw⟩ := remove_first_eq s.waiting f
+    obtain ⟨u, hu, mu⟩ := remove_first_eq s.shared f
+    by_cases h : ∃ b, (c, b) ∈ toList s.outside
+    · refine ⟨⟨s.outside, .Cons f p w, u⟩, .Waits, by simp [step, hw, hu, has_first_eq, h, add_eq], by simp,
+        ?_, ?_, ?_, by simp, by simp, by simp⟩
+      · intro i j; simp [toList, mw, WaitEnds]; grind
+      · intro i j; simp [mu, UseEnds]; grind
+      · intro _ _ _ he; simp at he; obtain ⟨rfl, _, _⟩ := he; simpa using h
+    · refine ⟨⟨s.outside, w, .Cons f p u⟩, .Shared, by simp [step, hw, hu, has_first_eq, h, add_eq], by simp,
+        ?_, ?_, ?_, by simp, by simp, by simp⟩
+      · intro i j; simp [mw, WaitEnds]; grind
+      · intro i j; simp [toList, mu, UseEnds]; grind
+      · intro _ _ _ he; simp at he; obtain ⟨rfl, _, _⟩ := he; simpa using h
+  | UserSaves f p =>
+    obtain ⟨w, hw, mw⟩ := remove_first_eq s.waiting f
+    obtain ⟨u, hu, mu⟩ := remove_first_eq s.shared f
+    refine ⟨⟨s.outside, w, .Cons f p u⟩, .Shared, by simp [step, hw, hu, add_eq], by simp,
+      ?_, ?_, by simp, by simp, by simp, by simp⟩
+    · intro i j; simp [mw, WaitEnds]; grind
+    · intro i j; simp [toList, mu, UseEnds]; grind
+  | UserApproves f p =>
+    obtain ⟨w, hw, mw⟩ := remove_first_eq s.waiting f
+    by_cases h : (f, p) ∈ toList s.waiting
+    · refine ⟨⟨s.outside, w, .Cons f p s.shared⟩, .Shared, by simp [step, has_eq, h, hw, add_eq], by simp,
+        ?_, ?_, by simp, ?_, by simp, by simp⟩
+      · intro i j; simp [mw, WaitEnds]; grind
+      · intro i j; simp [toList, UseEnds]; grind
+      · intro _ _ he; simp at he; obtain ⟨rfl, rfl⟩ := he; simpa using h
+    · refine ⟨s, .Refuse, by simp [step, has_eq, h], by simp, by simp [WaitEnds], by simp [UseEnds],
+        by simp, ?_, by simp, by simp⟩
+      intro _ _ he; simp at he; obtain ⟨rfl, rfl⟩ := he; simpa using h
+  | UserRemoves f =>
+    obtain ⟨w, hw, mw⟩ := remove_first_eq s.waiting f
+    obtain ⟨u, hu, mu⟩ := remove_first_eq s.shared f
+    refine ⟨⟨s.outside, w, u⟩, .Nothing, by simp [step, hw, hu], by simp,
+      ?_, ?_, by simp, by simp, by simp, by simp⟩
+    · intro i j; simp [mw, WaitEnds]; grind
+    · intro i j; simp [mu, UseEnds]; grind
+  | Replace o n p =>
+    obtain ⟨u, hu, mu⟩ := remove_first_eq s.shared o
+    by_cases h : o ≠ n ∧ (n, p) ∈ toList s.shared ∧ (o, p) ∈ toList s.shared
+    · obtain ⟨h1, h2, h3⟩ := h
+      refine ⟨⟨s.outside, s.waiting, u⟩, .Replaced, by simp [step, has_eq, h1, h2, h3, hu], by simp,
+        by simp [WaitEnds], ?_, by simp, by simp, ?_, by simp⟩
+      · intro i j; simp [mu, UseEnds]; grind
+      · intro _ _ _ he; simp at he; obtain ⟨rfl, rfl, rfl⟩ := he; simp [h1, h2, h3]
+    · refine ⟨s, .Refuse, ?_, by simp, by simp [WaitEnds], by simp [UseEnds], by simp, by simp, ?_, by simp⟩
+      · simp only [step, has_eq, Std.bind_ok]; split <;> (try split) <;> (try split) <;> simp_all
+      · intro _ _ _ he; simp at he; obtain ⟨rfl, rfl, rfl⟩ := he; simpa using h
+  | Give f t =>
+    by_cases h : (f, t.owner) ∈ toList s.shared
+    · exact ⟨s, .Give ⟨f⟩, by simp [step, memory.ReadPermit.impl.owner, has_eq, h], by simp, by simp [WaitEnds],
+        by simp [UseEnds], by simp, by simp, by simp, by rintro ⟨x⟩; simp; grind⟩
+    · exact ⟨s, .Refuse, by simp [step, memory.ReadPermit.impl.owner, has_eq, h], by simp, by simp [WaitEnds],
+        by simp [UseEnds], by simp, by simp, by simp, by rintro ⟨x⟩; simp; grind⟩
+
+/-- RULE F1. Decisions about facts never crash or get stuck. -/
+theorem never_fails (s : Facts) (e : Event) : ∃ r, step s e = ok r := by
+  obtain ⟨s', a, h, _⟩ := facts s e; exact ⟨_, h⟩
+
+theorem inv {init h s} (n : new = ok init) (H : History step init h s) :
+    (∀ c, (∃ b, (c, b) ∈ toList s.outside) ↔ Outside h c) ∧
+    (∀ f p, (f, p) ∈ toList s.waiting ↔ Waiting h f p) ∧
+    (∀ f p, (f, p) ∈ toList s.shared ↔ InUse h f p) := by
+  induction H with
+  | start => simp [new] at n; subst n; simp [toList, Outside, Waiting, InUse, since_nil]
+  | @next h s e s' a _ st ih =>
+    obtain ⟨s2, a2, st2, mo, mw, mu, _⟩ := facts s e
+    rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+    obtain ⟨io, iw, iu⟩ := ih
+    refine ⟨?_, ?_, ?_⟩
+    · intro c; rw [mo, io]; simp [Outside]
+    · intro f p; rw [mw, iw]; unfold Waiting; rw [since_cons]
+    · intro f p; rw [mu, iu]; unfold InUse; rw [since_cons]
+
+/-- RULE F2. A fact goes into a message exactly when it is in use in the very project whose memory
+    the read permit is for. A fact that waits, was removed or was replaced is never given. -/
+theorem given_iff {init h s fact permit s' a} (n : new = ok init) (H : History step init h s)
+    (st : step s (.Give fact permit) = ok (s', a)) (p : GivePermit) :
+    a = .Give p ↔ p.fact = fact ∧ InUse h fact permit.owner := by
+  obtain ⟨s2, a2, st2, _, _, _, _, _, _, m⟩ := facts s (.Give fact permit)
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  rw [m]; simp only [(inv n H).2.2]; simp; grind
+
+/-- RULE F3. A fact that a chat saves waits for the person exactly when that chat has ever read the
+    web or a connected tool. Otherwise it comes into use at once. -/
+theorem saved_iff {init h s chat fact project s' a} (n : new = ok init) (H : History step init h s)
+    (st : step s (.ChatSaves chat fact project) = ok (s', a)) :
+    (a = .Waits ↔ Outside h chat) ∧ (a = .Shared ↔ ¬ Outside h chat) := by
+  obtain ⟨s2, a2, st2, _, _, _, m, _⟩ := facts s (.ChatSaves chat fact project)
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  have := m _ _ _ rfl; rwa [(inv n H).1] at this
+
+/-- RULE F4. The person's approval brings a fact into use exactly when that fact is waiting. -/
+theorem approved_iff {init h s fact project s' a} (n : new = ok init) (H : History step init h s)
+    (st : step s (.UserApproves fact project) = ok (s', a)) : a = .Shared ↔ Waiting h fact project := by
+  obtain ⟨s2, a2, st2, _, _, _, _, m, _⟩ := facts s (.UserApproves fact project)
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  rw [m _ _ rfl, (inv n H).2.1]
+
+/-- RULE F5. A correction takes the old fact out of use exactly when both facts are in use in the same
+    project. So a correction that still waits removes nothing, and no fact is replaced twice. -/
+theorem replaced_iff {init h s old new' project s' a} (n : new = ok init) (H : History step init h s)
+    (st : step s (.Replace old new' project) = ok (s', a)) :
+    a = .Replaced ↔ old ≠ new' ∧ InUse h new' project ∧ InUse h old project := by
+  obtain ⟨s2, a2, st2, _, _, _, _, _, m, _⟩ := facts s (.Replace old new' project)
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  rw [m _ _ _ rfl, (inv n H).2.2, (inv n H).2.2]
+
+theorem shared_clean {init h s} (n : new = ok init) (H : History step init h s) :
+    ∀ newer older c f p, h = newer ++ (.ChatSaves c f p, .Shared) :: older → ¬ Outside older c := by
+  induction H with
+  | start => simp
+  | @next h s e s' a H st ih =>
+    intro newer older c f p eq
+    cases newer with
+    | nil =>
+      simp at eq; obtain ⟨⟨rfl, rfl⟩, rfl⟩ : (e = _ ∧ a = _) ∧ h = _ := by simpa [and_assoc] using eq
+      exact (saved_iff n H st).2.1 rfl
+    | cons x t => simp at eq; exact ih t older c f p eq.2
+
+/-- RULE F6. Whatever goes into a message was written by the person, approved by the person, or saved
+    by a chat that had not read the web or a connected tool before saving it. -/
+theorem outside_needs_person {init h s fact permit s' p} (n : new = ok init) (H : History step init h s)
+    (st : step s (.Give fact permit) = ok (s', .Give p)) :
+    (∃ x ∈ h, x.1 = .UserSaves fact permit.owner ∨ x.1 = .UserApproves fact permit.owner) ∨
+    ∃ newer older chat, h = newer ++ (.ChatSaves chat fact permit.owner, .Shared) :: older ∧
+      ¬ Outside older chat := by
+  obtain ⟨_, newer, x, older, eq, hb, _⟩ := (given_iff n H st p).1 rfl
+  rcases hb with rfl | rfl | ⟨c, rfl⟩
+  · exact .inl ⟨(.UserSaves fact permit.owner, .Shared), by simp [eq], .inl rfl⟩
+  · exact .inl ⟨(.UserApproves fact permit.owner, .Shared), by simp [eq], .inr rfl⟩
+  · exact .inr ⟨newer, older, c, eq, shared_clean n H _ _ _ _ _ eq⟩
+end facts
+
 /-! ## One program per chat -/
 namespace chats
 open pairs

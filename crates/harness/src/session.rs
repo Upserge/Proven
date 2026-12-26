@@ -244,6 +244,15 @@ impl Session {
             updates,
         });
         let me = Self { shared: Arc::clone(&shared) };
+
+        // When `claude` ends, end whatever it left behind. Something left behind can hold the output
+        // open, and then the reader below would wait for it forever.
+        let wait = lock(&shared.family).waiter()?;
+        let watched = Arc::clone(&shared);
+        std::thread::Builder::new().name("watch-claude".into()).spawn(move || {
+            wait();
+            lock(&watched.family).kill();
+        })?;
         std::thread::Builder::new().name("from-claude".into()).spawn(move || {
             let mut r = BufReader::with_capacity(1 << 16, stdout);
             let mut line = Vec::new();

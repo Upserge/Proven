@@ -77,11 +77,15 @@ fn main() {
                         ask("r1", "crash");
                         std::process::exit(3);
                     }
-                    "child" => {
+                    "child" | "child-holding" => {
                         let c = std::process::Command::new(std::env::current_exe().unwrap())
                             .arg("sleep")
                             .stdin(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::null())
+                            .stdout(if what == "child" {
+                                std::process::Stdio::null()
+                            } else {
+                                std::process::Stdio::inherit()
+                            })
                             .spawn()
                             .unwrap();
                         say(&format!("child {}", c.id()));

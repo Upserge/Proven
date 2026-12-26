@@ -177,9 +177,9 @@ fn alive(pid: &str) -> bool {
     String::from_utf8_lossy(&o.stdout).contains(pid)
 }
 
-fn child_goes_away(end: impl FnOnce(Run)) {
+fn child_goes_away(kind: &str, end: impl FnOnce(Run)) {
     let r = Run::new();
-    r.s.say("child");
+    r.s.say(kind);
     let pid = r.text().trim_start_matches("child ").to_string();
     assert!(alive(&pid));
     end(r);
@@ -192,13 +192,16 @@ fn child_goes_away(end: impl FnOnce(Run)) {
 
 #[test]
 fn nothing_is_left_running_after_a_forced_end() {
-    child_goes_away(drop);
+    child_goes_away("child", drop);
+    child_goes_away("child-holding", drop);
 }
 
 #[test]
 fn nothing_is_left_running_after_a_clean_end() {
-    child_goes_away(|r| {
-        r.s.close();
-        while !matches!(r.next(), Update::Ended { .. }) {}
-    });
+    for kind in ["child", "child-holding"] {
+        child_goes_away(kind, |r| {
+            r.s.close();
+            assert_eq!(r.next(), Update::Ended { code: Some(0) });
+        });
+    }
 }

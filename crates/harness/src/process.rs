@@ -30,6 +30,36 @@ impl Family {
         &mut self.child
     }
 
+    /// A wait that returns once the program itself has ended, even if something it started is still
+    /// running and holding its output open. It uses no processor time.
+    pub fn waiter(&self) -> io::Result<impl FnOnce() + Send + 'static> {
+        #[cfg(unix)]
+        {
+            let pid = self.child.id();
+            Ok(move || {
+                // SAFETY: `info` is plain data that the call fills in. The exit is left uncollected
+                // for `finish`. If it was already collected the call fails, which is also an answer.
+                unsafe {
+                    let mut info: libc::siginfo_t = std::mem::zeroed();
+                    while libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) != 0
+                        && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+                    {
+                    }
+                }
+            })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::{AsHandle, AsRawHandle};
+            use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+            let program = self.child.as_handle().try_clone_to_owned()?;
+            Ok(move || {
+                // SAFETY: `program` is our own copy of the handle and lives until this returns.
+                unsafe { WaitForSingleObject(program.as_raw_handle(), INFINITE) };
+            })
+        }
+    }
+
     /// End the program and everything it started.
     pub fn kill(&mut self) {
         if self.done {

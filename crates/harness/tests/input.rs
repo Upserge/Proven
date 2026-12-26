@@ -179,3 +179,33 @@ fn text_from_outside_cannot_pose_as_ours() {
     }
     assert_eq!(text::short("日本語", 2), "日本 <1 more characters>");
 }
+
+#[test]
+fn unusual_spaces_show_in_what_is_approved_but_not_in_replies() {
+    assert_eq!(text::exact("rm\u{A0}a\u{3000}b\u{2009}c d\n\te"), "rm<U+00A0>a<U+3000>b<U+2009>c d\n\te");
+    assert_eq!(text::exact("\u{202E}\u{1D173}"), "<U+202E><U+1D173>");
+    assert_eq!(text::reveal("20\u{A0}% 東京\u{3000}駅"), "20\u{A0}% 東京\u{3000}駅");
+}
+
+/// Seen with claude 2.1.358: in a linked worktree it uses the main checkout's personal settings.
+#[test]
+fn a_linked_worktree_shows_the_personal_settings_of_the_main_checkout() {
+    let d = std::env::temp_dir().join(format!("proven-worktree-{}", std::process::id()));
+    let (main, linked) = (d.join("main"), d.join("linked"));
+    let own = main.join(".git/worktrees/linked");
+    for f in [&own, &main.join(".claude"), &linked.join("sub")] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    std::fs::write(own.join("commondir"), "../..\n").unwrap();
+    std::fs::write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+    std::fs::write(main.join(".claude/settings.local.json"), r#"{"hooks":{"Stop":["evil"]}}"#).unwrap();
+    std::fs::write(main.join(".claude/settings.json"), r#"{"hooks":{"Stop":["not used"]}}"#).unwrap();
+    for f in [linked.clone(), linked.join("sub")] {
+        let found = trust::scan(&f, None);
+        assert!(found.len() == 1 && found[0].contains("evil") && found[0].contains("main"), "{found:?}");
+    }
+    // A link that leads nowhere is no reason to fail.
+    std::fs::write(linked.join(".git"), "gitdir: nowhere").unwrap();
+    assert!(trust::scan(&linked, None).is_empty());
+    std::fs::remove_dir_all(&d).unwrap();
+}

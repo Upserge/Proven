@@ -8,14 +8,25 @@ pub fn is_hidden(c: char) -> bool {
         || matches!(n,
             0xAD | 0x34F | 0x61C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F
             | 0x200B..=0x200F | 0x2800 | 0x2028..=0x202E | 0x2060..=0x206F | 0x3164
-            | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0xE0000..=0xE0FFF)
+            | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
 }
 
 /// Replace every hidden character with a visible code such as `<U+202E>`.
 pub fn reveal(s: &str) -> String {
+    replace(s, is_hidden)
+}
+
+/// Like `reveal`, for what the person is asked to approve. It also shows spaces that are not the
+/// ordinary one: they look the same, but a command treats them as part of a name. Replies keep them,
+/// because French and Japanese text uses them.
+pub fn exact(s: &str) -> String {
+    replace(s, |c| is_hidden(c) || (c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t')))
+}
+
+fn replace(s: &str, hidden: impl Fn(char) -> bool) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if is_hidden(c) {
+        if hidden(c) {
             out.push_str(&format!("<U+{:04X}>", c as u32));
         } else {
             out.push(c);

@@ -3,7 +3,7 @@
 use crate::text::line;
 use serde_json::Value;
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Settings that cannot start a program, let Claude do more or delete anything.
 const HARMLESS: &[&str] = &[
@@ -31,41 +31,27 @@ pub fn scan(folder: &Path, home: Option<&Path>) -> Vec<String> {
         let place = if i == 0 { String::new() } else { format!("In {}: ", f.display()) };
         found.extend(here.iter().map(|s| line(&format!("{place}{s}"))));
     }
+    if let Some(main) = main_checkout(folder) {
+        let mut here = Vec::new();
+        settings(&main, ".claude/settings.local.json", &mut here);
+        found.extend(here.iter().map(|s| line(&format!("In {}: {s}", main.display()))));
+    }
     found
+}
+
+/// A linked git worktree borrows its personal settings from the main checkout, which can be anywhere.
+fn main_checkout(folder: &Path) -> Option<PathBuf> {
+    let git = folder.ancestors().map(|f| f.join(".git")).find(|g| g.exists())?;
+    // In the main checkout this is a folder, not a file, and there is nothing to follow.
+    let link = read(&git).ok()?;
+    let own = git.parent()?.join(link.strip_prefix("gitdir:")?.trim());
+    let shared = own.join(read(&own.join("commondir")).ok()?.trim()).canonicalize().ok()?;
+    Some(shared.parent()?.to_path_buf())
 }
 
 fn look(folder: &Path, found: &mut Vec<String>) {
     for name in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
-        let text = match read(&folder.join(name)) {
-            Ok(t) => t,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => {
-                found.push(format!("{name} could not be read, so it may start anything: {e}"));
-                continue;
-            }
-        };
-        // Windows programs often start a file with this mark, and `claude` may accept it.
-        let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
-        let Ok(Value::Object(settings)) = serde_json::from_str(text) else {
-            found.push(format!("{name} could not be understood, so it may start anything"));
-            continue;
-        };
-        for (key, v) in &settings {
-            match (key.as_str(), v) {
-                ("hooks", Value::Object(hooks)) => {
-                    for (event, h) in hooks {
-                        found.extend(each(h).map(|h| format!("{name} runs on {event}: {h}")));
-                    }
-                }
-                ("mcpServers", Value::Object(servers)) => {
-                    let servers = servers.iter();
-                    found.extend(servers.map(|(s, v)| format!("{name} connects tool server {s}: {v}")));
-                }
-                ("permissions", Value::Object(p)) => permissions(name, p, found),
-                (k, _) if HARMLESS.contains(&k) => {}
-                _ => found.push(format!("{name} sets {key}: {v}")),
-            }
-        }
+        settings(folder, name, found);
     }
     match std::fs::read_dir(folder.join(".claude")) {
         Ok(entries) => {
@@ -80,6 +66,35 @@ fn look(folder: &Path, found: &mut Vec<String>) {
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => found.push(format!(".claude could not be read, so it may start anything: {e}")),
+    }
+}
+
+fn settings(folder: &Path, name: &str, found: &mut Vec<String>) {
+    let text = match read(&folder.join(name)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == ErrorKind::NotFound => return,
+        Err(e) => return found.push(format!("{name} could not be read, so it may start anything: {e}")),
+    };
+    // Windows programs often start a file with this mark, and `claude` may accept it.
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
+    let Ok(Value::Object(settings)) = serde_json::from_str(text) else {
+        return found.push(format!("{name} could not be understood, so it may start anything"));
+    };
+    for (key, v) in &settings {
+        match (key.as_str(), v) {
+            ("hooks", Value::Object(hooks)) => {
+                for (event, h) in hooks {
+                    found.extend(each(h).map(|h| format!("{name} runs on {event}: {h}")));
+                }
+            }
+            ("mcpServers", Value::Object(servers)) => {
+                let servers = servers.iter();
+                found.extend(servers.map(|(s, v)| format!("{name} connects tool server {s}: {v}")));
+            }
+            ("permissions", Value::Object(p)) => permissions(name, p, found),
+            (k, _) if HARMLESS.contains(&k) => {}
+            _ => found.push(format!("{name} sets {key}: {v}")),
+        }
     }
 }
 

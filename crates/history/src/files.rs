@@ -92,7 +92,8 @@ pub fn copy(from: &Path, to: &Path) -> Result<()> {
         let same = time == when && old.len() == m.len();
         // When the clock was wrong, a longer file that begins with the whole copy is still the newer one.
         let older = time > when && !(m.len() > old.len() && begins_with(&mut f, to)?);
-        if same || older || m.len() == 0 {
+        let part = m.len() < old.len() && begins_with(&mut File::open(to).map_err(at(to))?, from)?;
+        if same || older || part {
             return Ok(());
         }
         f.rewind().map_err(at(from))?;

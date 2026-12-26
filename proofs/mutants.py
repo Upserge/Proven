@@ -4,7 +4,9 @@ If a broken version is accepted, a rule is missing or too weak."""
 import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-A, P, M, C, S = (f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "chats", "pairs"))
+A, P, M, C, H, S = (
+    f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "chats", "history", "pairs")
+)
 MUTANTS = [
     ("a click approves whatever is on screen now", A, "has(&waiting, id, card)", "crate::pairs::has_first(&waiting, id)"),
     ("any click approves", A, "if ok {", "if ok || !ok {"),
@@ -25,6 +27,13 @@ MUTANTS = [
     ("access cannot be taken back", M, "given: remove(given, reader, owner)", "given"),
     ("a chat can be opened twice", C, "if has_first(&open, chat) {", "if has_first(&open, holder) {"),
     ("anyone can close a chat", C, "open: remove(open, chat, holder)", "open: crate::pairs::remove_first(open, chat)"),
+    ("any thread can save to any chat", H, "if has(&running, chat, thread) {", "if has_first(&running, chat) {"),
+    ("saving works after the thread ended", H, "running: remove(running, chat, thread), deleted", "running, deleted"),
+    ("a chat is deleted while claude runs it", H, "if has_first(&running, chat) {\n                (History { running, deleted }, Action::Refuse)\n            } else {\n                (History { running, deleted: add", "if has_first(&deleted, chat) {\n                (History { running, deleted }, Action::Refuse)\n            } else {\n                (History { running, deleted: add"),
+    ("a deleted chat can come back", H, "has_first(&deleted, chat) || has_first(&running, chat)", "has_first(&running, chat)"),
+    ("two threads can run one chat", H, "has_first(&deleted, chat) || has_first(&running, chat)", "has_first(&deleted, chat)"),
+    ("some chats cannot be started", H, "has_first(&deleted, chat) || has_first(&running, chat)", "chat == 0 || has_first(&deleted, chat) || has_first(&running, chat)"),
+    ("deleting is not remembered", H, "deleted: add(deleted, chat, chat)", "deleted"),
     ("list lookup ignores the second number", S, "*x == a && *y == b", "*x == a"),
 ]
 

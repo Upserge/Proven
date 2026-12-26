@@ -134,7 +134,7 @@ fn searches() {
         1,
         S1,
         "Größe of the PARSER table",
-        "It is \"40\" wide, 100% sure_thing 한국 Καλημέρα всё",
+        "It is \"40\" wide, 100% sure_thing 한국 Καλημέρα κόσμος всё हिन्दी ガラス",
     );
     let b = talk(&mut h, 2, S2, "日本語のテキスト", "Hello there");
     let ids = |h: &History, q: &str| h.search(q, 10).unwrap().iter().map(|f| f.chat.id).collect::<Vec<_>>();
@@ -153,6 +153,9 @@ fn searches() {
         "국",
         "καλημερα",
         "все",
+        "ΚΌΣΜΟΣ",
+        "हिन्दी",
+        "ガラス",
     ] {
         let want: &[ChatId] = if q == "grosse OR" { &[] } else { &[a] };
         assert_eq!(ids(&h, q), want, "{q}");
@@ -162,8 +165,16 @@ fn searches() {
     }
     assert_eq!(ids(&h, "grö"), [a]);
     assert_eq!(ids(&h, "gro"), [a], "accents do not matter");
-    for q in ["", "  ", "nothing", "sure-thing", "*", "\"\"", "\0", "NEAR(", "parser hello"] {
+    for q in ["", "  ", "nothing", "sure-thing", "*", "\"\"", "\0", "NEAR(", "parser hello", "カラス", "हन्दी"]
+    {
         assert!(ids(&h, q).is_empty(), "{q:?}");
+    }
+    let long = format!("{} हिन्दी e\u{301}tude", "x ".repeat(200));
+    let c = talk(&mut h, 4, "41111111-1111-4111-8111-111111111111", "words", &long);
+    for q in ["हिन्दी", "étude"] {
+        let found = h.search(q, 10).unwrap();
+        let around = &found.iter().find(|f| f.chat.id == c).unwrap().entry.as_ref().unwrap().1;
+        assert!(around.contains("हिन्दी e\u{301}tude"), "{around}");
     }
     let f = &h.search("parser", 10).unwrap()[0];
     assert!(f.entry.as_ref().unwrap().1.contains("PARSER"));
@@ -353,6 +364,16 @@ fn a_wrong_clock_does_not_stop_copying() {
     fs::write(&own, "one\ntwo\n").unwrap();
     assert!(h.catch_up().unwrap().is_empty());
     fs::remove_file(&own).unwrap();
+    let Reopen::Resume(file) = h.reopen(c, work()).unwrap() else { panic!() };
+    assert_eq!(fs::read_to_string(file).unwrap(), "one\ntwo\n");
+
+    // An old working file with a time in the future does not undo it.
+    let c = h.begin(2, Some(c), work()).unwrap();
+    let working = p.write(&format!("history/working/{}/{S1}.jsonl", c.0), "one\n");
+    let f = fs::OpenOptions::new().write(true).open(&working).unwrap();
+    f.set_modified(SystemTime::now() + Duration::from_secs(99_999)).unwrap();
+    drop(f);
+    h.record(2, E::Ended).unwrap();
     let Reopen::Resume(file) = h.reopen(c, work()).unwrap() else { panic!() };
     assert_eq!(fs::read_to_string(file).unwrap(), "one\ntwo\n");
 }

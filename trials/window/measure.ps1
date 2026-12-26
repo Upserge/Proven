@@ -4,6 +4,8 @@ Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient,
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class W {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string title);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r);
@@ -12,6 +14,8 @@ public static class W {
 }
 '@
 [W]::SetProcessDPIAware() | Out-Null
+# Nothing else on the screen.
+(New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
 New-Item -ItemType Directory -Force shots | Out-Null
 function Shot($name) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -26,10 +30,14 @@ function Click($x, $y) {
 function Open($exe, $arguments) {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $p = if ($arguments) { Start-Process $exe $arguments -PassThru } else { Start-Process $exe -PassThru }
-  while ($p.MainWindowHandle -eq 0) {
+  # By title: a toolkit can have hidden helper windows, which Windows may report as the main one.
+  while ($true) {
+    $h = [W]::FindWindow([NullString]::Value, 'Proven trial')
+    if ($h -ne 0 -and [W]::IsWindowVisible($h)) { break }
     if ($p.HasExited -or $clock.Elapsed.TotalSeconds -gt 30) { throw "$exe opened no window (exit $($p.ExitCode))" }
     Start-Sleep -Milliseconds 5; $p.Refresh()
   }
+  $p | Add-Member window $h
   $p | Add-Member opened ([int]$clock.ElapsedMilliseconds)
   $p
 }
@@ -46,15 +54,15 @@ $rows = foreach ($exe in Get-ChildItem *.exe) {
     $p = Open $exe.FullName
     $r['window open ms'] = $p.opened
     Start-Sleep 5
-    [W]::MoveWindow($p.MainWindowHandle, 0, 0, 1020, 740, $true) | Out-Null
-    [W]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+    [W]::MoveWindow($p.window, 0, 0, 1020, 740, $true) | Out-Null
+    [W]::SetForegroundWindow($p.window) | Out-Null
     Start-Sleep 2; $p.Refresh()
     $r['own memory MB'] = & $mb $p.PrivateMemorySize64
     $r['working set MB'] = & $mb $p.WorkingSet64
     $r['threads'] = $p.Threads.Count
     $r['idle CPU %'] = Cpu $p 8
     Shot "$n-1-start"
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.window)
     $all = $root.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)
     $all | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName) | $($_.Current.Name)" } | Set-Content "shots\$n-screen-reader.txt"
     $r['screen reader items'] = $all.Count
@@ -72,7 +80,8 @@ $rows = foreach ($exe in Get-ChildItem *.exe) {
     Shot "$n-3-scrolled"
     $r['own memory after MB'] = & $mb $p.PrivateMemorySize64
     $p.Kill(); $p.WaitForExit()
-    $p = Open $exe.FullName '--stream'; Start-Sleep 4
+    $p = Open $exe.FullName '--stream'
+    [W]::MoveWindow($p.window, 0, 0, 1020, 740, $true) | Out-Null; Start-Sleep 4
     $r['CPU % while Claude writes'] = Cpu $p 6
     Shot "$n-4-writing"
     $p.Kill()

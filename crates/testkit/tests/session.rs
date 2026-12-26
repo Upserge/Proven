@@ -206,6 +206,15 @@ fn nothing_is_left_running_after_a_clean_end() {
     }
 }
 
+#[test]
+fn errors_from_claude_arrive_safe_to_show_and_before_the_end() {
+    let r = Run::new();
+    r.s.say("fail");
+    assert_eq!(r.next(), Update::Complaint("bad<U+001B>[2J".into()));
+    assert_eq!(r.next(), Update::Complaint("last".into()));
+    assert_eq!(r.next(), Update::Ended { code: Some(0) });
+}
+
 /// An npm `claude.cmd` runs `node` by name. The project must not be able to supply that program.
 #[test]
 fn a_project_cannot_supply_what_claude_runs() {

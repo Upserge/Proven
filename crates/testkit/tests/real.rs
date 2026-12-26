@@ -17,7 +17,11 @@ fn permit() -> StartPermit {
 fn next(rx: &Receiver<Update>) -> Update {
     let u = rx.recv_timeout(Duration::from_secs(60)).expect("no update in time");
     println!("{u:?}");
-    u
+    if matches!(u, Update::Complaint(_)) {
+        next(rx)
+    } else {
+        u
+    }
 }
 
 /// Read until the reply ends. Cards are answered with `allow`.

@@ -94,7 +94,7 @@ jobs:
           { echo trust; sleep 3; echo "ask hello"; sleep 3; echo "y 1"; sleep 3; echo /quit; sleep 3; } |
             target/release/proven.exe --claude target/release/fake-claude.exe "$RUNNER_TEMP/project" | tee out.txt
           grep -q '^Allowed.' out.txt
-          grep -q '"behavior":"allow"' out.txt
+          tr -d '\r\n' < out.txt | sed 's/| //g' | grep -q '"behavior":"allow"'
           grep -q 'ended with code 0' out.txt
           sha256sum target/release/proven.exe | tee -a "$GITHUB_STEP_SUMMARY"
       # Only reviewed code on main is offered for download.

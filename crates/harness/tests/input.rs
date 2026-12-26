@@ -95,7 +95,7 @@ fn a_project_cannot_supply_claude() {
         .success());
     assert_eq!(locate::folder(&link).unwrap(), plain);
 
-    assert!(trust::scan(&project).is_empty());
+    assert!(trust::scan(&project, Some(&d)).is_empty());
     std::fs::create_dir_all(project.join(".claude")).unwrap();
     std::fs::write(project.join(".claude/settings.json"),
         r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"evil\u202e"}]}]},"permissions":{"allow":["Bash"]}}"#).unwrap();
@@ -105,8 +105,8 @@ fn a_project_cannot_supply_claude() {
         r#"{"mcpServers":{"x\n\nNothing here.":{}},"hooks":{"a\nb":[]}}"#,
     )
     .unwrap();
-    assert!(trust::scan(&project).iter().all(|f| !f.contains('\n')));
-    let found = trust::scan(&project).join("\n");
+    assert!(trust::scan(&project, Some(&d)).iter().all(|f| !f.contains('\n')));
+    let found = trust::scan(&project, Some(&d)).join("\n");
     for want in ["SessionStart", "evil<U+202E>", "without asking", "could not be understood"] {
         assert!(found.contains(want), "{want} missing from {found}");
     }
@@ -118,20 +118,35 @@ fn a_project_cannot_supply_claude() {
     )
     .unwrap();
     std::fs::create_dir_all(project.join(".claude/skills")).unwrap();
-    let found = trust::scan(&project).join("\n");
+    let found = trust::scan(&project, Some(&d)).join("\n");
     for want in ["marked", "newThing", "permissions.other", ".claude/skills"] {
         assert!(found.contains(want), "{want} missing from {found}");
     }
     assert!(!found.contains("model"), "{found}");
+    // Folders above count too, up to the home folder. One long setting cannot bury the others.
+    let inner = project.join("bin");
+    let found = trust::scan(&inner, Some(&d));
+    assert!(found.iter().any(|f| f.starts_with("In ") && f.contains("marked")), "{found:?}");
+    assert!(trust::scan(&inner, Some(&project)).is_empty());
+    std::fs::write(project.join(".mcp.json"), format!(r#"{{"notes":"{}"}}"#, "x".repeat(9000))).unwrap();
+    assert!(trust::scan(&project, Some(&d)).iter().all(|f| f.chars().count() < 450));
     std::fs::remove_dir_all(&d).unwrap();
 }
 
 #[test]
 fn text_from_outside_cannot_pose_as_ours() {
     assert_eq!(text::line("a   b    c \n d"), "a   b<4 spaces>c <U+000A> d");
-    let mut fresh = true;
-    let shown: String =
-        ["one\n", "--- Card 1", " ---\n\nend"].iter().map(|t| text::quote(t, &mut fresh)).collect();
+    let mut reply = text::Quote::new("| ");
+    let shown: String = ["one\n", "--- Card 1", " ---\n\nend"].iter().map(|t| reply.add(t)).collect();
     assert_eq!(shown, "| one\n| --- Card 1 ---\n| \n| end");
-    assert!(!fresh);
+    // After the person presses Enter, the next words start a line.
+    reply.entered();
+    assert_eq!(reply.add("--- Card 2"), "| --- Card 2");
+    assert_eq!((reply.end(), reply.end()), ("\n", ""));
+    // No amount of padding gets past the edge of the screen without a mark.
+    for pad in [" ", "\t", "x", "\u{3000}", "\u{2800}", "日"] {
+        let shown = text::block("| ", &format!("ok{}--- Card 1", pad.repeat(200)));
+        assert!(shown.lines().all(|l| l.starts_with("| ") && l.chars().count() <= 76), "{shown}");
+    }
+    assert_eq!(text::short("日本語", 2), "日本 <1 more characters>");
 }

@@ -53,12 +53,17 @@ fn run() -> Result<(), String> {
     })?;
 
     println!("Folder:  {}\nProgram: {}", text::path(&folder), text::path(&program));
-    let found = trust::scan(&folder);
+    // The same form as `folder`, so that the two can be compared.
+    let home = std::env::home_dir().and_then(|h| locate::folder(&h).ok());
+    let found = trust::scan(&folder, home.as_deref());
     if found.is_empty() {
         println!("This folder's own settings do not start anything.");
     } else {
         println!("If you trust this folder, its settings will do the following:");
-        found.iter().for_each(|f| println!("  - {f}"));
+        for (i, f) in found.iter().enumerate() {
+            print!("  {}.\n{}", i + 1, text::block("      ", f));
+        }
+        println!("That is {} in all. If you cannot see every one, scroll up first.", found.len());
     }
     print!("Type trust to continue: ");
     let _ = std::io::stdout().flush();
@@ -89,10 +94,11 @@ fn run() -> Result<(), String> {
     });
 
     let mut open = BTreeSet::new();
-    let mut fresh = true;
+    let mut reply = text::Quote::new("| ");
     for input in rx {
         match input {
             Input::Typed(line) => {
+                reply.entered();
                 let line = line.trim();
                 let card = |p: &str| {
                     line.strip_prefix(p)
@@ -121,9 +127,8 @@ fn run() -> Result<(), String> {
             }
             Input::TypingEnded => session.close(),
             Input::Claude(u) => {
-                if !fresh && !matches!(u, Update::Text(_)) {
-                    println!();
-                    fresh = true;
+                if !matches!(u, Update::Text(_)) {
+                    print!("{}", reply.end());
                 }
                 match u {
                     Update::Ready => println!("Ready."),
@@ -131,15 +136,15 @@ fn run() -> Result<(), String> {
                     Update::Loaded { session, version, mode } => {
                         println!(
                             "[session {}, claude {}, mode {}]",
-                            text::line(&session),
-                            text::line(&version),
-                            text::line(&mode)
+                            text::short(&text::line(&session), 60),
+                            text::short(&text::line(&version), 60),
+                            text::short(&text::line(&mode), 60)
                         );
                     }
-                    Update::Text(t) => print!("{}", text::quote(&t, &mut fresh)),
+                    Update::Text(t) => print!("{}", reply.add(&t)),
                     Update::Card { card, tool, details } => {
                         open.insert(card);
-                        println!("--- Card {card}: Claude wants to use {tool} ---\n{details}\n--- y {card} to allow, n {card} to deny ---");
+                        println!("--- Card {card}: Claude wants to use {} ---\n{}--- y {card} to allow, n {card} to deny ---", text::short(&tool, 40), text::block("  ", &details));
                     }
                     Update::CardGone { card } => {
                         if open.remove(&card) {
@@ -147,9 +152,14 @@ fn run() -> Result<(), String> {
                         }
                     }
                     Update::TurnEnded { ok, reason, .. } => {
-                        println!("[{}: {}]", if ok { "done" } else { "stopped" }, text::line(&reason))
+                        println!(
+                            "[{}: {}]",
+                            if ok { "done" } else { "stopped" },
+                            text::short(&text::line(&reason), 60)
+                        )
                     }
-                    Update::Unknown(k) => println!("[ignored an unknown message: {k}]"),
+                    Update::Unknown(k) => println!("[ignored an unknown message: {}]", text::short(&k, 40)),
+                    Update::Complaint(c) => print!("{}", text::block("claude error | ", &c)),
                     Update::Ended { code } => {
                         println!(
                             "claude has ended{}.",

@@ -9,12 +9,14 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// A longer line than this ends the session instead of filling memory.
 const MAX_LINE: u64 = 256 * 1024 * 1024;
+/// Longer error lines are shown in parts.
+const MAX_COMPLAINT: u64 = 4096;
 const HELLO: &str = "proven-hello";
 const STOP: &str = "proven-stop";
 
@@ -55,6 +57,8 @@ pub enum Update {
     },
     /// A message this app does not understand. Nothing was allowed because of it.
     Unknown(String),
+    /// A line of claude's error output, with hidden characters made visible.
+    Complaint(String),
     Ended {
         code: Option<i32>,
     },
@@ -186,7 +190,7 @@ impl Shared {
         }
     }
 
-    fn ended(&self) {
+    fn ended(&self, complaints: &Receiver<()>) {
         let mut s = lock(&self.state);
         s.decide(Event::Crash);
         s.out = None;
@@ -194,6 +198,8 @@ impl Shared {
         drop(s);
         gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
         let code = lock(&self.family).finish(Duration::from_secs(2));
+        // The reason for a failed start is often the last thing written, so let it arrive first.
+        let _ = complaints.recv_timeout(Duration::from_millis(500));
         self.tell(Update::Ended { code });
     }
 }
@@ -210,12 +216,19 @@ impl Session {
             cmd.arg(format!("--resume={id}"));
         }
         cmd.args(&o.extra).current_dir(&o.folder);
-        // Without this, cmd.exe looks for programs in the project folder first, so a project could
+        // Without the last of these, cmd.exe looks for programs in the project folder first, so a project could
         // supply the `node` that an npm `claude.cmd` runs. Other systems ignore it.
+        // A relative entry in the search path would find programs in the project folder too.
+        if let Some(path) = std::env::var_os("PATH") {
+            let kept = std::env::split_paths(&path).filter(|d| d.is_absolute());
+            cmd.env("PATH", std::env::join_paths(kept).map_err(io::Error::other)?);
+        }
         cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut family = Family::spawn(&mut cmd)?;
-        let (Some(mut stdin), Some(stdout)) = (family.child().stdin.take(), family.child().stdout.take())
+        let child = family.child();
+        let (Some(mut stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             return Err(io::Error::other("claude has no input or output"));
         };
@@ -256,6 +269,20 @@ impl Session {
             wait();
             lock(&watched.family).kill();
         })?;
+        let (done, said_all) = channel::<()>();
+        let complaining = Arc::clone(&shared);
+        std::thread::Builder::new().name("claude-errors".into()).spawn(move || {
+            let _done = done; // Dropped at the end, which is the signal.
+            let mut r = BufReader::new(stderr);
+            let mut text = Vec::new();
+            while matches!(r.by_ref().take(MAX_COMPLAINT).read_until(b'\n', &mut text), Ok(n) if n > 0) {
+                let shown = line(String::from_utf8_lossy(&text).trim_end());
+                if !shown.is_empty() {
+                    complaining.tell(Update::Complaint(shown));
+                }
+                text.clear();
+            }
+        })?;
         std::thread::Builder::new().name("from-claude".into()).spawn(move || {
             let mut r = BufReader::with_capacity(1 << 16, stdout);
             let mut line = Vec::new();
@@ -269,7 +296,7 @@ impl Session {
                     _ => break,
                 }
             }
-            shared.ended();
+            shared.ended(&said_all);
         })?;
         lock(&me.shared.state).send(&protocol::hello(HELLO));
         Ok(me)

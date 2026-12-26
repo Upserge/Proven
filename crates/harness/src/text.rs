@@ -7,7 +7,7 @@ pub fn is_hidden(c: char) -> bool {
     (c.is_control() && c != '\n' && c != '\t')
         || matches!(n,
             0xAD | 0x34F | 0x61C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F
-            | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0x3164
+            | 0x200B..=0x200F | 0x2800 | 0x2028..=0x202E | 0x2060..=0x206F | 0x3164
             | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0xE0000..=0xE0FFF)
 }
 
@@ -50,17 +50,73 @@ pub fn line(s: &str) -> String {
     out
 }
 
-/// Claude's own words, with a mark before every line that nothing else on the screen has, so that a
-/// reply cannot pass itself off as a card. `fresh` says whether the next character starts a line.
-pub fn quote(s: &str, fresh: &mut bool) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if std::mem::replace(fresh, c == '\n') {
-            out.push_str("| ");
-        }
-        out.push(c);
+/// The widest line shown, so that a terminal of ordinary width never has to wrap one.
+const WIDTH: usize = 76;
+
+/// Shows text from outside with a mark before every line, so that it cannot pass itself off as ours.
+/// Long lines are broken here, because a line that the terminal breaks would go on without the mark.
+pub struct Quote {
+    mark: &'static str,
+    /// How far the cursor is along the line. 0 means that the next character starts a line.
+    column: usize,
+}
+
+impl Quote {
+    pub fn new(mark: &'static str) -> Self {
+        Self { mark, column: 0 }
     }
+
+    pub fn add(&mut self, s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        for c in reveal(s).chars() {
+            // Tabs vary in width, and characters outside plain English can be two columns wide.
+            let (c, wide) = match c {
+                '\t' => ("    ".to_string(), 4),
+                c => (c.to_string(), if c.is_ascii() { 1 } else { 2 }),
+            };
+            if self.column + wide > WIDTH && c != "\n" {
+                out.push('\n');
+                self.column = 0;
+            }
+            if self.column == 0 {
+                out.push_str(self.mark);
+                self.column = self.mark.len();
+            }
+            out.push_str(&c);
+            self.column = if c == "\n" { 0 } else { self.column + wide };
+        }
+        out
+    }
+
+    /// Ends an unfinished line.
+    pub fn end(&mut self) -> &'static str {
+        if std::mem::take(&mut self.column) > 0 {
+            "\n"
+        } else {
+            ""
+        }
+    }
+
+    /// The person pressed Enter, so the terminal has already moved to a new line.
+    pub fn entered(&mut self) {
+        self.column = 0;
+    }
+}
+
+/// A whole text with a mark before every line.
+pub fn block(mark: &'static str, s: &str) -> String {
+    let mut q = Quote::new(mark);
+    let mut out = q.add(s);
+    out.push_str(q.end());
     out
+}
+
+/// The start of a long text, saying how much is left out.
+pub fn short(s: &str, most: usize) -> String {
+    match s.char_indices().nth(most) {
+        Some((at, _)) => format!("{} <{} more characters>", &s[..at], s[at..].chars().count()),
+        None => s.to_string(),
+    }
 }
 
 pub fn path(p: &std::path::Path) -> String {

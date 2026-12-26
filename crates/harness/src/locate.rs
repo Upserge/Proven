@@ -21,6 +21,17 @@ pub fn on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The project folder as a plain full path. `canonicalize` is avoided on purpose: on Windows it gives a
+/// `\\?\` path, which cmd.exe and many tools cannot work in.
+pub fn folder(given: &Path) -> std::io::Result<PathBuf> {
+    let full = std::path::absolute(given)?;
+    if std::fs::metadata(&full)?.is_dir() {
+        Ok(full)
+    } else {
+        Err(std::io::Error::other("this is not a folder"))
+    }
+}
+
 /// Check a program before running it for `folder`. Both the given path and the file it really
 /// points at must be outside the folder.
 pub fn check(program: &Path, folder: &Path) -> Result<PathBuf, Problem> {

@@ -76,6 +76,10 @@ fn a_project_cannot_supply_claude() {
     let path = std::env::join_paths(["relative".into(), tools.clone()]).unwrap();
     assert_eq!(locate::on_path(&path), Some(tools.join(name)));
 
+    let plain = locate::folder(&project).unwrap();
+    assert!(plain.is_absolute() && !plain.to_string_lossy().starts_with(r"\\?\"), "{plain:?}");
+    assert!(locate::folder(&tools.join(name)).is_err() && locate::folder(&d.join("missing")).is_err());
+
     assert!(trust::scan(&project).is_empty());
     std::fs::create_dir_all(project.join(".claude")).unwrap();
     std::fs::write(project.join(".claude/settings.json"),

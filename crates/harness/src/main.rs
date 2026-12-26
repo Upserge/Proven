@@ -41,7 +41,7 @@ fn run() -> Result<(), String> {
         }
     }
     let folder =
-        folder.unwrap_or_else(|| PathBuf::from(".")).canonicalize().map_err(|e| format!("Folder: {e}"))?;
+        locate::folder(&folder.unwrap_or_else(|| PathBuf::from("."))).map_err(|e| format!("Folder: {e}"))?;
     let program = program
         .or_else(|| locate::on_path(&std::env::var_os("PATH").unwrap_or_default()))
         .ok_or("claude was not found. Give its full path with --claude.")?;

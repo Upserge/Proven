@@ -82,24 +82,50 @@ fn random(word: &str) -> bool {
         && changes >= 4
 }
 
+fn quote(c: char) -> bool {
+    matches!(c, '"' | '\'' | '`' | '*')
+}
+
+/// `$NAME`, `${NAME}`, `$env:NAME`, `%NAME%`, `<name>` or `{name}`: where a value goes, not the value.
+fn placeholder(value: &str) -> bool {
+    let value = value.trim_end_matches([',', '.', ';', ')']);
+    let inside = |open: &str, close: &str| {
+        value.strip_prefix(open).and_then(|v| v.strip_suffix(close)).is_some_and(|v| !v.is_empty())
+    };
+    let name = |v: &str| {
+        !v.is_empty() && v.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    };
+    inside("${", "}")
+        || inside("<", ">")
+        || inside("{", "}")
+        || value.starts_with("$env:")
+        || value.strip_prefix('$').is_some_and(name)
+        || value.strip_prefix('%').and_then(|v| v.strip_suffix('%')).is_some_and(name)
+}
+
+/// Does this start with a value of at least this length? A value of letters alone counts only if
+/// `letters` is set and nothing but the end of the line or sentence follows, so that `password: ask
+/// Ana` is not one.
+fn value_at(rest: &str, least: usize, letters: bool) -> bool {
+    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || quote(c));
+    let end = rest.find(|c: char| c.is_whitespace() || quote(c)).unwrap_or(rest.len());
+    let (value, after) = rest.split_at(end);
+    let after = after.trim_start_matches(|c: char| c != '\n' && (c.is_whitespace() || quote(c)));
+    let alone = after.is_empty() || !after.starts_with(char::is_alphanumeric);
+    value.len() >= least && !placeholder(value) && (mixed(value) || (letters && alone))
+}
+
 /// `password: hunter2`, `DB_TOKEN="…"`, `the api key is …`, `Bearer …`
 fn labelled(text: &str) -> bool {
-    let quote = |c: char| matches!(c, '"' | '\'' | '`' | '*');
     let lower = text.to_ascii_lowercase(); // keeps every position the same
-    let value_at = |rest: &str, least: usize| {
-        let value = rest.trim_start_matches(|c: char| c.is_whitespace() || quote(c));
-        let value = value.split(|c: char| c.is_whitespace() || quote(c)).next().unwrap_or("");
-        value.len() >= least && mixed(value) && !value.starts_with(['$', '<', '{', '%'])
-    };
-    let after = |label: &str| {
-        lower.match_indices(label).map(|(at, _)| text[at + label.len()..].to_string()).collect::<Vec<_>>()
-    };
+    let after =
+        |label: &'static str| lower.match_indices(label).map(move |(at, _)| &text[at + label.len()..]);
     LABELS.iter().flat_map(|l| after(l)).any(|rest| {
         let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || quote(c));
-        [":=", ":", "=", "is ", "is: "]
+        [(":=", true), (":", true), ("=", true), ("is ", false), ("is: ", true)]
             .iter()
-            .any(|sep| rest.strip_prefix(sep).is_some_and(|value| value_at(value, 6)))
-    }) || after("bearer ").iter().any(|rest| value_at(rest, 16))
+            .any(|(sep, letters)| rest.strip_prefix(sep).is_some_and(|value| value_at(value, 6, *letters)))
+    }) || after("bearer ").any(|rest| value_at(rest, 16, false))
 }
 
 /// `https://name:password@host`
@@ -108,7 +134,7 @@ fn in_address(text: &str) -> bool {
         let host = rest.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
         host.rsplit_once('@')
             .and_then(|(user, _)| user.split_once(':'))
-            .is_some_and(|(_, password)| !password.is_empty() && !password.starts_with(['$', '<', '{', '%']))
+            .is_some_and(|(_, password)| !password.is_empty() && !placeholder(password))
     })
 }
 
@@ -131,6 +157,10 @@ mod tests {
             "The database password is hunter2".into(),
             "DB_PASSWORD=\"s3cret!\"".into(),
             "**Token**: abc12345".into(),
+            "password=letmeinplease".into(),
+            "password: $ecret123".into(),
+            "Log in as admin, password: letmein.\nThen restart.".into(),
+            "token={abc12345".into(),
             "{\"api_key\": \"abc12345\"}".into(),
             "postgres://admin:letmein@db.internal/app".into(),
         ] {
@@ -143,6 +173,8 @@ mod tests {
         for text in [
             "The password is stored in the company vault",
             "Set DB_PASSWORD=$DB_PASSWORD_2 before running the tests",
+            "password: ask Ana for it",
+            "password=${DB_PASSWORD} and token: <your-token-1>, secret=%SECRET_1%, pwd=$env:PWD1",
             "Tokens expire after 15 minutes",
             "Fixed in 7fb2fda0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",
             "AbstractSingletonProxyFactoryBean2ConfigurationForTests is generated",

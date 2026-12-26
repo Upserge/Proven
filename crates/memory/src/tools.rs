@@ -27,6 +27,14 @@ pub const TOOLS: &[Tool] = &[
     },
 ];
 
+/// Is this one of our tools, called only with fields that it has? A misspelt field must not be
+/// ignored: a correction would become a second note.
+fn fits(tool: &str, input: &Value) -> bool {
+    let Some(tool) = TOOLS.iter().find(|t| t.name == tool) else { return false };
+    let schema: Value = serde_json::from_str(tool.input).unwrap_or_default();
+    input.as_object().is_some_and(|given| given.keys().all(|name| schema["properties"].get(name).is_some()))
+}
+
 /// Leaves out `null` as if it were absent, and refuses anything that is not a whole number.
 fn number(input: &Value, name: &str) -> Result<Option<u64>> {
     match input.get(name) {
@@ -48,6 +56,9 @@ impl Memory {
     }
 
     fn try_answer(&mut self, chat: Chat, tool: &str, input: &Value, may_read: MayRead) -> Result<Update> {
+        if !fits(tool, input) {
+            return Err(Error::BadCall);
+        }
         match tool {
             "remember" => {
                 let text = input.get("fact").and_then(Value::as_str).ok_or(Error::BadCall)?;

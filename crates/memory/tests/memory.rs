@@ -183,7 +183,8 @@ fn removed_facts_are_erased_and_withdrawn() {
     assert!(!f.contains("walrus") && !f.contains("penguin"));
     assert!(hear(&mut m, B).contains("- Note 1 no longer holds.\n"));
     assert_eq!(hear(&mut m, B), "");
-    assert_eq!(m.remove(10, 2), Err(Error::NoSuchFact));
+    m.remove(10, 2).unwrap(); // finishes the erasing, if that failed before
+    assert_eq!(m.remove(20, 2), Err(Error::NoSuchFact));
 }
 
 #[test]
@@ -244,6 +245,7 @@ fn long_updates_are_split() {
         m.save(A, &format!("{i:02}{}", "<".repeat(LONGEST - 2)), None).unwrap();
     }
     assert_eq!(m.save(A, &"é".repeat(LONGEST + 1), None), Err(Error::TooLong));
+    assert_eq!(m.save(A, &"token ".repeat(1_000_000), None), Err(Error::TooLong), "and quickly");
     assert_eq!(m.save(A, " \n ", None), Err(Error::Empty));
     let (mut notes, mut messages) = (0, 0);
     loop {
@@ -294,7 +296,9 @@ fn wrong_calls_are_answered() {
         ("remember", json!({"fact": 7})),
         ("remember", json!({"fact": "x", "replaces": "1"})),
         ("remember", json!({"fact": "x", "replaces": 99})),
+        ("remember", json!({"fact": "x", "replace": 1})),
         ("recall", json!({"project": -1})),
+        ("recall", json!({"projects": 1})),
         ("forget_everything", json!({})),
         ("remember", json!(null)),
     ] {

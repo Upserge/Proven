@@ -253,10 +253,18 @@ impl Memory {
     }
 
     /// The person rejects or deletes a fact. Its text is erased, along with the older versions that it
-    /// replaced. Chats that already have it are told that it no longer holds.
+    /// replaced. Chats that already have it are told that it no longer holds. After an error, call it
+    /// again to finish the erasing.
     pub fn remove(&mut self, project: u64, fact: u64) -> Result<()> {
         self.change(project, |c| {
-            let found = c.fact(fact)?.ok_or(Error::NoSuchFact)?;
+            let Some(found) = c.fact(fact)? else {
+                // Already removed: only the erasing below may be left to do.
+                let ids = [store::to(fact), store::to(project)];
+                return match c.tx.prepare("SELECT 1 FROM facts WHERE id = ? AND project = ?")?.exists(ids)? {
+                    true => Ok(()),
+                    false => Err(Error::NoSuchFact),
+                };
+            };
             if found.status != Status::Replaced {
                 c.report(store::Kind::Removed, fact, 0)?;
                 c.tx.execute("UPDATE facts SET status = 'removed' WHERE id = ?", [store::to(fact)])?;
@@ -579,12 +587,16 @@ impl Change<'_> {
 /// The exact text to store, with hidden characters made visible, so that the person approves what a
 /// chat will receive.
 fn clean(text: &str) -> Result<String> {
+    let text = text.trim();
+    if text.chars().nth(LONGEST).is_some() {
+        return Err(Error::TooLong);
+    }
     // Hidden characters could break up a key so that it is not recognised.
     let bare: String = text.chars().filter(|c| !proven_harness::text::is_hidden(*c)).collect();
     if secret::looks_secret(&bare) || secret::looks_secret(text) {
         return Err(Error::LooksSecret);
     }
-    let text = proven_harness::text::reveal(text.trim());
+    let text = proven_harness::text::reveal(text);
     match text.chars().count() {
         0 => Err(Error::Empty),
         n if n > LONGEST => Err(Error::TooLong),

@@ -1,0 +1,159 @@
+//! Starts `claude` so that everything it starts ends with it.
+use std::io;
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+pub struct Family {
+    child: Child,
+    done: bool,
+    #[cfg(windows)]
+    job: win::Job,
+}
+
+impl Family {
+    pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+            Ok(Self { child: cmd.spawn()?, done: false })
+        }
+        #[cfg(windows)]
+        {
+            let job = win::Job::new()?;
+            let child = win::spawn_in(&job, cmd)?;
+            Ok(Self { child, done: false, job })
+        }
+    }
+
+    pub fn child(&mut self) -> &mut Child {
+        &mut self.child
+    }
+
+    /// End the program and everything it started.
+    pub fn kill(&mut self) {
+        if self.done {
+            return;
+        }
+        #[cfg(unix)]
+        if let Ok(id) = i32::try_from(self.child.id()) {
+            // SAFETY: a plain system call. `done` is false, so the child has not been collected and
+            // its group number still belongs to it.
+            unsafe { libc::kill(-id, libc::SIGKILL) };
+        }
+        #[cfg(windows)]
+        self.job.end();
+    }
+
+    /// Has the program itself ended? On Unix the exit is left uncollected, so its group number
+    /// cannot be reused before `finish` has signalled the group.
+    fn ended(&mut self) -> bool {
+        #[cfg(unix)]
+        {
+            // SAFETY: `info` is plain data that the call fills in.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let r = libc::waitid(
+                    libc::P_PID,
+                    self.child.id(),
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                );
+                r != 0 || info.si_pid() != 0
+            }
+        }
+        #[cfg(windows)]
+        {
+            !matches!(self.child.try_wait(), Ok(None))
+        }
+    }
+
+    /// Give the program a moment to end by itself, end whatever is left, and return its exit code.
+    pub fn finish(&mut self, grace: Duration) -> Option<i32> {
+        if self.done {
+            return None;
+        }
+        let until = Instant::now() + grace;
+        while !self.ended() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.kill();
+        self.done = true;
+        self.child.wait().ok().and_then(|s| s.code())
+    }
+}
+
+impl Drop for Family {
+    fn drop(&mut self) {
+        self.finish(Duration::ZERO);
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use std::io;
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::*;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    /// A Windows job. Windows ends every program in it when the job is closed, including when our
+    /// own app crashes.
+    pub struct Job(HANDLE);
+    // SAFETY: a job handle can be used from any thread.
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        pub fn new() -> io::Result<Self> {
+            // SAFETY: null arguments ask for an unnamed job with default security.
+            let h = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if h.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = Self(h);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the pointer and size describe `info`, which outlives the call.
+            let ok = unsafe {
+                SetInformationJobObject(
+                    h,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&info).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                )
+            };
+            if ok == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(job)
+            }
+        }
+
+        pub fn end(&self) {
+            // SAFETY: the handle is valid until drop.
+            unsafe { TerminateJobObject(self.0, 1) };
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: closed exactly once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    pub fn spawn_in(job: &Job, cmd: &mut Command) -> io::Result<Child> {
+        let mut child = cmd.creation_flags(CREATE_NO_WINDOW).spawn()?;
+        // SAFETY: both handles are valid here.
+        if unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) } == 0 {
+            let e = io::Error::last_os_error();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+        Ok(child)
+    }
+}

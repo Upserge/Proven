@@ -1,0 +1,141 @@
+//! The proven rules again, checked on the compiled program with random event sequences.
+//! Lean proves the rules about the source. This would catch a compiler or translation mistake.
+//! Each expected answer is worked out from the whole history, not from the core's own state.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use proven_core::{approval, chats, memory, project};
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+fn sequences(mut one: impl FnMut(&mut Rng)) {
+    for seed in 1..=20_000u64 {
+        let seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        one(&mut Rng(seed));
+    }
+}
+
+#[test]
+fn approvals() {
+    use approval::{step, Action, Event as E};
+    let mut allowed = 0;
+    sequences(|r| {
+        let mut g = approval::new();
+        let mut h: Vec<(u64, u64, u64)> = vec![]; // (kind, id, card)
+        for _ in 0..30 {
+            let (kind, id, card) = (r.below(12), r.below(3), r.below(3));
+            let e = match kind {
+                0..=3 => E::Request { id, card },
+                4..=7 => E::UserAllow { id, card },
+                8 => E::UserDeny { id },
+                9 => E::Cancel { id },
+                10 => E::Crash,
+                _ => E::Unknown,
+            };
+            let last = h.iter().rev().find(|x| x.0 == 10 || (x.0 < 10 && x.1 == id));
+            let want = (4..=7).contains(&kind) && last.is_some_and(|x| x.0 <= 3 && x.2 == card);
+            let (g2, a) = step(g, e);
+            g = g2;
+            match a {
+                Action::Allow(p) => {
+                    assert!(want && p.id() == id && p.card() == card);
+                    allowed += 1;
+                }
+                _ => assert!(!want),
+            }
+            h.push((kind, id, card));
+        }
+    });
+    assert!(allowed > 10_000, "the test must reach approvals");
+}
+
+#[test]
+fn threads_and_messages() {
+    use project::{step, Action, Event as E};
+    sequences(|r| {
+        let (limit, cap) = (r.below(4) as u32, r.below(4) as u32);
+        let mut p = project::new(limit, cap);
+        let (mut trusted, mut stopped, mut running, mut sent) = (false, false, 0, 0);
+        for _ in 0..40 {
+            let kind = r.below(12);
+            let e = match kind {
+                0 => E::TrustFolder,
+                1 => E::DistrustFolder,
+                2..=4 => E::StartThread,
+                5 => E::ThreadEnded,
+                6..=8 => E::SendMessage,
+                9 => E::UserSpoke,
+                10 => E::StopAll,
+                _ => E::Resume,
+            };
+            let start = (2..=4).contains(&kind) && trusted && !stopped && running < limit;
+            let deliver = (6..=8).contains(&kind) && !stopped && sent < cap;
+            let (p2, a) = step(p, e);
+            p = p2;
+            assert_eq!(matches!(a, Action::Start(_)), start);
+            assert_eq!(matches!(a, Action::Deliver(_)), deliver);
+            match kind {
+                0 => trusted = true,
+                1 => trusted = false,
+                5 if running > 0 => running -= 1,
+                9 => sent = 0,
+                10 => stopped = true,
+                11 => stopped = false,
+                _ => {}
+            }
+            running += u32::from(start);
+            sent += u32::from(deliver);
+        }
+    });
+}
+
+#[test]
+fn memory_and_chats() {
+    sequences(|r| {
+        let (mut g, mut c) = (memory::new(), chats::new());
+        let (mut granted, mut held) = (std::collections::HashSet::new(), std::collections::HashMap::new());
+        for _ in 0..40 {
+            let (kind, a, b) = (r.below(3), r.below(3), r.below(3));
+            let (g2, act) = memory::step(
+                g,
+                match kind {
+                    0 => memory::Event::UserGrant { reader: a, owner: b },
+                    1 => memory::Event::UserRevoke { reader: a, owner: b },
+                    _ => memory::Event::Read { reader: a, owner: b },
+                },
+            );
+            g = g2;
+            let want = kind == 2 && (a == b || granted.contains(&(a, b)));
+            assert_eq!(matches!(&act, memory::Action::Read(p) if p.owner() == b), want);
+            match kind {
+                0 => drop(granted.insert((a, b))),
+                1 => drop(granted.remove(&(a, b))),
+                _ => {}
+            }
+
+            let open = r.below(2) == 0;
+            let (c2, act) = chats::step(
+                c,
+                if open {
+                    chats::Event::Open { chat: a, holder: b }
+                } else {
+                    chats::Event::Close { chat: a, holder: b }
+                },
+            );
+            c = c2;
+            let want = open && !held.contains_key(&a);
+            assert_eq!(matches!(&act, chats::Action::Opened(p) if p.chat() == a && p.holder() == b), want);
+            if want {
+                held.insert(a, b);
+            } else if !open && held.get(&a) == Some(&b) {
+                held.remove(&a);
+            }
+        }
+    });
+}

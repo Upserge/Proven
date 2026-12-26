@@ -1,0 +1,37 @@
+//! Finding `claude` and refusing one that a project folder tries to supply.
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, PartialEq)]
+pub enum Problem {
+    NotFound,
+    /// The program sits inside the folder Claude works on, so that folder could replace it.
+    InsideProject(PathBuf),
+}
+
+#[cfg(windows)]
+const NAMES: &[&str] = &["claude.exe", "claude.cmd"];
+#[cfg(not(windows))]
+const NAMES: &[&str] = &["claude"];
+
+/// Look through the search path. Relative entries are skipped: they depend on the current folder.
+pub fn on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .flat_map(|d| NAMES.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file())
+}
+
+/// Check a program before running it for `folder`. Both the given path and the file it really
+/// points at must be outside the folder.
+pub fn check(program: &Path, folder: &Path) -> Result<PathBuf, Problem> {
+    let real = program.canonicalize().map_err(|_| Problem::NotFound)?;
+    let folder = folder.canonicalize().map_err(|_| Problem::NotFound)?;
+    let parent = program.parent().and_then(|p| p.canonicalize().ok());
+    if !real.is_file() {
+        return Err(Problem::NotFound);
+    }
+    if real.starts_with(&folder) || parent.is_none_or(|p| p.starts_with(&folder)) {
+        return Err(Problem::InsideProject(real));
+    }
+    std::path::absolute(program).map_err(|_| Problem::NotFound)
+}

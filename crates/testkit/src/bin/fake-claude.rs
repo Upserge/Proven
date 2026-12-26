@@ -1,0 +1,96 @@
+//! Behaves like `claude` where it matters, and misbehaves on demand. Each message from the "person"
+//! names what to do.
+#![allow(clippy::zombie_processes)] // leaving a child behind is the point
+use serde_json::{json, Value};
+use std::io::{stdin, stdout, BufRead, Write};
+
+fn out(v: Value) {
+    let mut o = stdout().lock();
+    writeln!(o, "{v}").unwrap();
+    o.flush().unwrap();
+}
+
+fn ask(id: &str, command: &str) {
+    out(json!({"type":"control_request","request_id":id,
+        "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":command,"b":1,"a":2}}}));
+}
+
+fn say(t: &str) {
+    out(json!({"type":"stream_event","parent_tool_use_id":null,
+        "event":{"type":"content_block_delta","delta":{"type":"text_delta","text":t}}}));
+    out(json!({"type":"result","subtype":"success","is_error":false,"session_id":"s1"}));
+}
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("sleep") {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return;
+    }
+    let mut allowed = Vec::new();
+    for line in stdin().lock().lines() {
+        let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        match v["type"].as_str() {
+            Some("control_request") => {
+                if v["request"]["subtype"] == "initialize" {
+                    out(
+                        json!({"type":"control_response","response":{"subtype":"success","request_id":v["request_id"],"response":{}}}),
+                    );
+                }
+            }
+            Some("control_response") => {
+                let r = &v["response"];
+                if r["response"]["behavior"] == "allow" {
+                    allowed.push(r["response"]["updatedInput"].to_string());
+                }
+                say(&format!("answer {} {}", r["request_id"].as_str().unwrap(), r));
+            }
+            Some("user") => {
+                let text = v["message"]["content"].as_str().unwrap();
+                let (what, rest) = text.split_once(' ').unwrap_or((text, ""));
+                match what {
+                    "ask" => ask("r1", rest),
+                    "two" => {
+                        ask("r1", "first");
+                        ask("r2", "second");
+                    }
+                    "cancel" => {
+                        ask("r1", "cancelled");
+                        out(json!({"type":"control_cancel_request","request_id":"r1"}));
+                    }
+                    "swap" => {
+                        ask("r1", "safe");
+                        ask("r1", "dangerous");
+                    }
+                    "odd" => {
+                        out(
+                            json!({"type":"control_request","request_id":"r8","request":{"subtype":"brand_new"}}),
+                        );
+                        out(
+                            json!({"type":"control_request","request_id":"r9","request":{"subtype":"can_use_tool","tool_name":"Bash"}}),
+                        );
+                    }
+                    "junk" => {
+                        println!("not json\n[]\n{{}}\n\n{{\"type\":\"control_request\"}}\n{{\"type\":\"new_thing\"}}");
+                        say("survived");
+                    }
+                    "crash" => {
+                        ask("r1", "crash");
+                        std::process::exit(3);
+                    }
+                    "child" => {
+                        let c = std::process::Command::new(std::env::current_exe().unwrap())
+                            .arg("sleep")
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .spawn()
+                            .unwrap();
+                        say(&format!("child {}", c.id()));
+                    }
+                    "allowed" => say(&format!("allowed {allowed:?}")),
+                    _ => say(&format!("echo {text}")),
+                }
+            }
+            _ => {}
+        }
+    }
+}

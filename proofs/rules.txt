@@ -1,0 +1,11 @@
+approval.never_fails
+approval.approved_iff
+project.never_fails
+project.starts_iff
+project.limit_holds
+project.loops_stop
+project.stop_holds
+memory.never_fails
+memory.read_iff
+chats.never_fails
+chats.opened_iff

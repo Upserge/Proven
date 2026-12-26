@@ -1,0 +1,25 @@
+[package]
+name = "proven-harness"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "proven_harness"
+
+[[bin]]
+name = "proven"
+path = "src/main.rs"
+
+[dependencies]
+proven-core = { path = "../core" }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

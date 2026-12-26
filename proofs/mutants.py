@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Breaks the core on purpose, one way at a time, and checks that the proofs notice.
+If a broken version is accepted, a rule is missing or too weak."""
+import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+A, P, M, C, S = (f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "chats", "pairs"))
+MUTANTS = [
+    ("a click approves whatever is on screen now", A, "has(&waiting, id, card)", "crate::pairs::has_first(&waiting, id)"),
+    ("any click approves", A, "if ok {", "if ok || !ok {"),
+    ("one click can be used twice", A, "let waiting = remove_first(waiting, id);", ""),
+    ("a repeated request keeps the old card", A, "let rest = remove_first(waiting, id);", "let rest = waiting;"),
+    ("requests survive a crash", A, "Event::Crash => (Gate { waiting: Pairs::Nil }", "Event::Crash => (Gate { waiting }"),
+    ("cancel is ignored", A, "Event::Cancel { id } => (Gate { waiting: remove_first(waiting, id) }", "Event::Cancel { id: _ } => (Gate { waiting }"),
+    ("valid clicks are lost", A, "if ok {", "if ok && id > 0 {"),
+    ("threads start in untrusted folders", P, "trusted && !stopped && running < limit", "!stopped && running < limit"),
+    ("threads start after stop", P, "trusted && !stopped && running < limit", "trusted && running < limit"),
+    ("limit is off by one", P, "running < limit", "running <= limit"),
+    ("messages flow after stop", P, "!stopped && left > 0", "left > 0"),
+    ("messages are not counted", P, "let left = left - 1;", ""),
+    ("thread count can go below zero", P, "if running > 0 { running - 1 } else { 0 }", "running - 1"),
+    ("stop does nothing", P, "stopped: true, running", "stopped, running"),
+    ("every memory is readable", M, "reader == owner || has(&given, reader, owner)", "reader == owner || !has(&given, reader, owner)"),
+    ("access works in both directions", M, "has(&given, reader, owner)", "has(&given, reader, owner) || has(&given, owner, reader)"),
+    ("access cannot be taken back", M, "given: remove(given, reader, owner)", "given"),
+    ("a chat can be opened twice", C, "if has_first(&open, chat) {", "if has_first(&open, holder) {"),
+    ("anyone can close a chat", C, "open: remove(open, chat, holder)", "open: crate::pairs::remove_first(open, chat)"),
+    ("list lookup ignores the second number", S, "*x == a && *y == b", "*x == a"),
+]
+
+
+def run(m):
+    name, file, old, new = m
+    with tempfile.TemporaryDirectory() as d:
+        for part in ("crates", "proofs", "Cargo.toml", "Cargo.lock"):
+            src = ROOT / part
+            (shutil.copytree if src.is_dir() else shutil.copy)(src, pathlib.Path(d) / part)
+        f = pathlib.Path(d) / file
+        text = f.read_text()
+        if text.count(old) != 1:
+            return name, "OUT OF DATE", ""
+        f.write_text(text.replace(old, new))
+        r = subprocess.run(["bash", "proofs/check.sh", "--update"], cwd=d, capture_output=True, text=True)
+    if r.returncode == 0:
+        return name, "MISSED", ""
+    # A version that does not compile proves nothing, so it does not count as caught.
+    return name, "caught" if "Proofs.lean" in r.stdout else "BROKEN MUTANT", r.stdout[-800:]
+
+
+with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+    results = list(pool.map(run, MUTANTS))
+for name, verdict, log in results:
+    print(f"{verdict:12} {name}")
+    if verdict not in ("caught", "MISSED"):
+        print(log)
+sys.exit(any(v != "caught" for _, v, _ in results))

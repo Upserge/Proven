@@ -1,0 +1,77 @@
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 9 * * *" # daily, because new claude versions arrive most days
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  # The real claude program, with a stand-in for the model service. No account, no cost.
+  claude:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        version: ["2.1.128", "2.1.352", latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - run: npm install --prefix "$RUNNER_TEMP/claude" "@anthropic-ai/claude-code@${{ matrix.version }}"
+      - name: Full conversation
+        run: |
+          cd "$RUNNER_TEMP/claude/node_modules"
+          if [ "$RUNNER_OS" = Windows ]; then
+            CLAUDE_BIN=$(cygpath -w "$(find "$PWD/@anthropic-ai" -name claude.exe -size +1M | head -1)")
+          else
+            CLAUDE_BIN=$PWD/.bin/claude
+          fi
+          export CLAUDE_BIN
+          "$CLAUDE_BIN" --version
+          cd "$GITHUB_WORKSPACE"
+          cargo test --locked -p testkit --test real -- --ignored --nocapture
+
+  proofs:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/proven-tools
+          key: proof-tools-${{ hashFiles('proofs/tools.sh') }}
+      - run: proofs/tools.sh
+      - name: Every rule is proven
+        run: proofs/check.sh
+      - name: The proofs notice deliberate bugs
+        run: python3 proofs/mutants.py

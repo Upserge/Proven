@@ -8,6 +8,8 @@ There is no window yet. This is the engine and a plain terminal front end:
 cargo run -p proven-harness -- path/to/project
 ```
 
+To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/try-on-windows.md).
+
 ## How a change is kept from breaking things
 
 | Part | What it does | How it is checked |

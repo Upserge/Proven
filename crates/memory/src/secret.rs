@@ -116,17 +116,22 @@ fn value_at(rest: &str, least: usize, letters: bool) -> bool {
     value.len() >= least && !placeholder(value) && (mixed(value) || (letters && alone))
 }
 
-/// `password: hunter2`, `DB_TOKEN="…"`, `the api key is …`, `Bearer …`
+/// `password: hunter2`, `DB_TOKEN="…"`, `the api key is …`, `--password hunter2`, `Bearer …`
 fn labelled(text: &str) -> bool {
     let lower = text.to_ascii_lowercase().replace(['_', '-'], " "); // keeps every position the same
     let after =
         |label: &'static str| lower.match_indices(label).map(move |(at, _)| &text[at + label.len()..]);
     LABELS.iter().flat_map(|l| after(l)).any(|rest| {
+        // Without a separator, a short word is more likely a name such as `sha256` or `OAuth2`.
+        if rest.starts_with(char::is_whitespace) && value_at(rest, 7, false) {
+            return true;
+        }
         let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || quote(c));
         [(":=", true), (":", true), ("=", true), ("is ", false), ("is: ", true)]
             .iter()
             .any(|(sep, letters)| rest.strip_prefix(sep).is_some_and(|value| value_at(value, 6, *letters)))
     }) || after("bearer ").any(|rest| value_at(rest, 16, false))
+        || after("basic ").any(|rest| value_at(rest, 12, false))
 }
 
 /// `https://name:password@host`
@@ -166,6 +171,9 @@ mod tests {
             "The private key is abc12345xyz".into(),
             "aws_secret_access_key = abc12345xyz".into(),
             "x-api-key: abc12345xyz".into(),
+            "Connect with mysql --user admin --password hunter2".into(),
+            "Log in with password hunter2".into(),
+            "Authorization: Basic YWRtaW46aHVudGVyMg==".into(),
             "token={abc12345".into(),
             "{\"api_key\": \"abc12345\"}".into(),
             "postgres://admin:letmein@db.internal/app".into(),
@@ -181,6 +189,7 @@ mod tests {
             "Set DB_PASSWORD=$DB_PASSWORD_2 before running the tests",
             "password: ask Ana for it",
             "password=${DB_PASSWORD} and token: <your-token-1>, secret=%SECRET_1%, pwd=$env:PWD1",
+            "The token OAuth2 returns, and its secret SHA256 digest, use basic authentication",
             "Tokens expire after 15 minutes",
             "Fixed in 7fb2fda0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",
             "AbstractSingletonProxyFactoryBean2ConfigurationForTests is generated",

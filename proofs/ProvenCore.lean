@@ -263,7 +263,7 @@ inductive facts.Event where
 | ChatSaves : Std.U64 → Std.U64 → Std.U64 → facts.Event
 | UserSaves : Std.U64 → Std.U64 → facts.Event
 | UserApproves : Std.U64 → Std.U64 → facts.Event
-| UserRemoves : Std.U64 → facts.Event
+| Remove : Std.U64 → facts.Event
 | Replace : Std.U64 → Std.U64 → Std.U64 → facts.Event
 | Give : Std.U64 → memory.ReadPermit → facts.Event
 
@@ -344,7 +344,7 @@ def facts.step
       let p ← pairs.add f.shared fact project
       ok ({ f with waiting, shared := p }, facts.Action.Shared)
     else ok (f, facts.Action.Refuse)
-  | facts.Event.UserRemoves fact =>
+  | facts.Event.Remove fact =>
     let waiting ← pairs.remove_first f.waiting fact
     let shared ← pairs.remove_first f.shared fact
     ok ({ f with waiting, shared }, facts.Action.Nothing)

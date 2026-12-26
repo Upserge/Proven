@@ -329,7 +329,7 @@ def Outside (h : List (Event × Action)) (chat : Std.U64) : Prop :=
 /-- After these, a fact no longer waits for the person. -/
 def WaitEnds (fact : Std.U64) (x : Event × Action) : Prop :=
   match x with
-  | (.ChatSaves _ f _, _) | (.UserSaves f _, _) | (.UserRemoves f, _) | (.UserApproves f _, .Shared) => f = fact
+  | (.ChatSaves _ f _, _) | (.UserSaves f _, _) | (.Remove f, _) | (.UserApproves f _, .Shared) => f = fact
   | _ => False
 
 /-- The fact was held for the person, who has not dealt with it yet. -/
@@ -339,7 +339,7 @@ def Waiting (h : List (Event × Action)) (fact project : Std.U64) : Prop :=
 /-- After these, a fact is no longer in use. -/
 def UseEnds (fact : Std.U64) (x : Event × Action) : Prop :=
   match x with
-  | (.ChatSaves _ f _, _) | (.UserSaves f _, _) | (.UserRemoves f, _) | (.Replace f _ _, .Replaced) => f = fact
+  | (.ChatSaves _ f _, _) | (.UserSaves f _, _) | (.Remove f, _) | (.Replace f _ _, .Replaced) => f = fact
   | _ => False
 
 /-- The fact came into use in this project, and has not been removed or replaced since. -/
@@ -396,7 +396,7 @@ theorem facts (s : Facts) (e : Event) : ∃ s' a, step s e = ok (s', a) ∧
     · refine ⟨s, .Refuse, by simp [step, has_eq, h], by simp, by simp [WaitEnds], by simp [UseEnds],
         by simp, ?_, by simp, by simp⟩
       intro _ _ he; simp at he; obtain ⟨rfl, rfl⟩ := he; simpa using h
-  | UserRemoves f =>
+  | Remove f =>
     obtain ⟨w, hw, mw⟩ := remove_first_eq s.waiting f
     obtain ⟨u, hu, mu⟩ := remove_first_eq s.shared f
     refine ⟨⟨s.outside, w, u⟩, .Nothing, by simp [step, hw, hu], by simp,

@@ -30,8 +30,8 @@ pub enum Event {
         fact: u64,
         project: u64,
     },
-    /// The person rejected or deleted the fact.
-    UserRemoves {
+    /// The person rejected or deleted the fact, or it was a waiting copy of one now in use.
+    Remove {
         fact: u64,
     },
     /// `new` corrects `old`.
@@ -102,7 +102,7 @@ pub fn step(f: Facts, e: Event) -> (Facts, Action) {
                 (Facts { outside, waiting, shared }, Action::Refuse)
             }
         }
-        Event::UserRemoves { fact } => {
+        Event::Remove { fact } => {
             let waiting = remove_first(waiting, fact);
             let shared = remove_first(shared, fact);
             (Facts { outside, waiting, shared }, Action::Nothing)

@@ -159,20 +159,56 @@ fn only_one_copy_is_in_use() {
     let in_use = |m: &Memory| -> Vec<u64> {
         m.list(10).unwrap().iter().filter(|f| f.status == Status::InUse).map(|f| f.id).collect()
     };
-    // Approved after another chat saved the same.
-    read_web(&mut m, A);
-    m.save(A, "Port is 80", None).unwrap();
-    m.save(B, "Port is 80", None).unwrap();
-    m.approve(10, 1, None).unwrap();
-    assert_eq!(in_use(&m), [1]);
+    let web = A;
+    read_web(&mut m, web);
+    // A waiting copy is settled as soon as another chat saves the same.
+    m.save(web, "Color is red", None).unwrap();
+    m.save(B, "Color is red", None).unwrap();
+    m.save(B, "Color is blue", Some(2)).unwrap();
+    assert_eq!(m.approve(10, 1, None), Err(Error::NoSuchFact));
+    assert_eq!(in_use(&m), [3]);
+    assert!(hear(&mut m, web).contains("replaces note 1: \"Color is blue\""));
+    // So is a waiting correction to a fact that now says the same.
+    m.save(web, "Color is green", Some(3)).unwrap();
+    m.save(B, "Color is green", Some(3)).unwrap();
+    assert_eq!(m.approve(10, 4, Some(5)), Err(Error::NoSuchFact));
+    assert_eq!(in_use(&m), [5]);
+
+    // A waiting copy that would correct a different fact is still a question. Approving it settles both.
+    m.save(B, "Color is grey", None).unwrap();
+    assert_eq!(m.save(web, "Color is green", Some(6)), Ok(Saved::Waits(7)));
+    m.approve(10, 7, Some(6)).unwrap();
+    assert_eq!(in_use(&m), [7]);
+    // Erasing the text erases such a copy too.
+    m.save(B, "Color is grey", None).unwrap();
+    assert_eq!(m.save(web, "Color is green", Some(8)), Ok(Saved::Waits(9)));
+    m.remove(10, 7).unwrap();
+    assert_eq!(m.approve(10, 9, Some(8)), Err(Error::NoSuchFact));
+    assert_eq!(in_use(&m), [8]);
+    assert!(!f.contains("green"));
+
     // Corrected to what another fact already says.
     m.save(B, "Port is 81", None).unwrap();
-    m.save(B, "Port is 81", Some(1)).unwrap();
-    assert_eq!(in_use(&m), [4]);
-    m.save(B, "Port is 82", Some(4)).unwrap();
-    assert_eq!(in_use(&m), [5]);
+    m.save(B, "Port is 81", Some(8)).unwrap();
+    assert_eq!(in_use(&m), [11]);
+    m.save(B, "Port is 82", Some(11)).unwrap();
+    assert_eq!(in_use(&m), [12]);
     drop(m);
     assert!(hear(&mut f.open(), Chat { id: 9, project: 10 }).contains("Port is 82"));
+}
+
+#[test]
+fn a_shortened_chat_still_hears_corrections() {
+    let f = Folder::new();
+    let mut m = f.open();
+    m.save(A, "Port is 80", None).unwrap();
+    m.save(A, "Color is red", None).unwrap();
+    hear(&mut m, B);
+    m.context_lost(B).unwrap();
+    m.remove(10, 1).unwrap();
+    let text = hear(&mut m, B);
+    assert!(text.contains("Note 1 no longer holds") && text.contains("Color is red"), "{text}");
+    assert_eq!(hear(&mut m, B), "");
 }
 
 #[test]

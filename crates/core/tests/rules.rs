@@ -166,7 +166,7 @@ fn facts_reach_chats() {
                     let ok = now.get(&fact) == Some(&Now::Waits(project));
                     (E::UserApproves { fact, project }, if ok { 1 } else { 5 })
                 }
-                7 => (E::UserRemoves { fact }, 0),
+                7 => (E::Remove { fact }, 0),
                 8 | 9 => {
                     let ok = fact != other && in_use(fact) && in_use(other);
                     (E::Replace { old: fact, new: other, project }, if ok { 3 } else { 5 })

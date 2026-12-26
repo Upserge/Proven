@@ -39,6 +39,7 @@ CREATE TABLE chats (
 CREATE TABLE known ( -- which chat has which fact
     chat INTEGER NOT NULL,
     fact INTEGER NOT NULL REFERENCES facts (id),
+    faded INTEGER NOT NULL DEFAULT 0, -- the chat was shortened or cleared, and may have forgotten it
     PRIMARY KEY (chat, fact)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX known_by_fact ON known (fact);
@@ -128,7 +129,7 @@ impl Kind {
             Self::ChatSaved => Event::ChatSaves { chat: a, fact: b, project },
             Self::PersonSaved => Event::UserSaves { fact: a, project },
             Self::Approved => Event::UserApproves { fact: a, project },
-            Self::Removed => Event::UserRemoves { fact: a },
+            Self::Removed => Event::Remove { fact: a },
             Self::Replaced => Event::Replace { old: a, new: b, project },
         }
     }

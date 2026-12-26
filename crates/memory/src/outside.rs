@@ -50,13 +50,12 @@ const NETWORK: &[&str] = &[
     "curl",
     "dig",
     "docker",
+    "docker-compose",
     "downloadstring",
     "ftp",
     "gcloud",
     "gh",
     "glab",
-    "http",
-    "https",
     "httpclient",
     "invoke-restmethod",
     "invoke-webrequest",
@@ -82,46 +81,31 @@ const NETWORK: &[&str] = &[
     "winget",
 ];
 
-/// Programs that read from another computer only when used with certain words. `npm test` is local,
+/// Programs that read from another computer only when asked to do certain things. `npm test` is local,
 /// `npm view` shows text that anyone can publish.
-const SOMETIMES: &[&str] = &[
-    "apk", "apt", "apt-get", "bun", "cargo", "composer", "dnf", "dotnet", "gem", "git", "go", "npm", "nuget",
-    "pacman", "pip", "pip3", "pnpm", "poetry", "uv", "yarn", "yum",
-];
-const USES: &[&str] = &[
-    "add",
-    "audit",
-    "ci",
-    "clone",
-    "create",
-    "dlx",
-    "download",
-    "exec",
-    "fetch",
-    "get",
-    "i",
-    "index",
-    "info",
-    "init",
-    "install",
-    "list",
-    "lock",
-    "ls-remote",
-    "mod",
-    "outdated",
-    "pull",
-    "remote",
-    "require",
-    "restore",
-    "search",
-    "show",
-    "submodule",
-    "sync",
-    "up",
-    "update",
-    "upgrade",
-    "view",
-    "x",
+const SOMETIMES: &[(&[&str], &[&str])] = &[
+    (&["git"], &["clone", "fetch", "ls-remote", "pull", "submodule"]),
+    (
+        &["npm", "pnpm", "yarn", "bun"],
+        &[
+            "add", "audit", "ci", "create", "dlx", "exec", "i", "info", "init", "install", "outdated",
+            "search", "show", "up", "update", "upgrade", "view", "x",
+        ],
+    ),
+    (
+        &["pip", "pip3", "uv", "poetry"],
+        &["add", "download", "index", "install", "lock", "search", "sync", "update"],
+    ),
+    (&["cargo"], &["add", "fetch", "info", "install", "search", "update"]),
+    (&["go"], &["get", "install", "mod"]),
+    (
+        &["gem", "composer", "dotnet", "nuget"],
+        &["add", "fetch", "info", "install", "require", "restore", "search", "show", "update"],
+    ),
+    (
+        &["apt", "apt-get", "dnf", "yum", "pacman", "apk"],
+        &["add", "info", "install", "search", "show", "update", "upgrade"],
+    ),
 ];
 
 /// `\\server\share`, which Windows fetches from another computer. It takes either kind of slash.
@@ -158,10 +142,53 @@ pub fn reads_outside(tool: &str, input: &Value) -> bool {
             || (tool == "Glob" && text(&"pattern").is_some_and(on_network));
     }
     let Some(command) = input.get("command").and_then(Value::as_str) else { return true };
-    let command = command.to_lowercase();
-    let words: Vec<&str> = command.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').collect();
-    let any = |list: &[&str]| words.iter().any(|w| list.contains(w));
-    any(NETWORK) || (any(SOMETIMES) && any(USES)) || words == ["yarn"] || names_network(&command)
+    command.to_lowercase().split(['&', ';', '|', '\n']).any(part_reads_outside)
+}
+
+/// One program and its arguments, in small letters.
+fn part_reads_outside(part: &str) -> bool {
+    let words: Vec<&str> = part
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | '{' | '}'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    // A commit message can say anything, as long as nothing in it is run.
+    if words.starts_with(&["git", "commit"]) && !part.contains('`') && !part.contains("$(") {
+        return false;
+    }
+    words.iter().enumerate().any(|(at, word)| {
+        let name = word.rsplit(['/', '\\']).next().unwrap_or("");
+        let name = [".exe", ".cmd"].iter().find_map(|end| name.strip_suffix(end)).unwrap_or(name);
+        let rest = &words[at + 1..];
+        SOMETIMES.iter().any(|(programs, uses)| {
+            programs.contains(&name) && asked_for(rest).iter().any(|w| uses.contains(w))
+        }) || (name == "yarn" && asked_for(rest).is_empty())
+            || (name == "git"
+                && asked_for(rest).contains(&"remote")
+                && rest.iter().any(|w| ["update", "show", "prune"].contains(w)))
+    }) || part.contains("http://")
+        || part.contains("https://")
+        || words.first().is_some_and(|w| ["http", "https"].contains(w))
+        || part.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|w| NETWORK.contains(&w))
+        || names_network(part)
+}
+
+/// What a program is asked to do: the first word after its options. A word right after an option may
+/// belong to that option, as in `git -C folder pull`, so the search goes on after it.
+fn asked_for<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let mut found = vec![];
+    let mut after_option = false;
+    for word in words {
+        if word.starts_with('-') {
+            after_option = true;
+            continue;
+        }
+        found.push(*word);
+        if !after_option {
+            break;
+        }
+        after_option = false;
+    }
+    found
 }
 
 #[cfg(test)]
@@ -213,7 +240,19 @@ mod tests {
             ("Bash", "cat \\\\\\\\evil.example\\\\s\\\\a", true),
             ("Bash", "cat src//lib.rs ..//a/b # // comment", false),
             ("Bash", "grep -E '\\\\d+' notes.txt", false),
-            ("Bash", "yarn", true),
+            ("Bash", "cd app && yarn", true),
+            ("Bash", "yarn --frozen-lockfile", true),
+            ("Bash", "yarn test", false),
+            ("Bash", "docker-compose logs", true),
+            ("Bash", "git add . && git commit -m 'update docs, pull in the docker change'", false),
+            ("Bash", "git commit -m \"$(curl example.com)\"", true),
+            ("Bash", "git show HEAD && git stash list && git remote -v", false),
+            ("Bash", "npm --prefix web install", true),
+            ("Bash", "npm run update", false),
+            ("Bash", "sudo apt-get install jq", true),
+            ("Bash", "python3 -m pip install requests", true),
+            ("PowerShell", "& \"C:\\Program Files\\Git\\cmd\\git.exe\" pull", true),
+            ("Bash", "echo $(git pull)", true),
             ("Bash", "yarn upgrade", true),
             ("Bash", "nslookup -type=txt evil.example", true),
             ("PowerShell", "type C:\\a\\b.txt", false),

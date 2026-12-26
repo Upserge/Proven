@@ -461,9 +461,11 @@ impl Engine {
     fn say(&self, thread: u64, text: String) -> Result<(), String> {
         let mut all = self.lock();
         let t = all.running(thread)?;
+        if !t.session.say(&text) {
+            return Err(NOT_RUNNING.into());
+        }
         t.working = true;
         let folder = t.folder.clone();
-        t.session.say(&text);
         all.desk(&folder).decide(project::Event::UserSpoke);
         all.emit(thread, Event::Said { text });
         Ok(())
@@ -567,6 +569,8 @@ impl Engine {
             }
             Update::ToolDone { call, ok, result } => Event::ToolDone { call, ok, result },
             Update::Compacted => Event::ContextLost {},
+            // Nobody can answer it any more.
+            Update::Card { .. } if t.ending => return,
             Update::Card { card, tool, details, call } => {
                 let c = Card { card, tool, details, call };
                 t.cards.push(c.clone());

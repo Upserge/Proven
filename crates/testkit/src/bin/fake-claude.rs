@@ -121,6 +121,18 @@ fn main() {
                         out(json!({"type":"stream_event","parent_tool_use_id":null,
                             "event":{"type":"content_block_delta","delta":{"type":"text_delta","text":t}}}));
                     }),
+                    // Says nothing more, but does not end either.
+                    "mute" => {
+                        // SAFETY: nothing uses the output after this.
+                        #[cfg(unix)]
+                        drop(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(1) });
+                        #[cfg(windows)]
+                        drop(unsafe {
+                            use std::os::windows::io::{AsRawHandle, FromRawHandle};
+                            std::fs::File::from_raw_handle(stdout().as_raw_handle())
+                        });
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                    }
                     "press" => say(&press(rest)),
                     "press-child" => {
                         let mut c = std::process::Command::new(std::env::current_exe().unwrap());

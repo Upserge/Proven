@@ -24,6 +24,7 @@ impl Run {
         let o = Options {
             program: PathBuf::from(env!("CARGO_BIN_EXE_fake-claude")),
             folder: std::env::temp_dir(),
+            path: std::env::var_os("PATH").unwrap(),
             resume: None,
             extra: vec![],
         };
@@ -241,7 +242,10 @@ fn a_project_cannot_supply_what_claude_runs() {
         std::fs::remove_file(tools.join("started")).unwrap();
     }
     let (tx, rx) = channel();
-    let o = Options { program, folder: project.clone(), resume: None, extra: vec![] };
+    let old = std::env::var_os("PATH").unwrap();
+    let path =
+        std::env::join_paths(std::iter::once(project.clone()).chain(std::env::split_paths(&old))).unwrap();
+    let o = Options { program, folder: project.clone(), path, resume: None, extra: vec![] };
     let _s = Session::start(permit(), &o, tx).unwrap();
     while !matches!(rx.recv_timeout(Duration::from_secs(20)).expect("no end"), Update::Ended { .. }) {}
     assert!(tools.join("started").exists());

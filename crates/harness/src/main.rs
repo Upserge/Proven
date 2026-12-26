@@ -42,8 +42,9 @@ fn run() -> Result<(), String> {
     }
     let folder =
         locate::folder(&folder.unwrap_or_else(|| PathBuf::from("."))).map_err(|e| format!("Folder: {e}"))?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
     let program = program
-        .or_else(|| locate::on_path(&std::env::var_os("PATH").unwrap_or_default()))
+        .or_else(|| locate::on_path(&path))
         .ok_or("claude was not found. Give its full path with --claude.")?;
     let program = locate::check(&program, &folder).map_err(|p| match p {
         locate::Problem::NotFound => "That claude program does not exist.".to_string(),
@@ -83,7 +84,7 @@ fn run() -> Result<(), String> {
 
     let (tx, rx) = channel();
     let (updates, from_claude) = channel();
-    let session = Session::start(permit, &Options { program, folder, resume, extra: vec![] }, updates)
+    let session = Session::start(permit, &Options { program, folder, path, resume, extra: vec![] }, updates)
         .map_err(|e| format!("claude did not start: {e}"))?;
     let forward = tx.clone();
     std::thread::spawn(move || from_claude.into_iter().all(|u| forward.send(Input::Claude(u)).is_ok()));

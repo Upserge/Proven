@@ -25,6 +25,8 @@ pub struct Options {
     /// Checked by `locate::check`.
     pub program: PathBuf,
     pub folder: PathBuf,
+    /// Where `claude` looks for programs. Entries inside the project are left out.
+    pub path: std::ffi::OsString,
     /// A session ID to continue.
     pub resume: Option<String>,
     pub extra: Vec<String>,
@@ -217,17 +219,10 @@ impl Session {
             cmd.arg(format!("--resume={id}"));
         }
         cmd.args(&o.extra).current_dir(&o.folder);
-        // Without the last of these, cmd.exe looks for programs in the project folder first, so a project could
-        // supply the `node` that an npm `claude.cmd` runs. Other systems ignore it.
-        let path = locate::safe_path(&std::env::var_os("PATH").unwrap_or_default(), &o.folder);
+        let path = locate::safe_path(&o.path, &o.folder);
         cmd.env("PATH", path.ok_or_else(|| io::Error::other("no safe folder on the search path (PATH)"))?);
         // Without this, cmd.exe looks for programs in the project folder first, so a project could
         // supply the `node` that an npm `claude.cmd` runs. Other systems ignore it.
-        // A relative entry in the search path would find programs in the project folder too.
-        if let Some(path) = std::env::var_os("PATH") {
-            let kept = std::env::split_paths(&path).filter(|d| d.is_absolute());
-            cmd.env("PATH", std::env::join_paths(kept).map_err(io::Error::other)?);
-        }
         cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut family = Family::spawn(&mut cmd)?;

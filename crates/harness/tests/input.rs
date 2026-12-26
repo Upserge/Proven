@@ -128,6 +128,9 @@ fn a_project_cannot_supply_claude() {
     let found = trust::scan(&inner, Some(&d));
     assert!(found.iter().any(|f| f.starts_with("In ") && f.contains("marked")), "{found:?}");
     assert!(trust::scan(&inner, Some(&project)).is_empty());
+    std::fs::write(d.join(".mcp.json"), " ".repeat(2 << 20)).unwrap();
+    assert!(trust::scan(&inner, Some(&project)).iter().any(|f| f.contains("too big")));
+    std::fs::remove_file(d.join(".mcp.json")).unwrap();
     // Every hook command and allowed tool is listed by itself, and nothing is cut.
     let long = "x".repeat(9000);
     std::fs::write(
@@ -141,7 +144,13 @@ fn a_project_cannot_supply_claude() {
     }
 
     let path = |list: &[&std::path::Path]| std::env::join_paths(list).unwrap();
-    let all = path(&[".".as_ref(), &project.join("bin"), &tools, "node_modules/.bin".as_ref()]);
+    let all = path(&[
+        ".".as_ref(),
+        &project.join("bin"),
+        &project.join("later/bin"),
+        &tools,
+        "node_modules/.bin".as_ref(),
+    ]);
     assert_eq!(locate::safe_path(&all, &project), Some(path(&[&tools])));
     assert_eq!(locate::safe_path(&path(&[".".as_ref()]), &project), None);
     std::fs::remove_dir_all(&d).unwrap();

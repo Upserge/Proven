@@ -45,7 +45,13 @@ fn turn(s: &Session, rx: &Receiver<Update>, allow: bool) -> (u32, String, String
 
 fn start(program: &Path, folder: &Path, resume: Option<String>) -> (Session, Receiver<Update>) {
     let (tx, rx) = channel();
-    let o = Options { program: program.into(), folder: folder.into(), resume, extra: vec![] };
+    let o = Options {
+        program: program.into(),
+        folder: folder.into(),
+        path: std::env::var_os("PATH").unwrap(),
+        resume,
+        extra: vec![],
+    };
     let s = Session::start(permit(), &o, tx).unwrap();
     assert_eq!(next(&rx), Update::Ready);
     (s, rx)

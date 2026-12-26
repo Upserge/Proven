@@ -2,7 +2,7 @@
 //! Anything not known to be harmless is listed, so a setting added to `claude` later is shown too.
 use crate::text::line;
 use serde_json::Value;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 /// Settings that cannot start a program or let Claude do more.
@@ -25,11 +25,11 @@ const KNOWN: &[&str] = &[".gitignore", "CLAUDE.md", "settings.json", "settings.l
 pub const TOO_LONG: usize = 20_000;
 
 /// Plain descriptions of everything found. An unreadable file is reported, not skipped.
-/// `claude` also uses some files from the folders above, so those are looked at too. `home` and the
-/// folders above it are left out, because the settings there are the person's own.
+/// `claude` also uses some files from the folders above, so those are looked at too. The settings
+/// in `home` are left out, because those are the person's own.
 pub fn scan(folder: &Path, home: Option<&Path>) -> Vec<String> {
     let mut found = Vec::new();
-    let above = folder.ancestors().skip(1).take_while(|f| home.is_none_or(|h| !h.starts_with(f)));
+    let above = folder.ancestors().skip(1).filter(|f| home != Some(*f));
     for (i, f) in std::iter::once(folder).chain(above).enumerate() {
         let mut here = Vec::new();
         look(f, &mut here);
@@ -41,7 +41,7 @@ pub fn scan(folder: &Path, home: Option<&Path>) -> Vec<String> {
 
 fn look(folder: &Path, found: &mut Vec<String>) {
     for name in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
-        let text = match std::fs::read_to_string(folder.join(name)) {
+        let text = match read(&folder.join(name)) {
             Ok(t) => t,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(e) => {
@@ -85,6 +85,21 @@ fn look(folder: &Path, found: &mut Vec<String>) {
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => found.push(format!(".claude could not be read, so it may start anything: {e}")),
+    }
+}
+
+/// Reads an ordinary file of ordinary size. A project could link to something endless.
+fn read(path: &Path) -> std::io::Result<String> {
+    const MOST: u64 = 1 << 20;
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("it is not a file"));
+    }
+    let mut text = String::new();
+    let size = std::fs::File::open(path)?.take(MOST).read_to_string(&mut text)?;
+    if size as u64 == MOST {
+        Err(std::io::Error::other("it is too big"))
+    } else {
+        Ok(text)
     }
 }
 

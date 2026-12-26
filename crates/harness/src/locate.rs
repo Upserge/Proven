@@ -59,7 +59,9 @@ pub fn check(program: &Path, folder: &Path) -> Result<PathBuf, Problem> {
 /// means "the current folder" on some systems.
 pub fn safe_path(path: &std::ffi::OsStr, folder: &Path) -> Option<std::ffi::OsString> {
     let folder = folder.canonicalize().ok()?;
-    let inside = |d: &Path| d.canonicalize().is_ok_and(|d| d.starts_with(&folder)) || d.starts_with(&folder);
+    // A folder that does not exist yet could be made later, so its nearest real parent decides.
+    let inside =
+        |d: &Path| d.ancestors().find_map(|a| a.canonicalize().ok()).is_none_or(|a| a.starts_with(&folder));
     let kept: Vec<_> = std::env::split_paths(path).filter(|d| d.is_absolute() && !inside(d)).collect();
     if kept.is_empty() {
         None

@@ -50,7 +50,7 @@ impl Test {
         let (id, _) = t.asks();
         t.answer(id, Ok(Reply::Look(look(true))));
         let (id, _) = t.asks();
-        t.answer(id, Ok(Reply::Started { thread: 7 }));
+        t.answer(id, Ok(Reply::Started { thread: 7, chat: Some(70) }));
         let (id, r) = t.asks();
         assert_eq!(r, Request::Say { thread: 7, text: "hello".into() });
         t.answer(id, Ok(Reply::Done {}));
@@ -76,7 +76,15 @@ fn card(card: u64) -> Card {
 }
 fn thread(cards: Vec<Card>) -> Thread {
     let status = if cards.is_empty() { Status::Idle } else { Status::Waiting };
-    Thread { thread: 7, folder: "/work/app".into(), session: Some("s".into()), status, cards, reply: None }
+    Thread {
+        thread: 7,
+        folder: "/work/app".into(),
+        chat: Some(70),
+        session: Some("s".into()),
+        status,
+        cards,
+        reply: None,
+    }
 }
 
 #[test]
@@ -219,7 +227,7 @@ fn a_new_connection_forgets_presses_and_repeats_nothing() {
 }
 
 #[test]
-fn a_chat_that_ended_continues_the_same_session() {
+fn a_chat_that_ended_continues_the_same_saved_chat() {
     let mut t = Test::running();
     t.event(7, Event::Loaded { session: "abc".into(), version: "1".into(), mode: "default".into() });
     t.event(7, Event::Card(card(1)));
@@ -231,14 +239,20 @@ fn a_chat_that_ended_continues_the_same_session() {
     let (id, _) = t.asks();
     t.answer(id, Ok(Reply::Look(look(true))));
     let (id, r) = t.asks();
-    assert_eq!(r, Request::Start { folder: "/work/app".into(), resume: Some("abc".into()), model: None });
+    assert_eq!(r, Request::Start { folder: "/work/app".into(), chat: Some(70), model: None });
     // The first events come before the answer that says whose they are.
     t.event(
         8,
-        Event::Started { folder: "/work/app".into(), program: String::new(), resume: None, findings: vec![] },
+        Event::Started {
+            folder: "/work/app".into(),
+            program: String::new(),
+            chat: Some(70),
+            resume: None,
+            findings: vec![],
+        },
     );
     t.event(8, Event::Complaint { text: "slow".into() });
-    t.answer(id, Ok(Reply::Started { thread: 8 }));
+    t.answer(id, Ok(Reply::Started { thread: 8, chat: Some(70) }));
     assert_eq!((t.m.chats.len(), t.m.chat().unwrap().thread), (1, Some(8)));
     assert_eq!(t.items().len(), before + 1);
     assert_eq!(t.asks().1, Request::Say { thread: 8, text: "go on".into() });
@@ -358,18 +372,19 @@ fn a_reply_with_notes_in_it_stays_one_reply() {
 
 #[test]
 fn opening_the_window_again_shows_the_same_chats() {
-    let start = |resume: Option<&str>| Event::Started {
+    let start = || Event::Started {
         folder: "/work/app".into(),
         program: String::new(),
-        resume: resume.map(Into::into),
+        chat: Some(70),
+        resume: None,
         findings: vec![],
     };
     let mut t = Test::new();
-    t.event(7, start(None));
+    t.event(7, start());
     t.event(7, Event::Loaded { session: "abc".into(), version: "1".into(), mode: "default".into() });
     t.event(7, Event::Said { text: "one".into() });
     t.event(7, Event::Ended { code: None });
-    t.event(8, start(Some("abc")));
+    t.event(8, start());
     t.event(8, Event::Said { text: "two".into() });
     t.event(8, Event::Card(card(1)));
     t.event(8, Event::Said { text: "three".into() });
@@ -431,23 +446,23 @@ fn what_was_hidden_cannot_be_allowed_the_moment_it_shows() {
 
 #[test]
 fn a_chat_that_ends_before_its_start_is_answered_can_go_on() {
-    let started = |resume: Option<&str>| Event::Started {
+    let started = || Event::Started {
         folder: "/work/app".into(),
         program: String::new(),
-        resume: resume.map(Into::into),
+        chat: Some(70),
+        resume: None,
         findings: vec![],
     };
     let mut t = Test::new();
     // First a new chat, then the same one continued.
-    for (thread, resume) in [(8, None), (9, Some("abc"))] {
+    for thread in [8, 9] {
         assert!(t.m.say("hello"));
         let (id, _) = t.asks();
         t.answer(id, Ok(Reply::Look(look(true))));
         let (id, _) = t.asks();
-        t.event(thread, started(resume));
-        t.event(thread, Event::Loaded { session: "abc".into(), version: String::new(), mode: String::new() });
+        t.event(thread, started());
         t.event(thread, Event::Ended { code: Some(1) });
-        t.answer(id, Ok(Reply::Started { thread }));
+        t.answer(id, Ok(Reply::Started { thread, chat: Some(70) }));
         assert!(t.m.out.is_empty(), "nothing is said to a thread that has ended");
         let c = t.m.chat().unwrap();
         assert_eq!((t.m.chats.len(), c.thread, c.starting, c.draft.as_str()), (1, None, false, "hello"));
@@ -487,4 +502,22 @@ fn another_background_process_with_the_same_process_number_is_heard() {
     t.event(9, Event::Card(card(1)));
     assert_eq!(t.m.chats.last().unwrap().cards.len(), 1);
     assert!(t.items().contains(&Item::Reply { began: 0, text: "old".into() }), "what was there stays");
+}
+
+#[test]
+fn a_chat_that_could_not_be_saved_says_so_when_it_goes_on() {
+    let mut t = Test::new();
+    t.m.say("hello");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Started { thread: 7, chat: None }));
+    t.asks();
+    t.event(7, Event::Said { text: "hello".into() });
+    t.event(7, Event::Ended { code: Some(0) });
+    t.m.say("more");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    assert!(matches!(t.asks().1, Request::Start { chat: None, .. }));
+    assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.contains("could not be saved")));
 }

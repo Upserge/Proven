@@ -37,7 +37,8 @@ pub struct Chat {
     /// The thread it runs in or last ran in.
     latest: Option<u64>,
     pub folder: String,
-    pub session: Option<String>,
+    /// Its number in the chat history, by which it can go on after it ended.
+    pub saved: Option<u64>,
     pub items: Vec<Item>,
     pub status: Status,
     /// Open cards, oldest first, and when the first of them came up.
@@ -184,7 +185,7 @@ impl Model {
             thread,
             latest: thread,
             folder,
-            session: None,
+            saved: None,
             items: vec![],
             status: Status::Starting,
             cards: vec![],
@@ -426,15 +427,23 @@ impl Model {
                 }
             }
             (Why::Trust(id), _) => self.start(id),
-            (Why::Start(id), Reply::Started { thread }) => self.started(id, thread, now),
+            (Why::Start(id), Reply::Started { thread, chat }) => {
+                self.started(id, thread, now);
+                if let Some(c) = self.get(id) {
+                    c.saved = chat.or(c.saved);
+                }
+            }
             _ => {}
         }
     }
 
     fn start(&mut self, id: u64) {
         let Some(c) = self.get(id) else { return };
-        let (folder, resume) = (c.folder.clone(), c.session.clone());
-        self.out.push((Request::Start { folder, resume, model: None }, Why::Start(id)));
+        let (folder, chat) = (c.folder.clone(), c.saved);
+        if chat.is_none() && !c.items.is_empty() {
+            c.note("This chat could not be saved, so Claude does not know what is above.");
+        }
+        self.out.push((Request::Start { folder, chat, model: None }, Why::Start(id)));
     }
 
     fn started(&mut self, id: u64, thread: u64, now: Instant) {
@@ -449,7 +458,7 @@ impl Model {
         if let Some(e) = early {
             c.items.extend(e.items);
             (c.cards, c.since, c.status, c.over) = (e.cards, now, e.status, e.over);
-            c.session = e.session.or(c.session.take());
+            c.saved = e.saved.or(c.saved);
             (c.thread, c.latest) = (e.thread, e.latest);
         } else if c.latest != Some(thread) {
             (c.thread, c.latest) = (Some(thread), Some(thread));
@@ -484,8 +493,8 @@ impl Model {
         let known = self.chats.iter().find(|c| c.thread == Some(thread)).map(|c| c.id);
         let id = known.unwrap_or_else(|| match &e {
             // A chat that goes on after it ended stays one chat.
-            Event::Started { resume, .. } => {
-                let same = |c: &&mut Chat| c.thread.is_none() && resume.is_some() && c.session == *resume;
+            Event::Started { chat, .. } => {
+                let same = |c: &&mut Chat| c.thread.is_none() && chat.is_some() && c.saved == *chat;
                 match self.chats.iter_mut().find(same) {
                     Some(c) => {
                         (c.thread, c.latest) = (Some(thread), Some(thread));
@@ -505,16 +514,16 @@ impl Model {
         });
         let Some(c) = self.get(id) else { return };
         match e {
-            Event::Started { folder, resume, .. } => {
+            Event::Started { folder, chat, .. } => {
                 c.folder = folder;
-                c.session = resume.or(c.session.take());
+                c.saved = chat.or(c.saved);
             }
             Event::Ready {} => {
                 if c.status == Status::Starting {
                     c.status = Status::Idle;
                 }
             }
-            Event::Loaded { session, .. } => c.session = Some(session),
+            Event::Loaded { .. } => {}
             Event::Said { text } => {
                 c.working();
                 c.items.push(Item::Said(text));
@@ -616,7 +625,7 @@ impl Model {
             };
             let Some(c) = self.get(id) else { continue };
             (c.folder, c.status) = (t.folder, t.status);
-            c.session = t.session.or(c.session.take());
+            c.saved = t.chat.or(c.saved);
             if c.cards.first() != t.cards.first() {
                 c.since = now;
             }

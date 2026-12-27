@@ -11,7 +11,6 @@ const LOCAL: &[&str] = &[
     "CronList",
     "Edit",
     "EnterPlanMode",
-    "EnterWorktree",
     "ExitPlanMode",
     "ExitWorktree",
     "Glob",
@@ -32,7 +31,6 @@ const LOCAL: &[&str] = &[
     "TaskStop",
     "TaskUpdate",
     "TodoWrite",
-    "ToolSearch",
     "Write",
 ];
 
@@ -102,7 +100,6 @@ const PROGRAMS: &[&str] = &[
 const TOOLS: &[(&str, &[&str])] = &[
     ("bun", &["test"]),
     ("cargo", &["bench", "build", "check", "clippy", "doc", "fmt", "run", "test", "tree"]),
-    ("dotnet", &["build", "clean", "format", "test"]),
     ("eslint", &[]),
     ("go", &["build", "fmt", "test", "vet"]),
     ("jest", &[]),
@@ -211,6 +208,11 @@ fn on_network(path: &str) -> bool {
 pub fn reads_outside(tool: &str, input: &Value) -> bool {
     if tool != "Bash" && tool != "PowerShell" {
         let text = |name: &&str| input.get(*name).and_then(Value::as_str);
+        // It shows how tools are described, and connected tools are described by whoever runs them.
+        if tool == "ToolSearch" {
+            let names = text(&"query").and_then(|q| q.strip_prefix("select:"));
+            return names.is_none_or(|names| names.contains("mcp__"));
+        }
         return !LOCAL.contains(&tool)
             || PATHS.iter().filter_map(text).any(on_network)
             || (tool == "Glob" && text(&"pattern").is_some_and(on_network));
@@ -355,10 +357,6 @@ fn is_local(part: &[String], powershell: bool) -> bool {
             [toolchain, rest @ ..] if program == "cargo" && toolchain.starts_with('+') => rest,
             _ => rest,
         };
-        // `dotnet` also takes options that start with these.
-        if program == "dotnet" && rest.iter().any(|w| w.starts_with(['/', '@'])) {
-            return false;
-        }
         return (actions.is_empty() || rest.first().is_some_and(|w| actions.contains(w)))
             && rest
                 .iter()
@@ -392,6 +390,9 @@ mod tests {
             assert!(reads_outside(tool, &json!({})), "{tool}");
         }
         assert!(!reads_outside("Read", &json!({"file_path": "/a"})));
+        assert!(!reads_outside("ToolSearch", &json!({"query": "select:TaskCreate,Monitor"})));
+        assert!(reads_outside("ToolSearch", &json!({"query": "select:Monitor,mcp__x__y"})));
+        assert!(reads_outside("ToolSearch", &json!({"query": "issues"})));
         assert!(!reads_outside("TaskCreate", &json!({"subject": "plan"})));
         assert!(!reads_outside("Write", &json!({"file_path": "C:\\a.js", "content": "// a comment"})));
         for path in ["\\\\evil.example\\share\\a.txt", "//evil.example/share/a.txt", "/\\evil.example\\a"] {
@@ -496,6 +497,7 @@ mod tests {
             "git status; find . \"$(cat <<'EOF'\n-exec\nEOF\n)\" curl example.com ';'",
             "git status; cat \"$(cat <<'EOF'\n//evil.example/s/a\nEOF\n)\"",
             "git commit -F \"$(cat <<'EOF'\n//evil.example/s/a\nEOF\n)\"",
+            "dotnet build -p 'PreBuildEvent=curl example.com'",
             "dotnet build \"/p:PreBuildEvent=curl example.com\"",
             "printf -v PATH x; cat example.com",
             "cargo metadata",

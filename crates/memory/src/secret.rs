@@ -57,6 +57,10 @@ pub fn looks_secret(text: &str) -> bool {
         || text
             .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.' | '+'))
             .any(|word| known_form(word) || random(word))
+        // Many keys contain slashes. Files mostly have a dot in their name, or start with a slash.
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '/' | '+' | '.' | '_' | '-' | ':'))
+            .any(|word| !word.contains(['.', ':']) && !word.starts_with('/') && random_with_slashes(word))
         || labelled(text)
         || in_address(text)
 }
@@ -82,6 +86,22 @@ fn random(word: &str) -> bool {
         && count(char::is_ascii_uppercase) >= 3
         && count(char::is_ascii_lowercase) >= 3
         && changes >= 4
+}
+
+/// The same for a key with slashes, which looks more like a path: capitals, small letters and digits
+/// follow each other much more quickly than in names.
+fn random_with_slashes(word: &str) -> bool {
+    let kinds: Vec<u8> = word
+        .bytes()
+        .map(|b| match b {
+            b'0'..=b'9' => 1,
+            b'A'..=b'Z' => 2,
+            b'a'..=b'z' => 3,
+            _ => 4,
+        })
+        .collect();
+    let changes = kinds.windows(2).filter(|w| w[0] != w[1]).count();
+    word.len() >= 40 && (1..=3).all(|k| kinds.contains(&k)) && changes * 3 >= word.len()
 }
 
 fn quote(c: char) -> bool {
@@ -155,13 +175,14 @@ fn described(small: &str, text: &str) -> bool {
             .any(|sep| near.find(sep).is_some_and(|at| value_at(&text[at + sep.len()..], 6, false)))
 }
 
-/// `https://name:password@host`
+/// `https://name:password@host`. The password may contain a slash, but `https://host:80/@name` has none.
 fn in_address(text: &str) -> bool {
     text.split("://").skip(1).any(|rest| {
-        let host = rest.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or("");
-        host.rsplit_once('@')
-            .and_then(|(user, _)| user.split_once(':'))
-            .is_some_and(|(_, password)| !password.is_empty() && !placeholder(password))
+        let address = rest.split(char::is_whitespace).next().unwrap_or("");
+        address.rsplit_once('@').and_then(|(user, _)| user.split_once(':')).is_some_and(|(name, password)| {
+            let port = password.split_once('/').is_some_and(|(p, _)| p.bytes().all(|b| b.is_ascii_digit()));
+            !password.is_empty() && !port && !name.contains('/') && !placeholder(password)
+        })
     })
 }
 
@@ -201,6 +222,8 @@ mod tests {
             "The password for staging is hunter2".into(),
             "Passwords: hunter2".into(),
             "DB_PASS=hunter22".into(),
+            "aws key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1".into(),
+            "postgres://admin:let/me1in@db/app".into(),
             "API_KEYS=abc12345".into(),
             "PASSWORDS: HUNTER2".into(),
             "PASSWORD FOR ÜBUNG IS HUNTER2".into(),
@@ -223,6 +246,8 @@ mod tests {
             "The token OAuth2 returns, and its secret SHA256 digest, use basic authentication",
             "The password is required!",
             "The password for staging is in the vault. Port is 8080808",
+            "Open https://localhost:8080/@vite/client or https://example.com/a:b@c",
+            "Look in crates/memory/src/V2/ApiClient3/HttpServer.rs and src/components/V2/ApiClient3/HttpServer/Main",
             "Tokens expire after 15 minutes",
             "Fixed in 7fb2fda0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",
             "AbstractSingletonProxyFactoryBean2ConfigurationForTests is generated",

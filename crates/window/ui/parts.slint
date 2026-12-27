@@ -232,7 +232,9 @@ export component Press inherits Rectangle {
         font-weight: strong ? 600 : 400;
     }
     scope := FocusScope {
-        // It can be reached while it waits a moment, but not pressed.
+        // The Tab key can get here while it waits a moment. A click that comes too early must not, or a space
+        // typed after it would press this as soon as it can be pressed.
+        focus-on-click: false;
         // Only the space bar. Enter is what sends a message, so it is easily pressed at the wrong time.
         key-pressed(e) => {
             if (e.text == " " && !e.repeat) { if (root.enabled) { root.clicked(); } return accept; }

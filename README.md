@@ -2,11 +2,12 @@
 
 A desktop app for Claude CLI, written in Rust. It starts the unmodified `claude` program that is already on your computer and shows its requests to you. An independent project, not made or endorsed by Anthropic.
 
-There is no window yet. This is the engine, the background process that a window will use, and a plain terminal front end:
+```
+cargo build --release
+target/release/proven-window
+```
 
-```
-cargo run -p proven-harness -- path/to/project
-```
+There is also a plain terminal front end: `cargo run -p proven-harness -- path/to/project`
 
 To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/try-on-windows.md).
 
@@ -18,6 +19,7 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 | `crates/harness` | Starts `claude`, reads its messages, finds and checks programs and folders | Tests against a misbehaving stand-in and the real `claude`, on Windows and Linux |
 | `crates/engine` | The background process: runs several sessions at once, outlives the window, keeps the activity record | Tests with several windows, killed processes and a misbehaving `claude`, on Windows and Linux |
 | `crates/link` | The connection between a window and the background process, and every message they exchange | The same tests |
+| `crates/window` | What you see. It reports what you press and never decides anything | Tests of everything it shows and asks for, and a run through the real window on Windows |
 | `crates/history` | Saves, searches, reopens and deletes chats | Tests, including the real `claude`, on Windows and Linux |
 | `crates/testkit` | The stand-ins | Not shipped |
 

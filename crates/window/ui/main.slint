@@ -1,0 +1,528 @@
+import { ListView, TextEdit, ScrollView, Palette, AboutSlint } from "std-widgets.slint";
+
+export enum Kind { said, text, large, heading, quote, code, tool, note }
+
+export struct Row {
+    kind: Kind,
+    words: styled-text,
+    // The same words for a screen reader.
+    plain: string,
+    // The language of code, or the name of a tool.
+    label: string,
+    // A tool: what it is doing, and how that went.
+    detail: string,
+    outcome: string,
+    item: int,
+}
+export struct Entry { id: string, title: string, folder: string, status: string, waiting: bool, current: bool }
+
+export global Look {
+    in-out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> page: dark ? #262624 : #faf9f5;
+    out property <color> side: dark ? #1f1e1d : #f3f1ea;
+    out property <color> raised: dark ? #30302e : #ffffff;
+    out property <color> mine: dark ? #141413 : #ece8dd;
+    out property <color> code: dark ? #1c1b1a : #f3f0e8;
+    out property <color> line: dark ? #45443f : #dcd8cc;
+    out property <color> hover: dark ? #3a3936 : #e8e4d8;
+    out property <color> ink: dark ? #f0eee6 : #1f1e1d;
+    out property <color> faint: dark ? #b4b1a7 : #69665d;
+    out property <color> accent: dark ? #d97757 : #b8532f;
+    in property <string> mono: "Consolas";
+}
+
+component Press inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    in property <bool> quiet;
+    in property <bool> enabled: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { clicked(); } }
+    height: 32px;
+    min-width: label.preferred-width + 28px;
+    border-radius: 8px;
+    border-width: strong || quiet ? 0px : 1px;
+    border-color: Look.line;
+    opacity: enabled ? 1 : 0.45;
+    background: strong ? Look.accent : touch.has-hover && enabled ? Look.hover : quiet ? transparent : Look.raised;
+    label := Text {
+        accessible-role: none; // The button says it.
+        text: root.text;
+        color: strong ? white : Look.ink;
+        font-size: 13px;
+        font-weight: strong ? 600 : 400;
+    }
+    scope := FocusScope {
+        enabled: root.enabled;
+        // Only the space bar. Enter is what sends a message, so it is easily pressed at the wrong time.
+        key-pressed(e) => {
+            if (e.text == " " && !e.repeat) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    if scope.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
+}
+
+component Words inherits StyledText {
+    selectable: true;
+    default-color: Look.ink;
+    default-font-size: 15px;
+    link-color: Look.accent;
+    selection-background-color: Look.accent.with-alpha(0.35);
+}
+
+component RowView inherits Rectangle {
+    in property <Row> part;
+    callback open-tool(int);
+    callback open-link(string);
+    property <bool> boxed: part.kind == Kind.said || part.kind == Kind.code;
+    height: column.preferred-height;
+    column := VerticalLayout {
+        x: (parent.width - self.width) / 2;
+        width: min(740px, parent.width - 40px);
+        height: self.preferred-height;
+        padding-top: part.kind == Kind.said ? 18px : part.kind == Kind.large || part.kind == Kind.heading ? 14px : 6px;
+        padding-bottom: part.kind == Kind.said ? 12px : 6px;
+        if part.kind != Kind.tool: Rectangle {
+            background: part.kind == Kind.said ? Look.mine : part.kind == Kind.code ? Look.code : transparent;
+            border-radius: 10px;
+            border-width: part.kind == Kind.code ? 1px : 0px;
+            border-color: Look.line;
+            HorizontalLayout {
+                padding: boxed ? 12px : 0px;
+                spacing: 10px;
+                if part.kind == Kind.quote: Rectangle { width: 3px; background: Look.line; }
+                VerticalLayout {
+                    spacing: 6px;
+                    if part.label != "": Text { text: part.label; font-size: 11px; color: Look.faint; }
+                    Words {
+                        text: part.words;
+                        accessible-role: text;
+                        accessible-label: part.plain;
+                        default-font-size: part.kind == Kind.large ? 21px : part.kind == Kind.heading ? 17px
+                            : part.kind == Kind.code || part.kind == Kind.note ? 13px : 15px;
+                        default-font-family: part.kind == Kind.code ? Look.mono : "";
+                        default-color: part.kind == Kind.note || part.kind == Kind.quote ? Look.faint : Look.ink;
+                        link-clicked(l) => { root.open-link(l); }
+                    }
+                }
+            }
+        }
+        if part.kind == Kind.tool: Rectangle {
+            height: 34px;
+            border-radius: 8px;
+            background: area.has-hover ? Look.hover : transparent;
+            border-width: 1px;
+            border-color: Look.line;
+            accessible-role: button;
+            accessible-label: part.label + " " + part.detail + " " + part.outcome;
+            accessible-action-default => { root.open-tool(part.item); }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                Text { accessible-role: none; text: part.label; font-size: 13px; font-weight: 600; color: Look.ink; vertical-alignment: center; }
+                Text { accessible-role: none; text: part.detail; font-size: 13px; color: Look.faint; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                Text { accessible-role: none; text: part.outcome; font-size: 12px; color: Look.faint; vertical-alignment: center; }
+            }
+            area := TouchArea { mouse-cursor: pointer; clicked => { root.open-tool(part.item); } }
+        }
+    }
+}
+
+component Panel inherits Rectangle {
+    background: Look.raised;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Look.line;
+}
+
+// A long text that has to be read to its end. "read" stays true once the end was in view, until "of" changes.
+component Reader inherits Rectangle {
+    in property <string> text;
+    // Which text this is.
+    in property <string> of;
+    in property <string> name;
+    out property <bool> read: placed == of && (view.content-height <= view.visible-height + 1px
+        || view.content-y <= view.visible-height - view.content-height + 8px || seen == of);
+    out property <length> wanted: what.preferred-height + 20px;
+    // The text that was put at its beginning. Until then, the place in the text before it says nothing.
+    property <string> placed;
+    property <string> seen;
+    function place() {
+        view.content-y = 0;
+        placed = of;
+        if (read) { seen = of; }
+    }
+    init => { place(); }
+    changed of => { place(); }
+    changed read => { if (read) { seen = of; } }
+    function by(d: length) {
+        view.content-y = min(0px, max(view.visible-height - view.content-height, view.content-y - d));
+    }
+    background: Look.code;
+    border-radius: 8px;
+    // Everything can also be read with the keyboard.
+    keys := FocusScope {
+        accessible-role: groupbox;
+        accessible-label: name;
+        key-pressed(e) => {
+            if (e.text == Key.DownArrow) { by(40px); return accept; }
+            if (e.text == Key.UpArrow) { by(-40px); return accept; }
+            if (e.text == Key.PageDown || e.text == " ") { by(view.visible-height - 30px); return accept; }
+            if (e.text == Key.PageUp) { by(30px - view.visible-height); return accept; }
+            if (e.text == Key.End) { by(view.content-height); return accept; }
+            if (e.text == Key.Home) { by(-view.content-height); return accept; }
+            return reject;
+        }
+    }
+    if keys.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
+    view := ScrollView {
+        content-width: self.visible-width;
+        content-height: what.preferred-height + 20px;
+        what := Text {
+            x: 10px;
+            y: 10px;
+            width: parent.width - 20px;
+            text: root.text;
+            font-family: Look.mono;
+            font-size: 13px;
+            color: Look.ink;
+            wrap: char-wrap;
+        }
+    }
+}
+
+component Unread inherits Text {
+    text: "Scroll to the end to read all of it.";
+    color: Look.faint;
+    font-size: 12px;
+    vertical-alignment: center;
+    horizontal-stretch: 1;
+}
+
+export component Main inherits Window {
+    title: "Proven";
+    preferred-width: 1100px;
+    preferred-height: 760px;
+    min-width: 640px;
+    min-height: 480px;
+    background: Look.page;
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+
+    in property <[Entry]> chats;
+    in property <[Row]> rows;
+    in property <string> heading;
+    in property <string> status;
+    in property <bool> working;
+    in property <bool> running;
+    in property <bool> connected;
+    in property <bool> stopped;
+    in property <string> problem;
+    in property <string> link;
+
+    in property <bool> choosing;
+    in property <bool> can-browse;
+    in-out property <string> folder;
+    in property <[string]> recent;
+
+    in property <bool> asking;
+    in property <string> ask-folder;
+    in property <string> ask-program;
+    // Which question this is.
+    in property <string> ask;
+    in property <string> findings;
+    in property <int> findings-count;
+
+    in property <int> cards;
+    in property <string> card;
+    in property <string> card-tool;
+    in property <string> card-details;
+    in property <bool> may-allow;
+    in property <bool> may-trust;
+    in property <bool> may-resume;
+
+    in-out property <string> draft;
+    property <bool> about;
+
+    callback new-chat();
+    callback pick(string);
+    callback set-folder(string);
+    callback browse();
+    callback send(string) -> bool;
+    callback typed(string);
+    callback interrupt();
+    callback stop-everything();
+    callback resume();
+    // About no longer hides the chat.
+    callback uncovered();
+    callback trust();
+    callback do-not-trust();
+    callback answer(string, bool);
+    callback open-tool(int);
+    callback ask-link(string);
+    callback follow-link();
+    // The person moved the conversation.
+    callback scrolled();
+    callback close-problem();
+    callback close-link();
+
+    // Is the end of the conversation in view? Asked before new rows arrive.
+    public pure function at-end() -> bool {
+        return list.content-height <= list.visible-height
+            || list.content-y <= list.visible-height - list.content-height + 20px;
+    }
+    public function to-end() { list.content-y = min(0px, list.visible-height - list.content-height); }
+    public function focus-box() { box.focus(); }
+    function close-about() { about = false; root.uncovered(); }
+
+    HorizontalLayout {
+        // Its own place and size, so that the window does not take its size from what is in it.
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        Rectangle {
+            width: 250px;
+            background: Look.side;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Press { text: "New chat"; clicked => { root.new-chat(); box.focus(); } }
+                ListView {
+                    for c in chats: Rectangle {
+                        height: 46px;
+                        border-radius: 8px;
+                        background: c.current || t.has-hover ? Look.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: c.title + ", " + c.folder + (c.status == "" ? "" : ", " + c.status);
+                        accessible-action-default => { root.pick(c.id); }
+                        t := TouchArea { clicked => { root.pick(c.id); } }
+                        VerticalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: center;
+                            Text { accessible-role: none; text: c.title; font-size: 13px; color: Look.ink; overflow: elide; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { accessible-role: none; text: c.folder; font-size: 11px; color: Look.faint; overflow: elide; horizontal-stretch: 1; }
+                                Text { accessible-role: none; text: c.status; font-size: 11px; color: c.waiting ? Look.accent : Look.faint; }
+                            }
+                        }
+                    }
+                }
+                if stopped: Press { text: "Resume"; strong: true; enabled: may-resume; clicked => { root.resume(); } }
+                if !stopped: Press { text: "Stop everything"; enabled: connected; clicked => { root.stop-everything(); } }
+                Press { text: "About"; quiet: true; clicked => { if (about) { close-about(); } else { about = true; } } }
+            }
+        }
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 12px;
+                padding-left: 20px;
+                height: 48px;
+                spacing: 12px;
+                Text { text: heading; color: Look.ink; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: status; color: Look.faint; font-size: 12px; vertical-alignment: center; }
+            }
+            for bar[i] in [
+                { text: root.stopped ? "Everything is stopped. No chat can start until you press Resume." : "", close: false, open: false },
+                { text: root.problem, close: true, open: false },
+                { text: root.link == "" ? "" : "Open this address in your browser?  " + root.link, close: true, open: true },
+            ]: Rectangle {
+                height: bar.text == "" ? 0px : inner.preferred-height;
+                visible: bar.text != "";
+                background: Look.mine;
+                inner := HorizontalLayout {
+                    padding: 8px;
+                    padding-left: 20px;
+                    spacing: 10px;
+                    Text { text: bar.text; color: Look.ink; font-size: 13px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; accessible-label: bar.text; }
+                    if bar.open: Press { text: "Open"; clicked => { root.follow-link(); } }
+                    if bar.close: Press { text: "Close"; quiet: true; clicked => { if (i == 1) { root.close-problem(); } else { root.close-link(); } } }
+                }
+            }
+            if about: VerticalLayout {
+                padding: 40px;
+                spacing: 16px;
+                Text { text: "Proven"; font-size: 26px; font-weight: 600; color: Look.ink; }
+                Text { text: "An independent window for the Claude command line program. It is not made by Anthropic."; wrap: word-wrap; color: Look.ink; }
+                AboutSlint { height: 160px; }
+                Press { text: "Close"; clicked => { close-about(); } }
+                Rectangle { }
+            }
+            if !about && choosing && !asking: Rectangle {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    width: min(560px, parent.width - 40px);
+                    alignment: center;
+                    spacing: 12px;
+                    Text { text: "What are we working on?"; font-size: 26px; font-weight: 600; color: Look.ink; }
+                    Text { text: "Choose the folder that Claude should work in."; color: Look.faint; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Panel {
+                            height: 36px;
+                            border-radius: 8px;
+                            horizontal-stretch: 1;
+                            path := TextInput {
+                                x: 10px;
+                                width: parent.width - 20px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                single-line: true;
+                                color: Look.ink;
+                                text <=> root.folder;
+                                accessible-role: text-input;
+                                accessible-label: "Folder";
+                                edited => { root.set-folder(self.text); }
+                                accepted => { box.focus(); }
+                            }
+                        }
+                        if can-browse: Press { text: "Browse"; clicked => { root.browse(); } }
+                    }
+                    for r in recent: Press { text: r; quiet: true; clicked => { root.folder = r; root.set-folder(r); box.focus(); } }
+                }
+            }
+            if !about && asking: VerticalLayout {
+                padding: 24px;
+                spacing: 12px;
+                vertical-stretch: 1;
+                Text { text: "Do you trust this folder?"; font-size: 22px; font-weight: 600; color: Look.ink; }
+                Text { text: ask-folder; font-family: Look.mono; color: Look.ink; wrap: char-wrap; }
+                Text { text: "Claude program: " + ask-program; font-size: 12px; color: Look.faint; wrap: char-wrap; }
+                Text {
+                    text: findings-count == 0
+                        ? "This folder's own settings do not start anything. Claude will still ask before it uses most tools here."
+                        : "If you trust it, its settings and files will do the following (" + findings-count + " in all):";
+                    color: Look.ink;
+                    wrap: word-wrap;
+                }
+                all := Reader {
+                    vertical-stretch: 1;
+                    min-height: 80px;
+                    background: findings-count == 0 ? transparent : Look.code;
+                    name: "What this folder does";
+                    of: ask;
+                    text: findings;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Unread { visible: !all.read; }
+                    Press { text: "Do not trust"; clicked => { root.do-not-trust(); box.focus(); } }
+                    Press { text: "Trust and start"; strong: true; enabled: may-trust && all.read; clicked => { root.trust(); box.focus(); } }
+                }
+            }
+            if !about && !choosing && !asking: Rectangle { height: 0px; }
+            list := ListView {
+                scrolled => { root.scrolled(); }
+                visible: !about && !choosing && !asking;
+                vertical-stretch: self.visible ? 1 : 0;
+                preferred-height: 0px;
+                min-height: 0px;
+                max-height: self.visible ? 100000px : 0px;
+                for r in rows: RowView {
+                    part: r;
+                    open-tool(i) => { root.open-tool(i); }
+                    open-link(l) => { root.ask-link(l); }
+                }
+            }
+            HorizontalLayout {
+                visible: cards > 0 && !about;
+                height: self.visible ? min(self.preferred-height, root.height * 0.55) : 0px;
+                padding-left: 20px;
+                padding-right: 20px;
+                alignment: center;
+                Panel {
+                    width: min(740px, root.width - 290px);
+                    border-color: Look.accent;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        Text { text: "Claude wants to use a tool" + (cards > 1 ? " (1 of " + cards + ")" : ""); color: Look.faint; font-size: 12px; }
+                        Text { text: card-tool; font-weight: 600; color: Look.ink; wrap: char-wrap; }
+                        request := Reader {
+                            height: min(self.wanted, root.height * 0.3);
+                            name: "What Claude asks for";
+                            of: card;
+                            text: card-details;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Unread { visible: !request.read; }
+                            Press { text: "Deny"; clicked => { root.answer(card, false); box.focus(); } }
+                            Press { text: "Allow"; strong: true; enabled: may-allow && request.read; clicked => { root.answer(card, true); box.focus(); } }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                visible: !asking && !about;
+                height: self.visible ? self.preferred-height : 0px;
+                padding: 14px;
+                alignment: center;
+                Panel {
+                    width: min(740px, root.width - 290px);
+                    height: max(56px, min(200px, box.preferred-height + 24px));
+                    border-color: box.has-focus ? Look.accent : Look.line;
+                    HorizontalLayout {
+                        padding: 10px;
+                        padding-left: 14px;
+                        spacing: 8px;
+                        scroll := Flickable {
+                            horizontal-stretch: 1;
+                            content-width: self.width;
+                            content-height: max(self.height, box.preferred-height);
+                            interactive: false;
+                            if box.text == "": Text { text: running ? "Reply to Claude" : "Message Claude"; color: Look.faint; font-size: 15px; y: 7px; x: 0px; }
+                            box := TextInput {
+                                y: 7px;
+                                width: parent.width;
+                                height: max(self.preferred-height, scroll.height - 7px);
+                                single-line: false;
+                                wrap: word-wrap;
+                                font-size: 15px;
+                                color: Look.ink;
+                                selection-background-color: Look.accent.with-alpha(0.35);
+                                text <=> root.draft;
+                                accessible-role: text-input;
+                                accessible-label: "Message";
+                                edited => { root.typed(self.text); }
+                                cursor-position-changed(c) => {
+                                    if (c.y + scroll.content-y < 0) { scroll.content-y = -c.y; }
+                                    if (c.y + 30px + scroll.content-y > scroll.height) { scroll.content-y = scroll.height - c.y - 30px; }
+                                }
+                                key-pressed(e) => {
+                                    if (e.text == Key.Return && !e.modifiers.shift) {
+                                        if (!e.repeat && root.send(self.text)) { root.draft = ""; }
+                                        return accept;
+                                    }
+                                    if (e.text == Key.Escape && root.working) { root.interrupt(); return accept; }
+                                    return reject;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                if working: Press { text: "Stop"; clicked => { root.interrupt(); } }
+                                Press {
+                                    text: "Send";
+                                    strong: true;
+                                    enabled: connected && box.text != "";
+                                    clicked => { if (root.send(box.text)) { root.draft = ""; } box.focus(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

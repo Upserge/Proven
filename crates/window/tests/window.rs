@@ -999,3 +999,58 @@ fn nothing_new_begins_while_the_window_closes() {
     t.m.start_nothing();
     assert!(t.m.out.is_empty());
 }
+
+/// Chat 5 selected, with a request for what is in it on its way.
+fn asked_for() -> (Test, u64) {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Entries { chat: 5, .. }));
+    (t, id)
+}
+
+#[test]
+fn an_old_answer_does_not_remove_a_chat_that_went_on() {
+    let (mut t, old) = asked_for();
+    t.event(9, started(5));
+    t.event(9, Event::Said { text: "hello".into() });
+    t.event(9, Event::TurnEnded { ok: true, reason: String::new() });
+    t.answer(old, Err(GONE));
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Entries { chat: 5, .. }));
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "hello")])));
+    assert!(t.items().contains(&Item::Said("hello".into())));
+}
+
+#[test]
+fn a_chat_that_failed_before_anything_was_said_keeps_the_reason() {
+    let mut t = with_saved();
+    t.event(9, started(5));
+    t.event(9, Event::Ended { code: Some(1) });
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Err(GONE));
+    let c = t.m.chat().unwrap();
+    assert!(c.saved.is_none() && t.m.problem.is_none());
+    assert!(matches!(t.items(), [Item::Note(n)] if n.contains("code 1")), "{:?}", t.items());
+}
+
+#[test]
+fn a_deleted_chat_is_asked_for_again_when_a_start_is_refused() {
+    let mut t = with_saved();
+    t.event(9, started(5));
+    t.event(9, Event::Ended { code: Some(0) });
+    t.m.open(5, t.now);
+    let (first, _) = t.asks();
+    assert!(t.m.say("go on"));
+    let (look_id, _) = t.asks();
+    t.answer(first, Err(GONE));
+    assert!(t.m.out.is_empty());
+    t.answer(look_id, Ok(Reply::Look(look(false))));
+    t.m.do_not_trust();
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Entries { chat: 5, .. }));
+    t.answer(id, Err(GONE));
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.saved, c.draft.as_str()), (None, "go on"));
+}

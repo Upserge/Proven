@@ -535,6 +535,7 @@ impl Model {
                 c.draft = if c.draft.is_empty() { first } else { format!("{first}\n{}", c.draft) };
             }
         }
+        self.load();
     }
 
     /// The card that is shown, if it may be answered with "Allow" now.
@@ -745,19 +746,31 @@ impl Model {
 
     /// The same, found out by asking for what is in it.
     fn gone(&mut self, id: u64, now: Instant) {
-        let Some(c) = self.get(id) else { return };
-        if c.thread.is_some() || c.starting {
-            // Nothing was said in it yet, or the answer to `Start` will tell.
-            (c.loaded, c.holes) = (Loaded::Yes, false);
+        let Some(c) = self.get(id).filter(|c| c.loaded == Loaded::Soon) else { return self.load() };
+        if c.thread.is_some() || c.starting || c.live != c.asked {
+            // Something happened since, so this answer may be out of date.
+            let again = c.live != c.asked;
+            c.loaded = Loaded::No;
+            // Without news, the next event or a refused start asks again. Asking now could go on forever.
+            if again {
+                self.load();
+            }
             return;
         }
-        if c.draft.is_empty() {
+        c.items.retain(|i| !is_ours(i));
+        if c.items.is_empty() && c.draft.is_empty() {
             return self.remove(id, now);
         }
-        // What the person is typing stays, and starts a new chat when it is sent.
-        c.items.clear();
         (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
-        c.note("This chat was deleted.");
+        // A chat that ended before anything was said in it is forgotten too. Its notes say why it ended.
+        if c.items.is_empty() || c.items.iter().any(|i| !matches!(i, Item::Note(_))) {
+            if c.draft.is_empty() {
+                return self.remove(id, now);
+            }
+            // What the person is typing stays, and starts a new chat when it is sent.
+            c.items.clear();
+            c.note(GONE);
+        }
     }
 
     /// Puts what was said earlier above what is here.
@@ -776,9 +789,7 @@ impl Model {
             (c.items, c.loaded) = (here, Loaded::No);
             return self.load();
         } else {
-            here.retain(
-                |i| !matches!(i, Item::Note(n) if [EARLIER, RUNNING, MISSED, UNSURE].contains(&n.as_str())),
-            );
+            here.retain(|i| !is_ours(i));
             if let Some((saved, live)) = overlap(&entries, &here).filter(|_| !c.holes) {
                 // What happened while this window was looking says more than what is saved.
                 entries.truncate(saved);
@@ -1127,6 +1138,11 @@ impl Chat {
         }
         Some(card)
     }
+}
+
+/// Is it a note about what this window does not know, which ends once it knows?
+fn is_ours(i: &Item) -> bool {
+    matches!(i, Item::Note(n) if [EARLIER, RUNNING, MISSED, UNSURE].contains(&n.as_str()))
 }
 
 /// The letters and digits of a text. Saved text has hidden characters replaced with their numbers, such

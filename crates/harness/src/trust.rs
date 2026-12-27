@@ -55,9 +55,12 @@ fn main_checkout(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let odd = |f: &Path| format!("{} is not as git writes it", f.display());
     let text = read(&git).map_err(|_| odd(&git))?;
     let link = text.strip_prefix("gitdir: ").and_then(ordinary).ok_or_else(|| odd(&git))?;
-    let own = git.with_file_name(link);
-    if !own.is_dir() {
-        return Err(odd(&git));
+    let written = git.with_file_name(link);
+    let own = without_dots(&written);
+    // A symbolic link before a `..` leads the system to one folder and `claude` to another.
+    match (written.canonicalize(), own.canonicalize()) {
+        (Ok(a), Ok(b)) if a == b && a.is_dir() => {}
+        _ => return Err(odd(&git)),
     }
     let common = own.join("commondir");
     let text = match read(&common) {

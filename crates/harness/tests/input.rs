@@ -254,6 +254,15 @@ fn a_linked_worktree_shows_the_personal_settings_of_the_main_checkout() {
         std::fs::rename(main.join(".git"), d.join("far/store")).unwrap();
         std::os::unix::fs::symlink(d.join("far/store"), main.join(".git")).unwrap();
         assert!(borrowed(&scan(&linked)), "{:?}", scan(&linked));
+
+        // The system follows `hop` before the `..`, to an empty folder. `claude` goes to the real one.
+        let decoy = d.join("else/a/main/.git/worktrees/linked");
+        for f in [&decoy, &d.join("else/a/b/x")] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        std::os::unix::fs::symlink("../else/a/b/x", linked.join("hop")).unwrap();
+        std::fs::write(linked.join(".git"), "gitdir: hop/../../main/.git/worktrees/linked").unwrap();
+        assert!(scan(&linked)[0].contains("not as git writes it"), "{:?}", scan(&linked));
     }
     std::fs::remove_dir_all(&d).unwrap();
 }

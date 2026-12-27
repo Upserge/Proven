@@ -182,8 +182,8 @@ fn labelled(text: &str) -> bool {
                 return true;
             }
         }
-        // `max tokens: 200000`
-        if *label == "token" {
+        // `tokens: 200000` is a number of them.
+        if *label == "token" && small[..at].ends_with('s') {
             let value = small[at..].trim_start_matches([' ', ':', '=']);
             if first_word(value).trim_end_matches(['.', ',']).bytes().all(|b| b.is_ascii_digit()) {
                 return false;
@@ -194,25 +194,39 @@ fn labelled(text: &str) -> bool {
             return true;
         }
         let at = text.len() - text[at..].trim_start_matches(|c: char| c.is_whitespace() || quote(c)).len();
-        [(":=", true), ("=>", true), ("->", true), (":", true), ("=", true), ("is ", false), ("is: ", true)]
-            .iter()
-            .any(|(sep, letters)| {
-                small[at..].starts_with(sep) && value_at(&text[at + sep.len()..], 6, *letters)
-            })
+        [
+            (":=", true),
+            ("=>", true),
+            ("->", true),
+            (":", true),
+            ("=", true),
+            ("is ", false),
+            ("is: ", true),
+            ("- ", false),
+            ("– ", false),
+            ("— ", false),
+            ("→", false),
+            ("was ", false),
+        ]
+        .iter()
+        .any(|(sep, letters)| small[at..].starts_with(sep) && value_at(&text[at + sep.len()..], 6, *letters))
             || described(&small[at..], &text[at..])
     }) || ends("bearer ").any(|at| value_at(&text[at..], 16, false))
         || ends("basic ").any(|at| value_at(&text[at..], 12, false))
 }
 
-/// `for staging is hunter2`, after a label. Only a few words further on, and in the same sentence.
+/// `for staging is hunter2` or `was changed to hunter2`, after a label. Only a few words further on, and in the same sentence.
 /// `small` is the text in small letters.
 fn described(small: &str, text: &str) -> bool {
     let near: String = small.chars().take(60).take_while(|c| *c != '\n').collect();
     let near = near.split(". ").next().unwrap_or("");
-    ["for ", "of ", "to ", "on ", "in ", "at "].iter().any(|word| near.starts_with(word))
-        && [" is ", ": ", "="]
+    let near = format!(" {near}");
+    [" for ", " of ", " to ", " on ", " in ", " at ", " was ", " is "]
+        .iter()
+        .any(|word| near.starts_with(word))
+        && [" is ", ": ", "=", " to "]
             .iter()
-            .any(|sep| near.find(sep).is_some_and(|at| value_at(&text[at + sep.len()..], 6, false)))
+            .any(|sep| near.find(sep).is_some_and(|at| value_at(&text[at + sep.len() - 1..], 6, false)))
 }
 
 /// `https://name:password@host`. The password may contain a slash, but `https://host:80/@name` has none.
@@ -273,6 +287,10 @@ mod tests {
             "PASSWORD_PROD = 'hunter22'".into(),
             "secret_key_base: abcdefabcdef123456".into(),
             "password (staging): hunter22".into(),
+            "token: 84629173".into(),
+            "password - hunter2".into(),
+            "Set the password to hunter2".into(),
+            "The password was changed to hunter2".into(),
             "API_KEYS=abc12345".into(),
             "PASSWORDS: HUNTER2".into(),
             "PASSWORD FOR ÜBUNG IS HUNTER2".into(),
@@ -303,7 +321,7 @@ mod tests {
             "password = settings.DB_PASSWORD",
             "Password: 1Password",
             "Design tokens = tailwind.config.js",
-            "Max tokens: 200000, token_limit=200000",
+            "Max tokens: 200000, token_limit=200000, and we refer to the token as described in RFC6750",
             "The password (see the vault) changes monthly",
             "Tokens expire after 15 minutes",
             "Fixed in 7fb2fda0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",

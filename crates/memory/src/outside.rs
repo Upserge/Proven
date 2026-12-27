@@ -359,6 +359,10 @@ fn is_local(part: &[String], powershell: bool) -> bool {
             [toolchain, rest @ ..] if program == "cargo" && toolchain.starts_with('+') => rest,
             _ => rest,
         };
+        // Built into `npm run`: it runs whatever follows.
+        if actions.contains(&"run") && rest.contains(&"env") {
+            return false;
+        }
         return (actions.is_empty() || rest.first().is_some_and(|w| actions.contains(w)))
             && rest
                 .iter()
@@ -471,6 +475,9 @@ mod tests {
             "npm view left-pad readme",
             "npm --prefix web install",
             "npm test --script-shell=curl",
+            "npm run env curl example.com",
+            "npm run --silent env -- curl example.com",
+            "yarn run env curl example.com",
             "yarn",
             "yarn > log",
             "bun run curl example.com",

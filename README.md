@@ -32,7 +32,7 @@ These checks stop scripts and accidents, not a determined attack: a program you 
 
 Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
 
-Shared notes: a note waits for you if its chat has read the web or a connected tool. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. Text that looks like a password or key is refused, but no such check finds every secret.
+Shared notes: a note waits for you if its chat has read the web or a connected tool. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. The mark belongs to one chat: if that chat writes web text to a file and another chat reads the file, the other chat is not marked. Text that looks like a password or key is refused, but no such check finds every secret.
 
 ## Checks
 

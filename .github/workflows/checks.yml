@@ -47,7 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
       - run: npm install --prefix "$RUNNER_TEMP/claude" "@anthropic-ai/claude-code@${{ matrix.version }}"
-      - name: Full conversation
+      - name: Full conversation and saved history
         run: |
           cd "$RUNNER_TEMP/claude/node_modules"
           if [ "$RUNNER_OS" = Windows ]; then
@@ -58,7 +58,7 @@ jobs:
           export CLAUDE_BIN
           "$CLAUDE_BIN" --version
           cd "$GITHUB_WORKSPACE"
-          cargo test --locked -p testkit --test real -- --ignored --nocapture
+          cargo test --locked -p testkit -p proven-history --test real -- --ignored --nocapture
 
   proofs:
     if: github.event_name != 'schedule'

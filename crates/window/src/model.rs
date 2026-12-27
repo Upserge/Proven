@@ -1,5 +1,6 @@
 //! Everything the window shows, and what each press asks for. It never decides what Claude may do: it
 //! reports presses to the background process and shows what that says.
+use crate::files;
 use crate::notes::{self, Notes};
 use proven_link::{Card, Event, Found, Look, Message, Reply, Request, State, Status};
 use std::collections::{BTreeMap, HashMap};
@@ -83,6 +84,8 @@ pub struct Chat {
     seen: Instant,
     /// Typed but not sent.
     pub draft: String,
+    /// Files that go with it.
+    pub files: Vec<String>,
     /// Goes up when the draft changes in another way than by typing, so that the box takes it over.
     pub given_back: u64,
     /// The model that the person chose for it, by the name `claude` knows it by.
@@ -142,7 +145,7 @@ impl Chat {
 
     pub fn title(&self) -> String {
         if !self.name.is_empty() {
-            return self.name.clone();
+            return named(&self.name);
         }
         let said = self.items.iter().find_map(|i| match i {
             Item::Said(s) => s.lines().map(str::trim).find(|l| !l.is_empty()),
@@ -150,11 +153,18 @@ impl Chat {
         });
         let first = || self.first.as_deref().and_then(|f| f.lines().next());
         match said.or_else(first) {
+            Some(s) if s.starts_with("@\"") => named(s),
             Some(s) if s.chars().count() > 60 => s.chars().take(60).chain(['…']).collect(),
             Some(s) => s.to_owned(),
             None if self.folder.is_empty() => "New chat".into(),
             None => short_folder(&self.folder).into(),
         }
+    }
+
+    /// The message box is empty again.
+    fn sent(&mut self) {
+        self.draft.clear();
+        self.files.clear();
     }
 
     fn note(&mut self, text: impl Into<String>) {
@@ -167,6 +177,16 @@ impl Chat {
         self.cards.clear();
         self.starting = false;
         self.status = Status::Idle;
+    }
+}
+
+/// A chat that begins with only a file is called after that file.
+fn named(title: &str) -> String {
+    match title.strip_prefix("@\"") {
+        Some(path) => {
+            files::label(path.lines().next().unwrap_or(path).trim_end_matches(['"', '…'])).to_owned()
+        }
+        None => title.to_owned(),
     }
 }
 
@@ -371,6 +391,7 @@ impl Model {
             look: None,
             seen: now,
             draft: String::new(),
+            files: vec![],
             given_back: 0,
             model: None,
             usual: false,
@@ -577,6 +598,26 @@ impl Model {
         }
     }
 
+    /// These files go with the next message. Returns false if one of them cannot.
+    pub fn attach(&mut self, id: u64, files: Vec<String>) -> bool {
+        let Some(c) = self.get(id) else { return false };
+        let mut all = true;
+        for f in files {
+            if !files::may_attach(&f) {
+                all = false;
+            } else if !c.files.contains(&f) {
+                c.files.push(f);
+            }
+        }
+        all
+    }
+
+    /// Takes a file away again.
+    pub fn detach(&mut self, at: usize) -> Option<String> {
+        let c = self.selected.and_then(|id| self.get(id))?;
+        (at < c.files.len()).then(|| c.files.remove(at))
+    }
+
     /// Chooses the folder of a chat that has not begun. Kept as typed, because the person may not be done.
     pub fn folder(&mut self, id: u64, folder: &str) {
         if let Some(c) = self.get(id).filter(|c| c.fresh()) {
@@ -622,20 +663,24 @@ impl Model {
     /// Says something in the selected chat, and starts the chat first if it is not running. Returns
     /// false when it was not taken, so that the words stay where they are.
     pub fn say(&mut self, text: &str) -> bool {
-        let text = text.trim();
-        if !self.connected || text.is_empty() {
+        if !self.connected {
             return false;
         }
         let Some(c) = self.selected.and_then(|id| self.get(id)) else { return false };
+        let text = files::join(text.trim(), &c.files);
+        let text = text.as_str();
+        if text.is_empty() {
+            return false;
+        }
         let id = c.id;
         if c.restarting && !c.starting && !c.doomed {
             c.first = Some(text.to_owned());
-            c.draft.clear();
+            c.sent();
             c.starting = true;
             return true;
         }
         if let Some(thread) = c.thread.filter(|_| !c.doomed && !c.restarting) {
-            c.draft.clear();
+            c.sent();
             let request = Request::Say { thread, text: text.to_owned() };
             self.out.push((request, Why::Say(id, text.to_owned())));
             return true;
@@ -653,7 +698,7 @@ impl Model {
             return false;
         }
         c.first = Some(text.to_owned());
-        c.draft.clear();
+        c.sent();
         self.go_on(id);
         true
     }
@@ -698,7 +743,12 @@ impl Model {
             c.look = None;
             if let Some(first) = c.first.take() {
                 c.given_back += 1;
-                c.draft = if c.draft.is_empty() { first } else { format!("{first}\n{}", c.draft) };
+                let (words, files) = files::split(&first);
+                let files: Vec<_> = files.into_iter().map(str::to_owned).collect();
+                c.files.retain(|f| !files.contains(f));
+                c.files.splice(..0, files);
+                let parts = [words, c.draft.as_str()].into_iter().filter(|p| !p.is_empty());
+                c.draft = parts.collect::<Vec<_>>().join("\n");
             }
         }
         self.load();
@@ -935,12 +985,12 @@ impl Model {
             return;
         }
         c.items.retain(|i| !is_ours(i));
-        if c.items.is_empty() && c.draft.is_empty() {
+        if c.items.is_empty() && c.draft.is_empty() && c.files.is_empty() {
             return self.remove(id, now);
         }
         (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
         if c.items.iter().any(|i| !matches!(i, Item::Note(_))) {
-            if c.draft.is_empty() {
+            if c.draft.is_empty() && c.files.is_empty() {
                 return self.remove(id, now);
             }
             // What the person is typing stays, and starts a new chat when it is sent.
@@ -1235,6 +1285,7 @@ impl Model {
             if let Some(c) = self.get(id) {
                 (c.loaded, c.holes) = (Loaded::No, true);
                 c.name = old.name;
+                c.files.splice(..0, old.files);
                 if !old.draft.is_empty() {
                     c.given_back += 1;
                     c.draft =

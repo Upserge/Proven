@@ -59,7 +59,8 @@ fn serve(s: TcpStream) -> std::io::Result<()> {
 
 /// The newest text starting with `DO ` says what the "model" does: `DO {"write": "path"}` or
 /// `DO {"slow": true}`, `DO {"call": ["tool", {}]}`, or `DO {"find": "words"}` to hear whether the whole
-/// conversation so far has these words. After the tool has answered, or for other text, it says "ok".
+/// conversation so far has these words, or `DO {"pictures": true}` to hear how many pictures it has.
+/// More text can follow. After the tool has answered, or for other text, it says "ok".
 fn reply(o: &mut TcpStream, body: &Value) -> std::io::Result<()> {
     let mut blocks = vec![];
     for m in body["messages"].as_array().into_iter().flatten() {
@@ -70,8 +71,7 @@ fn reply(o: &mut TcpStream, body: &Value) -> std::io::Result<()> {
         }
     }
     let at = blocks.iter().rposition(|b| b["text"].as_str().is_some_and(|t| t.starts_with("DO ")));
-    let order: Value =
-        at.and_then(|i| serde_json::from_str(&blocks[i]["text"].as_str()?[3..]).ok()).unwrap_or(Value::Null);
+    let order: Value = at.and_then(|i| first(&blocks[i]["text"].as_str()?[3..])).unwrap_or(Value::Null);
     let answered = at.is_some_and(|i| blocks[i..].iter().any(|b| b["type"] == "tool_result"));
     static N: AtomicU32 = AtomicU32::new(1);
     let n = N.fetch_add(1, Ordering::Relaxed);
@@ -87,14 +87,17 @@ fn reply(o: &mut TcpStream, body: &Value) -> std::io::Result<()> {
     let write = order["write"].as_str().map(|p| ("Write", json!({"file_path":p,"content":"hi\n"})));
     let call = order["call"][0].as_str().map(|t| (t, order["call"][1].clone()));
     let tool = write.or(call).filter(|_| !answered);
+    let pictures = (order["pictures"] == true)
+        .then(|| blocks.iter().filter(|b| b["type"] == "image").count().to_string());
     let found = order["find"].as_str().map(|words| {
         let here = |b: &Value| b["text"].as_str().is_some_and(|t| t.contains(words));
         if blocks[..at.unwrap_or(0)].iter().any(here) {
-            "found"
+            "found".to_owned()
         } else {
-            "missing"
+            "missing".to_owned()
         }
     });
+    let says = found.or(pictures).unwrap_or_else(|| "ok".into());
     if let Some((name, input)) = &tool {
         ev(
             json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":id,"name":name,"input":{}}}),
@@ -105,9 +108,7 @@ fn reply(o: &mut TcpStream, body: &Value) -> std::io::Result<()> {
         )?;
     } else {
         ev(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}))?;
-        ev(
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":found.unwrap_or("ok")}}),
-        )?;
+        ev(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":says}}))?;
         for _ in 0..if order["slow"] == true { 300 } else { 0 } {
             std::thread::sleep(Duration::from_millis(100));
             ev(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" tick"}}))?;
@@ -118,4 +119,9 @@ fn reply(o: &mut TcpStream, body: &Value) -> std::io::Result<()> {
         json!({"type":"message_delta","delta":{"stop_reason":if tool.is_some() {"tool_use"} else {"end_turn"},"stop_sequence":null},"usage":{"output_tokens":5}}),
     )?;
     ev(json!({"type":"message_stop"}))
+}
+
+/// The JSON value at the beginning of this text.
+fn first(text: &str) -> Option<Value> {
+    serde_json::Deserializer::from_str(text).into_iter().next()?.ok()
 }

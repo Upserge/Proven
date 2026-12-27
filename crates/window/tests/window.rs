@@ -1629,3 +1629,30 @@ fn choices_about_the_window_are_kept() {
     assert!(Prefs::change(&home, |k| k.pin(2, true)).is_err());
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+#[test]
+fn files_go_with_a_message_and_come_back_with_it() {
+    let mut t = Test::new();
+    let id = t.m.selected.unwrap();
+    assert!(!t.m.say(" "), "there is nothing to send");
+    let file = |s: &str| s.to_owned();
+    assert!(!t.m.attach(id, vec![file("/a\nb"), file("/x/a b.png")]), "one of them cannot be named");
+    assert!(t.m.attach(id, vec![file("/x/a b.png"), file("/x/c")]));
+    assert_eq!(t.m.chat().unwrap().files, ["/x/a b.png", "/x/c"], "each of them once");
+    assert_eq!(t.m.detach(1).as_deref(), Some("/x/c"));
+    assert_eq!(t.m.detach(1), None);
+    t.m.draft("look ");
+    assert!(t.m.say("look "));
+    assert!(t.m.chat().unwrap().files.is_empty() && t.m.chat().unwrap().draft.is_empty());
+    let (ask, _) = t.asks();
+    t.answer(ask, Err("no"));
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.draft.as_str(), &c.files[..]), ("look", &[file("/x/a b.png")][..]), "given back");
+
+    let mut t = Test::running();
+    let id = t.m.selected.unwrap();
+    t.m.attach(id, vec![file("/x/c")]);
+    assert!(t.m.say(""), "a file is enough");
+    let Request::Say { text, .. } = t.asks().1 else { panic!("nothing was sent") };
+    assert_eq!(text, "@\"/x/c\"");
+}

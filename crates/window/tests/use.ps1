@@ -23,6 +23,8 @@ $bin = New-Item -ItemType Directory "$here\bin"
 New-Item -ItemType Directory -Force shots | Out-Null
 Copy-Item "$Programs/proven-window.exe", "$Programs/proven-engine.exe" $here
 Copy-Item "$Programs/examples/demo-claude.exe" "$bin\claude.exe"
+New-Item -ItemType Directory "$project\docs" | Out-Null
+"$here\a list.txt", "$here\other.txt", "$project\docs\report.md" | ForEach-Object { 'words' | Set-Content $_ }
 '{"hooks":{"Stop":["echo from the project"]}}' | Set-Content "$project\.claude\settings.json"
 $env:PATH = "$bin;$env:PATH"
 $env:PROVEN_HOME = "$here\home"
@@ -78,7 +80,20 @@ try {
   Find '*cargo test export*' | Out-Null
   Click 'Allow once'
   Find 'All 12 tests pass now.' | Out-Null; Shot '4-allowed'
-  Keys 'A long one please{ENTER}'
+
+  # Files: chosen, copied, a copied picture, and one named after "@".
+  Click 'Add files'; Start-Sleep 2; Keys "$here\a list.txt{ENTER}"
+  Find 'File: a list.txt' | Out-Null
+  $files = New-Object System.Collections.Specialized.StringCollection
+  $files.Add("$here\other.txt") | Out-Null
+  [System.Windows.Forms.Clipboard]::SetFileDropList($files); Keys '^v'
+  Find 'File: other.txt' | Out-Null
+  [System.Windows.Forms.Clipboard]::SetImage((New-Object System.Drawing.Bitmap 40, 30)); Keys '^v'
+  Find 'File: Pasted picture' | Out-Null
+  Click 'Remove other.txt'
+  Keys 'A long one please, like @rep'
+  Find 'docs/report.md' | Out-Null; Shot '17-files'
+  Keys '{ENTER}{ENTER}'
   Find '*Paragraph 60*' | Out-Null; Shot '5-long'
 
   # The chat outlives the window.
@@ -128,11 +143,14 @@ try {
   $kept = Get-Content "$here\home\window.json" -Raw | ConvertFrom-Json
   if ($kept.look -ne 'dark' -or $kept.theme -ne 'forest') { throw 'The look is not kept' }
 
+  $picture = Get-ChildItem "$here\home\pictures"
+  if ($picture.Count -ne 1) { throw "There are $($picture.Count) pasted pictures" }
   Click 'A better name, project*'
   Click 'Chat: *'; Click 'Delete'
   Click 'Delete for good'
   Start-Sleep 2
   if (Everything | Where-Object { $_.Current.Name -like 'A better name*' }) { Shot 'missing'; throw 'The chat is still there' }
+  if (Get-ChildItem "$here\home\pictures") { throw 'The pasted picture is still there' }
   'The window works.'
 } finally {
   if ($p -and -not $p.HasExited) { $p.Kill() }

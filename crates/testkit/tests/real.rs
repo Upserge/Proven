@@ -59,6 +59,9 @@ fn start(program: &Path, folder: &Path, resume: Option<String>) -> (Session, Rec
     (s, rx)
 }
 
+/// Eight by eight red dots.
+const PICTURE: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x08\x00\x00\x00\x08\x08\x02\x00\x00\x00\x4b\x6d\x29\xdc\x00\x00\x00\x11\x49\x44\x41\x54\x78\x9c\x63\x38\x61\x60\x80\x15\x31\x0c\x2d\x09\x00\x10\x7b\x4a\x01\xfa\xd9\xb5\x19\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
 #[test]
 #[ignore = "needs CLAUDE_BIN"]
 fn full_conversation() {
@@ -93,6 +96,17 @@ fn full_conversation() {
     s.say(&write);
     let (cards, _, id, ok) = turn(&s, &rx, true);
     assert!(cards == 1 && ok && file.exists(), "an allowed write must happen");
+
+    // Files outside the folder that the person names go with the message, pictures as pictures.
+    let (words, picture) = (root.join("some words.txt"), root.join("a picture.png"));
+    std::fs::write(&words, "marmalade").unwrap();
+    std::fs::write(&picture, PICTURE).unwrap();
+    let ask = r#"DO {"pictures": true}"#;
+    s.say(&format!("{ask}\n\n@\"{}\"\n@\"{}\"", words.display(), picture.display()));
+    let (cards, text, _, _) = turn(&s, &rx, false);
+    assert_eq!((cards, text.as_str()), (0, "1"));
+    s.say(r#"DO {"find": "marmalade"}"#);
+    assert_eq!(turn(&s, &rx, false).1, "found");
 
     s.say(r#"DO {"slow": true}"#);
     while !matches!(next(&rx), Update::Text(t) if t.contains("tick")) {}

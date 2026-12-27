@@ -306,7 +306,8 @@ fn parts(command: &str, powershell: bool) -> Option<Vec<Vec<String>>> {
             // is special. PowerShell also takes curly quotes as quotes.
             '\'' | '"' if word.is_empty() || word.ends_with('=') => {
                 let (inside, after) = rest.split_once(c)?;
-                let special = c == '"' && (inside.contains(['$', '`']) || inside.ends_with('\\'));
+                let joins = !powershell && (inside.contains("\\\n") || inside.contains("\\\\"));
+                let special = c == '"' && (inside.contains(['$', '`']) || inside.ends_with('\\') || joins);
                 // Its older versions also pass on quotes inside quotes wrongly.
                 let curly =
                     powershell && inside.contains(|c| c == '"' || ('\u{2018}'..='\u{201F}').contains(&c));
@@ -542,6 +543,8 @@ mod tests {
             "cd /; cat proc/sys/x",
             "cat /pro?/sys/x",
             "cat /./pro?/sys/x",
+            "find . \"-ex\\\nec\" curl example.com ';'",
+            "cat \"/pr\\\noc/sys/x\"",
             "cat /a/../pro?/sys/x",
             "cd /; cat ./pro?/sys/x",
             "cd /..; cat ./pro?/sys/x",

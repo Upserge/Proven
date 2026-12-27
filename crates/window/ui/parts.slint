@@ -266,6 +266,8 @@ export component Reader inherits Rectangle {
     // Which text this is.
     in property <string> of;
     in property <string> name;
+    // Sentences, not code.
+    in property <bool> prose;
     out property <bool> read: placed == of && (view.content-height <= view.visible-height + 1px
         || view.content-y <= view.visible-height - view.content-height + 8px || seen == of);
     out property <length> wanted: what.preferred-height + 20px;
@@ -308,10 +310,10 @@ export component Reader inherits Rectangle {
             y: 10px;
             width: parent.width - 20px;
             text: root.text;
-            font-family: Look.mono;
+            font-family: prose ? "" : Look.mono;
             font-size: 13px;
             color: Look.ink;
-            wrap: char-wrap;
+            wrap: prose ? word-wrap : char-wrap;
         }
     }
 }

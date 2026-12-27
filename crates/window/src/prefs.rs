@@ -1,5 +1,7 @@
 //! What the person chose about the window itself, kept between uses. Nothing here is about what Claude may do.
+use proven_link::Mode;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
@@ -16,6 +18,10 @@ pub struct Prefs {
     pub look: Appearance,
     #[serde(deserialize_with = "known")]
     pub theme: Theme,
+    /// The mode that the person chose last in each folder. Only which one a new chat there shows first: what
+    /// Claude may do is decided when a chat starts.
+    #[serde(deserialize_with = "known")]
+    pub modes: BTreeMap<String, Mode>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]

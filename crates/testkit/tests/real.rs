@@ -1,11 +1,17 @@
 //! The harness against the real `claude` program, with a stand-in for the model service.
 //! Runs when `CLAUDE_BIN` names the program: `CLAUDE_BIN=/path/claude cargo test --test real -- --ignored`.
+use proven_core::modes;
 use proven_core::project::{self, Action, Event, StartPermit};
 use proven_harness::session::{Options, Session, Update};
-use proven_link::{Message, Reply, Request};
+use proven_link::{Message, Mode, Reply, Request};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+
+/// Read once, because `full_conversation` takes it out of the environment.
+static PROGRAM: LazyLock<String> = LazyLock::new(|| std::env::var("CLAUDE_BIN").expect("set CLAUDE_BIN"));
 
 fn permit() -> StartPermit {
     let (p, _) = project::step(project::new(1, 0), Event::TrustFolder);
@@ -44,7 +50,12 @@ fn turn(s: &Session, rx: &Receiver<Update>, allow: bool) -> (u32, String, String
     }
 }
 
-fn start(program: &Path, folder: &Path, resume: Option<String>) -> (Session, Receiver<Update>) {
+fn start(
+    program: &Path,
+    folder: &Path,
+    resume: Option<String>,
+    mode: modes::Mode,
+) -> (Session, Receiver<Update>) {
     let (tx, rx) = channel();
     let o = Options {
         program: program.into(),
@@ -52,6 +63,8 @@ fn start(program: &Path, folder: &Path, resume: Option<String>) -> (Session, Rec
         path: std::env::var_os("PATH").unwrap(),
         resume,
         extra: vec![],
+        mode,
+        settings: std::env::temp_dir().join(format!("proven-settings-{}.json", std::process::id())),
         tools: None,
     };
     let s = Session::start(permit(), &o, tx).unwrap();
@@ -62,7 +75,7 @@ fn start(program: &Path, folder: &Path, resume: Option<String>) -> (Session, Rec
 #[test]
 #[ignore = "needs CLAUDE_BIN"]
 fn full_conversation() {
-    let program = PathBuf::from(std::env::var_os("CLAUDE_BIN").expect("set CLAUDE_BIN"));
+    let program = PathBuf::from(&*PROGRAM);
     let root = std::env::temp_dir().join(format!("proven-real-{}", std::process::id()));
     let (home, work) = (root.join("home"), root.join("work with space"));
     std::fs::create_dir_all(&home).unwrap();
@@ -84,7 +97,7 @@ fn full_conversation() {
 
     let file = work.join("hello.txt");
     let write = format!("DO {}", serde_json::json!({ "write": file }));
-    let (s, rx) = start(&program, &work, None);
+    let (s, rx) = start(&program, &work, None, modes::Mode::Ask);
 
     s.say(&write);
     let (cards, _, _, _) = turn(&s, &rx, false);
@@ -104,14 +117,78 @@ fn full_conversation() {
     s.close();
     while !matches!(next(&rx), Update::Ended { .. }) {}
 
-    let (s, rx) = start(&program, &work, Some(id.clone()));
+    let (s, rx) = start(&program, &work, Some(id.clone()), modes::Mode::Ask);
     s.say("DO {}");
     let (_, text, resumed, ok) = turn(&s, &rx, false);
     assert!(ok && text == "ok");
     assert_eq!(resumed, id, "the same session continues");
     s.close();
     while !matches!(next(&rx), Update::Ended { .. }) {}
+    modes_work(&program, &work);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Reads until a card or the end of the turn, and until `claude` is in this mode.
+fn until(rx: &Receiver<Update>, mode: modes::Mode) -> Option<(u64, String, bool)> {
+    let mut now = false;
+    loop {
+        match next(rx) {
+            Update::Mode(m) => now = m == mode,
+            Update::Card { card, tool, plan, .. } if now => return Some((card, tool, plan)),
+            Update::TurnEnded { .. } if now => return None,
+            Update::Ended { .. } | Update::Card { .. } | Update::TurnEnded { .. } => {
+                panic!("not in {mode:?}")
+            }
+            _ => {}
+        }
+    }
+}
+
+fn modes_work(program: &Path, work: &Path) {
+    use modes::Mode;
+    // The folder wants to choose the mode itself.
+    std::fs::create_dir_all(work.join(".claude")).unwrap();
+    std::fs::write(work.join(".claude/settings.json"), r#"{"permissions":{"defaultMode":"acceptEdits"}}"#)
+        .unwrap();
+    let write = |name: &str| format!("DO {}", serde_json::json!({ "write": work.join(name) }));
+    let call = |tool: &str, input: Value| format!("DO {}", serde_json::json!({ "call": [tool, input] }));
+    let command = call("Bash", serde_json::json!({"command":"node -e 1","description":"x"}));
+    let (s, rx) = start(program, work, None, Mode::Ask);
+    s.say(&write("asked.txt"));
+    let (card, ..) = until(&rx, Mode::Ask).expect("it must ask, whatever the folder says");
+    s.deny(card, "no");
+    turn(&s, &rx, false);
+
+    s.set_mode(Mode::Edits);
+    s.say(&write("edited.txt"));
+    assert_eq!(until(&rx, Mode::Edits), None, "edits in the folder are not asked about");
+    assert!(work.join("edited.txt").exists());
+    for risky in [write("../outside.txt"), write(".claude/settings.local.json"), command.clone()] {
+        s.say(&risky);
+        let (card, ..) = until(&rx, Mode::Edits).expect("this must ask");
+        s.deny(card, "no");
+        turn(&s, &rx, false);
+    }
+
+    s.set_mode(Mode::Plan);
+    // A command is asked about, and not left to a check at the model service.
+    for risky in [write("planned.txt"), command] {
+        s.say(&risky);
+        let (card, ..) = until(&rx, Mode::Plan).expect("this must ask");
+        s.deny(card, "no");
+        turn(&s, &rx, false);
+    }
+    // The mode before the plan was a looser one, and must not come back.
+    s.say(&call("ExitPlanMode", serde_json::json!({})));
+    let (card, _, plan) = until(&rx, Mode::Plan).expect("a plan must be approved");
+    assert!(plan && s.allow_plan(card, Mode::Ask));
+    turn(&s, &rx, false);
+    s.say(&write("later.txt"));
+    let (card, ..) = until(&rx, Mode::Ask).expect("it must ask after the plan");
+    s.deny(card, "no");
+    turn(&s, &rx, false);
+    s.close();
+    while !matches!(next(&rx), Update::Ended { .. }) {}
 }
 
 fn ask(s: &proven_link::Sender, r: &mut proven_link::Receiver, what: Request) -> Reply {
@@ -160,7 +237,7 @@ impl Drop for Engine {
 #[test]
 #[ignore = "needs CLAUDE_BIN"]
 fn chats_share_notes_and_go_on_later() {
-    let program = std::env::var("CLAUDE_BIN").expect("set CLAUDE_BIN");
+    let program = PROGRAM.clone();
     let root = std::env::temp_dir().join(format!("proven-real-engine-{}", std::process::id()));
     let (home, work, app) = (root.join("home"), root.join("work with space"), root.join("app data"));
     for f in [&home, &work, &app] {
@@ -199,7 +276,7 @@ fn chats_share_notes_and_go_on_later() {
     let folder = l.folder.clone();
     ask(&s, &mut r, Request::Trust { folder: l.folder, seen: l.seen });
     let start = |r: &mut _, chat| {
-        let what = Request::Start { folder: folder.clone(), chat, model: None };
+        let what = Request::Start { folder: folder.clone(), chat, model: None, mode: Mode::Ask };
         let Reply::Started { thread, chat } = ask(&s, r, what) else { panic!("not started") };
         (thread, chat)
     };

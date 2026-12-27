@@ -15,5 +15,6 @@ pub mod chats;
 pub mod facts;
 pub mod history;
 pub mod memory;
+pub mod modes;
 pub mod pairs;
 pub mod project;

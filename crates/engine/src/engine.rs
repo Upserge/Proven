@@ -5,12 +5,13 @@ use crate::log::Log;
 use crate::notes::{self, Notes, Past};
 use crate::record::{now, Entry, Record, Removal};
 use proven_core::chats::{self, ChatPermit, Chats};
+use proven_core::modes;
 use proven_core::project::{self, Project, StartPermit};
 use proven_harness::look::{self, look};
 use proven_harness::session::{Options, Session, Tool, Tools, Update};
 use proven_harness::text;
 use proven_history::{ChatId, Reopen};
-use proven_link::{Card, Event, Found, Look, Message, Reading, Reply, Request, State, Status};
+use proven_link::{Card, Event, Found, Look, Message, Mode, Reading, Reply, Request, State, Status};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -94,6 +95,8 @@ struct Thread {
     run: u64,
     ready: bool,
     working: bool,
+    /// As `claude` last said.
+    mode: Mode,
     cards: Vec<Card>,
     reply: Option<Reading>,
     record: Record,
@@ -231,6 +234,7 @@ impl All {
                     chat: t.chat,
                     session: t.session_id.clone(),
                     status: status(t),
+                    mode: t.mode,
                     cards: t.cards.clone(),
                     reply: t.reply.clone(),
                 })
@@ -413,10 +417,11 @@ impl Engine {
                 all.decisions.trusted.remove(&folder);
                 all.save(&self.home).and(done)
             }
-            Request::Start { folder, chat, model } => self.start(&folder, chat, model),
+            Request::Start { folder, chat, model, mode } => self.start(&folder, chat, model, mode),
+            Request::SetMode { thread, mode } => self.set_mode(thread, mode).and(done),
             Request::Say { thread, text } => self.say(thread, text).and(done),
-            Request::Allow { thread, card } => self.answer(thread, card, None).and(done),
-            Request::Deny { thread, card, why } => self.answer(thread, card, Some(&why)).and(done),
+            Request::Allow { thread, card, then } => self.answer(thread, card, Ok(then)).and(done),
+            Request::Deny { thread, card, why } => self.answer(thread, card, Err(&why)).and(done),
             Request::Interrupt { thread } => self.lock().running(thread).map(|t| t.session.stop()).and(done),
             Request::Close { thread } => self.close(thread).and(done),
             Request::End { thread } => {
@@ -538,7 +543,7 @@ impl Engine {
         Ok(())
     }
 
-    fn start(self: &Arc<Self>, folder: &str, chat: Option<u64>, model: Option<String>) -> Answer {
+    fn start(self: &Arc<Self>, folder: &str, chat: Option<u64>, model: Option<String>, mode: Mode) -> Answer {
         let mut all = self.lock();
         if !all.decisions.trusted.contains_key(folder) {
             return Err("You have not trusted this folder.".into());
@@ -557,7 +562,7 @@ impl Engine {
             self.join_notes(thread, folder, &mut from);
             let new = from.chat.filter(|_| from.new);
             let (member, run) = (from.member, from.runs + 1);
-            let started = self.launch(thread, folder, from, model, &mut held);
+            let started = self.launch(thread, folder, from, (model, mode), &mut held);
             if let (Ok(_), Some(chat)) = (&started, member) {
                 // Only now, because a change made before the thread was there would have missed it.
                 self.notes.refresh(chat);
@@ -671,7 +676,7 @@ impl Engine {
         thread: u64,
         folder: &str,
         from: From,
-        model: Option<String>,
+        (model, mode): (Option<String>, Mode),
         held: &mut Vec<ChatPermit>,
     ) -> Answer {
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -721,6 +726,7 @@ impl Engine {
             resume: from.resume.as_deref().map(text::line),
             findings: agreed.findings,
             notes: from.member.is_some(),
+            mode,
         };
         let (updates, from_claude) = channel();
         // One argument, so a name that starts with a dash cannot become an option.
@@ -731,6 +737,8 @@ impl Engine {
             path,
             resume: from.resume.clone(),
             extra,
+            mode: core_mode(mode),
+            settings: self.home.join("settings.json"),
             tools: from.member.map(|_| Arc::clone(&self.tools)),
         };
         let session = record.add_for_sure(Entry::Event(&started)).and_then(|()| {
@@ -765,6 +773,7 @@ impl Engine {
             run: from.runs + 1,
             ready: false,
             working: false,
+            mode,
             cards: vec![],
             reply: None,
             record,
@@ -836,28 +845,44 @@ impl Engine {
         Ok(())
     }
 
-    /// The person answered a card. `deny` holds the reason if they said no.
-    fn answer(&self, thread: u64, card: u64, deny: Option<&str>) -> Result<(), String> {
+    fn set_mode(&self, thread: u64, mode: Mode) -> Result<(), String> {
+        let mut all = self.lock();
+        let t = all.running(thread)?;
+        let written = t.record.add_for_sure(Entry::PersonChose { mode });
+        // Being asked more always works.
+        if mode == Mode::Edits || mode > t.mode {
+            written
+                .map_err(|e| format!("Not changed, because the activity record cannot be written: {e}"))?;
+        }
+        t.session.set_mode(core_mode(mode)).then_some(()).ok_or(NOT_RUNNING.into())
+    }
+
+    /// The person answered a card: how to go on, if it is a plan, or why not.
+    fn answer(&self, thread: u64, card: u64, answer: Result<Option<Mode>, &str>) -> Result<(), String> {
         let mut all = self.lock();
         let t = all.running(thread)?;
         let at = t.cards.iter().position(|c| c.card == card).ok_or(NOT_OPEN)?;
-        let written = t.record.add_for_sure(Entry::PersonPressed { card, allow: deny.is_none() });
-        let allowed = match deny {
-            None => {
+        let then = answer.unwrap_or_default();
+        if then.is_some() && !t.cards[at].plan {
+            return Err("That card is not about a plan.".into());
+        }
+        let written = t.record.add_for_sure(Entry::PersonPressed { card, allow: answer.is_ok(), then });
+        let allowed = match answer {
+            Ok(then) => {
                 written.map_err(|e| {
                     format!("Not allowed, because the activity record cannot be written: {e}")
                 })?;
-                t.session.allow(card)
+                t.session.allow_plan(card, core_mode(then.unwrap_or_default()))
             }
             // Saying no always works.
-            Some(why) => {
+            Err(why) => {
                 t.session.deny(card, if why.is_empty() { "The person said no." } else { why });
                 false
             }
         };
         t.cards.remove(at);
         all.emit(thread, Event::Answered { card, allowed });
-        if deny.is_none() && !allowed {
+        if answer.is_ok() && !allowed {
             return Err(NOT_OPEN.into());
         }
         Ok(())
@@ -940,10 +965,22 @@ impl Engine {
             }
             Update::ToolDone { call, ok, result } => Event::ToolDone { call, ok, result },
             Update::Compacted => Event::ContextLost {},
+            Update::Mode(mode) => {
+                let mode = shown_mode(mode);
+                if std::mem::replace(&mut t.mode, mode) == mode {
+                    return;
+                }
+                Event::Mode { mode }
+            }
+            Update::WrongMode(mode) => {
+                t.end();
+                let text = format!("claude was in a mode that you did not choose ({mode}), so it was ended.");
+                Event::Notice { text }
+            }
             // Nobody can answer it any more.
             Update::Card { .. } if t.ending => return,
-            Update::Card { card, tool, details, call } => {
-                let c = Card { card, tool, details, call };
+            Update::Card { card, tool, details, call, plan } => {
+                let c = Card { card, tool, details, call, plan };
                 t.cards.push(c.clone());
                 Event::Card(c)
             }
@@ -1045,6 +1082,22 @@ struct From {
     member: Option<proven_memory::Chat>,
     /// Why it has no part in them.
     alone: Option<String>,
+}
+
+fn core_mode(m: Mode) -> modes::Mode {
+    match m {
+        Mode::Plan => modes::Mode::Plan,
+        Mode::Ask => modes::Mode::Ask,
+        Mode::Edits => modes::Mode::Edits,
+    }
+}
+
+fn shown_mode(m: modes::Mode) -> Mode {
+    match m {
+        modes::Mode::Plan => Mode::Plan,
+        modes::Mode::Ask => Mode::Ask,
+        modes::Mode::Edits => Mode::Edits,
+    }
 }
 
 fn chat_name(chat: u64) -> String {

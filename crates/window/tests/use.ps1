@@ -128,6 +128,17 @@ try {
   $kept = Get-Content "$here\home\window.json" -Raw | ConvertFrom-Json
   if ($kept.look -ne 'dark' -or $kept.theme -ne 'forest') { throw 'The look is not kept' }
 
+  # A plan is approved before Claude begins. A new chat in the same folder begins in the same mode.
+  Find 'Permission mode: Manual' | Out-Null
+  Keys '^+m'; Find 'Accept edits' | Out-Null; Shot '17-modes'; Click 'Plan'
+  Find 'Permission mode: Plan' | Out-Null
+  Click 'Message'; Keys 'Fix the export{ENTER}'
+  Find '*Add a test that exports*' | Out-Null; Shot '18-plan'
+  Click 'Begin, accept edits'
+  Find '*in the mode acceptEdits*' | Out-Null
+  Find 'Permission mode: Accept edits' | Out-Null; Shot '19-begun'
+  Keys '^n'; Find 'Permission mode: Plan' | Out-Null
+
   Click 'A better name, project*'
   Click 'Chat: *'; Click 'Delete'
   Click 'Delete for good'

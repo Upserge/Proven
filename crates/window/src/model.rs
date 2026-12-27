@@ -1,7 +1,7 @@
 //! Everything the window shows, and what each press asks for. It never decides what Claude may do: it
 //! reports presses to the background process and shows what that says.
 use crate::notes::{self, Notes};
-use proven_link::{Card, Event, Found, Look, Message, Reply, Request, State, Status};
+use proven_link::{Card, Event, Found, Look, Message, Mode, Reply, Request, State, Status};
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ const RUNNING: &str = "This chat was already running. What came before is not sh
 const MISSED: &str = "Some of what happened here is not shown, because this window fell behind.";
 const UNSURE: &str = "It is not known whether this chat was deleted, because the connection was lost.";
 const RESTARTED: &str = "Claude goes on here with the model you chose.";
+const PLAN_ON: &str = "The person wants to go on planning. Ask them what to change.";
 const LOST: &str = "Part of this chat is missing here. The chat no longer exists, so it cannot be shown.";
 /// More chats than this are only found by searching.
 const LISTED: u32 = 2000;
@@ -89,6 +90,11 @@ pub struct Chat {
     pub model: Option<String>,
     /// It began here without one, so `claude` chose.
     pub usual: bool,
+    /// How much Claude may do in it without asking, as the person chose or as Claude says. `None` until
+    /// either did, and then it is what the person chose last in this folder.
+    pub mode: Option<Mode>,
+    /// The person chose the mode before the chat began.
+    picked_mode: bool,
     /// It is ending to go on with another model. What the person says until then waits in `first`.
     restarting: bool,
     /// The last reply is finished, so the next text begins a new one.
@@ -207,6 +213,10 @@ pub struct Model {
     pub trusted: Vec<String>,
     /// The model for new chats.
     pub model: Option<String>,
+    /// The mode that the person chose last in each folder. New chats there begin with it.
+    pub modes: BTreeMap<String, Mode>,
+    /// Changes of `modes` to keep for the next time.
+    pub keep_modes: Vec<(String, Mode)>,
     /// "Stop everything" is in force.
     pub stopped: bool,
     /// Since when "Resume" is there.
@@ -374,6 +384,8 @@ impl Model {
             given_back: 0,
             model: None,
             usual: false,
+            mode: None,
+            picked_mode: false,
             restarting: false,
             over: false,
             told: false,
@@ -619,6 +631,37 @@ impl Model {
         }
     }
 
+    /// The mode that Claude is in, or will start in.
+    pub fn mode_of(&self, c: &Chat) -> Mode {
+        c.mode.or(self.modes.get(c.folder.trim()).copied()).unwrap_or_default()
+    }
+
+    /// Can the mode of the selected chat be chosen now? Also while Claude is busy in it.
+    pub fn may_choose_mode(&self) -> bool {
+        self.connected && self.chat().is_some_and(|c| !c.starting && !c.restarting && !c.doomed)
+    }
+
+    /// Chooses the mode of the selected chat. What is shown changes once Claude says that it is in it.
+    pub fn choose_mode(&mut self, mode: Mode) {
+        if !self.may_choose_mode() {
+            return;
+        }
+        let Some(c) = self.selected.and_then(|id| self.get(id)) else { return };
+        let folder = c.folder.trim().to_owned();
+        if let Some(thread) = c.thread {
+            self.out.push((Request::SetMode { thread, mode }, Why::Other));
+        } else {
+            (c.mode, c.picked_mode) = (Some(mode), true);
+        }
+        self.keep_mode(folder, mode);
+    }
+
+    fn keep_mode(&mut self, folder: String, mode: Mode) {
+        if !folder.is_empty() && self.modes.insert(folder.clone(), mode) != Some(mode) {
+            self.keep_modes.push((folder, mode));
+        }
+    }
+
     /// Says something in the selected chat, and starts the chat first if it is not running. Returns
     /// false when it was not taken, so that the words stay where they are.
     pub fn say(&mut self, text: &str) -> bool {
@@ -660,7 +703,10 @@ impl Model {
 
     /// Starts the chat, if the person has said something for it.
     fn go_on(&mut self, id: u64) {
+        // From here on it is what the person saw when they pressed, whatever the folder turns out to be.
+        let mode = self.chats.iter().find(|c| c.id == id).map(|c| self.mode_of(c));
         let Some(c) = self.get(id).filter(|c| c.first.is_some() && !c.doomed) else { return };
+        c.mode = mode;
         c.starting = true;
         c.look = None;
         let folder = c.folder.trim().to_owned();
@@ -718,15 +764,25 @@ impl Model {
     /// The person answered this card, which must be the one that is shown. Every thread counts its cards
     /// from 1.
     pub fn answer(&mut self, thread: u64, card: u64, allow: bool, now: Instant) {
+        self.press(thread, card, allow, None, now);
+    }
+
+    /// The same, for a plan and how to carry it out.
+    pub fn begin_plan(&mut self, thread: u64, card: u64, then: Mode, now: Instant) {
+        self.press(thread, card, true, Some(then), now);
+    }
+
+    fn press(&mut self, thread: u64, card: u64, allow: bool, then: Option<Mode>, now: Instant) {
         if allow && !self.may_allow(now) {
             return;
         }
         let shown = |c: &&Chat| c.thread == Some(thread) && c.cards.first().is_some_and(|f| f.card == card);
-        let Some(id) = self.chat().filter(shown).map(|c| c.id) else { return };
+        let Some(c) = self.chat().filter(shown) else { return };
+        let (id, plan) = (c.id, c.cards.first().is_some_and(|c| c.plan));
         let request = if allow {
-            Request::Allow { thread, card }
+            Request::Allow { thread, card, then: then.filter(|_| plan) }
         } else {
-            Request::Deny { thread, card, why: String::new() }
+            Request::Deny { thread, card, why: if plan { PLAN_ON.into() } else { String::new() } }
         };
         self.out.push((request, Why::Answer(id)));
     }
@@ -1000,11 +1056,16 @@ impl Model {
     fn start(&mut self, id: u64) {
         let Some(c) = self.get(id) else { return };
         let (folder, chat, model) = (c.folder.clone(), c.saved, c.model.clone());
+        let (mode, picked) = (c.mode.unwrap_or_default(), std::mem::take(&mut c.picked_mode));
         c.usual |= chat.is_none() && model.is_none();
         if chat.is_none() && !c.items.is_empty() {
             c.note("This chat is not saved, so Claude does not know what is above.");
         }
-        self.out.push((Request::Start { folder, chat, model }, Why::Start(id)));
+        if picked {
+            // Its usual name is only known now.
+            self.keep_mode(folder.clone(), mode);
+        }
+        self.out.push((Request::Start { folder, chat, model, mode }, Why::Start(id)));
     }
 
     fn started(&mut self, id: u64, thread: u64, now: Instant) {
@@ -1118,8 +1179,10 @@ impl Model {
         let Some(c) = self.get(id) else { return };
         c.live += 1;
         match e {
-            Event::Started { folder, chat, .. } => {
+            Event::Mode { mode } => c.mode = Some(mode),
+            Event::Started { folder, chat, mode, .. } => {
                 c.folder = folder;
+                c.mode = Some(mode);
                 c.saved = chat.or(c.saved);
                 self.only(id);
             }
@@ -1171,6 +1234,9 @@ impl Model {
                 let Some(card) = c.close(card, now) else { return };
                 match c.tool(&card.call) {
                     Some(Item::Tool { allowed, .. }) => *allowed = Some(yes),
+                    _ if card.plan => {
+                        c.note(if yes { "You approved the plan." } else { "You went on planning." })
+                    }
                     _ => c.note(format!("You {} {}.", if yes { "allowed" } else { "denied" }, card.tool)),
                 }
             }
@@ -1293,7 +1359,7 @@ impl Model {
                 }
             };
             let Some(c) = self.get(id) else { continue };
-            (c.folder, c.status) = (t.folder, t.status);
+            (c.folder, c.status, c.mode) = (t.folder, t.status, Some(t.mode));
             c.saved = t.chat.or(c.saved);
             self.only(id);
             let Some(c) = self.get(id) else { continue };

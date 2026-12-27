@@ -6,6 +6,8 @@ use std::time::Duration;
 
 const REPLY: &str = "I found **two** problems in `src/export.rs`:\n\n1. The file is written *after* the dialog closes.\n2. Errors are ignored, so nothing tells you that it failed.\n\n## The fix\n\nWrite the file first, then close the dialog:\n\n```rust\nfn export(name: &str, data: &[u8]) -> io::Result<()> {\n    let mut file = File::create(name)?;\n    file.write_all(data)\n}\n```\n\n| Browser | Before | After |\n|---|:-:|---|\n| Safari | fails | works |\n| Firefox | works | works |\n\n> Only Safari was affected.\n\nSee [the notes](https://example.com/notes) for more. 日本語 is fine too. ✅";
 
+const PLAN: &str = "# Fix the export in Safari\n\n1. Write the file before the dialog closes.\n2. Show an error when it cannot be written.\n3. Add a test that exports an empty list.\n\nOnly `src/export.rs` and its test change.";
+
 fn out(v: Value) {
     println!("{v}");
     let _ = stdout().flush();
@@ -51,12 +53,17 @@ fn said(content: &Value) -> String {
 fn main() {
     let session = session();
     let mut turn = 0;
+    let began = std::env::args().find_map(|a| a.strip_prefix("--permission-mode=").map(str::to_owned));
+    let mut mode = began.unwrap_or_else(|| "default".into());
     for line in stdin().lock().lines().map_while(Result::ok) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         match v["type"].as_str() {
             Some("control_request") => {
+                if let Some(m) = v["request"]["mode"].as_str() {
+                    m.clone_into(&mut mode);
+                }
                 out(json!({"type":"control_response","response":{"subtype":"success",
-                    "request_id":v["request_id"],"response":{}}}));
+                    "request_id":v["request_id"],"response":{"mode":mode}}}));
                 if v["request"]["subtype"] == "interrupt" {
                     done(&session);
                 }
@@ -64,7 +71,7 @@ fn main() {
             Some("user") => {
                 turn += 1;
                 out(json!({"type":"system","subtype":"init","session_id":session,
-                    "claude_code_version":"demo","permissionMode":"default"}));
+                    "claude_code_version":"demo","permissionMode":mode}));
                 let text = said(&v["message"]["content"]);
                 // The saved text of a chat that goes on.
                 if text.starts_with("This continues an earlier conversation") {
@@ -104,6 +111,17 @@ fn main() {
                     done(&session);
                     continue;
                 }
+                if mode == "plan" {
+                    let call = format!("plan{turn}");
+                    let input = json!({"plan":PLAN,"planFilePath":"/home/me/.claude/plans/export.md"});
+                    write("I looked at how the export works.");
+                    use_tool(&call, "ExitPlanMode", &input);
+                    out(
+                        json!({"type":"control_request","request_id":call,"request":{"subtype":"can_use_tool",
+                        "tool_name":"ExitPlanMode","input":input,"tool_use_id":call}}),
+                    );
+                    continue;
+                }
                 let call = format!("read{turn}");
                 use_tool(&call, "Read", &json!({"file_path":"src/export.rs"}));
                 used(&call, false, "fn export() {\n    dialog.close();\n}");
@@ -121,6 +139,16 @@ fn main() {
                     continue;
                 }
                 let yes = r["response"]["behavior"] == "allow";
+                if call.starts_with("plan") {
+                    used(call, !yes, if yes { "The plan is approved." } else { "The person said no." });
+                    write(&if yes {
+                        format!("I begin in the mode {mode}.")
+                    } else {
+                        "What shall I change?".into()
+                    });
+                    done(&session);
+                    continue;
+                }
                 used(call, !yes, if yes { "test result: ok. 12 passed" } else { "The person said no." });
                 write(if yes { "All 12 tests pass now." } else { "I did not run the tests." });
                 done(&session);

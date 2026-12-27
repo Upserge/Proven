@@ -20,3 +20,6 @@ history.begins_iff
 history.saved_iff
 history.deleted_iff
 history.stays_deleted
+modes.never_fails
+modes.used_iff
+modes.ended_iff

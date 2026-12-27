@@ -4,7 +4,7 @@
 mod ui {
     slint::include_modules!();
 }
-use proven_link::{open, Author, Message, Note, OpenError, Sender, Status};
+use proven_link::{open, Author, Message, Mode, Note, OpenError, Sender, Status};
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{short_folder, summary, Chat, Item, Model, USUAL};
@@ -31,6 +31,13 @@ const MODELS: [(&str, &str, &str); 5] = [
     ("sonnet", "Sonnet", "For lighter tasks with a clear goal"),
     ("haiku", "Haiku", "Fast, for simple tasks"),
     ("fable", "Fable", "For the hardest and longest tasks"),
+];
+
+/// The modes in the order of the menu, what the person sees, and what each does.
+const MODES: [(Mode, &str, &str, &str); 3] = [
+    (Mode::Ask, "ask", "Manual", "Asks before it changes files or runs commands"),
+    (Mode::Edits, "edits", "Accept edits", "Changes and deletes files in the folder without asking"),
+    (Mode::Plan, "plan", "Plan", "Looks around and makes a plan first"),
 ];
 
 enum News {
@@ -107,6 +114,7 @@ fn run() -> Result<(), String> {
     if !cfg!(windows) {
         window.global::<ui::Look>().set_mono("DejaVu Sans Mono".into());
     }
+    app.model.borrow_mut().modes = app.prefs.borrow().modes.clone();
     app.model.borrow_mut().new_chat(Instant::now());
     connect_presses(&window, &app);
     app.refresh();
@@ -277,6 +285,13 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         a.refresh();
     });
     let a = Rc::clone(app);
+    w.on_set_mode(move |id| {
+        if let Some((mode, ..)) = MODES.iter().find(|m| m.1 == id.as_str()) {
+            a.model.borrow_mut().choose_mode(*mode);
+        }
+        a.refresh();
+    });
+    let a = Rc::clone(app);
     w.on_pin(move |id, on| {
         let saved =
             a.model.borrow().chats.iter().find(|c| c.id.to_string() == id.as_str()).and_then(|c| c.saved);
@@ -321,6 +336,14 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_answer(move |card, allow| {
         if let Some((Ok(thread), Ok(card))) = card.split_once('/').map(|(t, c)| (t.parse(), c.parse())) {
             a.model.borrow_mut().answer(thread, card, allow, Instant::now());
+        }
+        a.refresh();
+    });
+    let a = Rc::clone(app);
+    w.on_begin_plan(move |card, edits| {
+        if let Some((Ok(thread), Ok(card))) = card.split_once('/').map(|(t, c)| (t.parse(), c.parse())) {
+            let then = if edits { Mode::Edits } else { Mode::Ask };
+            a.model.borrow_mut().begin_plan(thread, card, then, Instant::now());
         }
         a.refresh();
     });
@@ -478,6 +501,10 @@ impl App {
 
     fn refresh(self: &Rc<Self>) {
         self.post();
+        let modes = std::mem::take(&mut self.model.borrow_mut().keep_modes);
+        if !modes.is_empty() {
+            return self.prefer(|p| p.modes.extend(modes.iter().cloned()));
+        }
         self.drawn.set(Instant::now());
         let Some(w) = self.window.upgrade() else { return };
         let m = self.model.borrow();
@@ -581,6 +608,19 @@ impl App {
         });
         same_or_set(&w.get_models(), models.collect(), |v| w.set_models(v));
 
+        let mode = m.mode_of(c);
+        let name = MODES.iter().find(|m| m.0 == mode).map_or("", |m| m.2);
+        w.set_mode_name(name.into());
+        w.set_may_mode(m.may_choose_mode());
+        let modes = MODES.iter().map(|(m, id, name, hint)| Choice {
+            id: (*id).into(),
+            text: (*name).into(),
+            hint: (*hint).into(),
+            on: *m == mode,
+            off: false,
+        });
+        same_or_set(&w.get_modes(), modes.collect(), |v| w.set_modes(v));
+
         w.set_asking(c.look.is_some());
         if let Some(l) = &c.look {
             w.set_ask_folder(l.folder.as_str().into());
@@ -615,7 +655,13 @@ impl App {
         w.set_cards(c.cards.len() as i32);
         if let Some(card) = c.cards.first() {
             w.set_card_tool(card.tool.as_str().into());
-            w.set_card_details(card.details.as_str().into());
+            w.set_card_plan(card.plan);
+            w.set_card_details(match card.details.as_str() {
+                "" if card.plan => {
+                    "Claude did not say what the plan is. It may have written it above.".into()
+                }
+                details => details.into(),
+            });
             w.set_card(format!("{}/{}", c.thread.unwrap_or_default(), card.card).into());
         }
 
@@ -804,6 +850,8 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
             let name = match tool.as_str() {
                 "mcp__proven-memory__remember" => "Save a shared note",
                 "mcp__proven-memory__recall" => "Read shared notes",
+                "ExitPlanMode" => "Finished the plan",
+                "EnterPlanMode" => "Began to plan",
                 other => other,
             };
             let head = Row {

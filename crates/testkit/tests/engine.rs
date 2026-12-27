@@ -1,5 +1,7 @@
 //! The background process with real windows and a `claude` that misbehaves on demand.
-use proven_link::{open, Author, Card, Event, Message, NoteStatus, Reply, Request, Sender, State, Status};
+use proven_link::{
+    open, Author, Card, Event, Message, Mode, NoteStatus, Reply, Request, Sender, State, Status,
+};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -132,7 +134,7 @@ impl Window {
     }
 
     fn try_start(&mut self, folder: &str, chat: Option<u64>) -> Result<u64, String> {
-        match self.ask(Request::Start { folder: folder.into(), chat, model: None })? {
+        match self.ask(Request::Start { folder: folder.into(), chat, model: None, mode: Mode::Ask })? {
             Reply::Started { thread, .. } => Ok(thread),
             r => panic!("{r:?}"),
         }
@@ -247,15 +249,67 @@ fn threads_run_side_by_side_and_answers_reach_the_right_one() {
     let cards: Vec<_> = threads.iter().map(|t| w.card(*t)).collect();
     // Every thread calls its first card 1, so only the thread number tells them apart.
     assert!(cards.iter().all(|c| c.card == cards[0].card));
-    w.ask(Request::Allow { thread: threads[2], card: cards[2].card }).unwrap();
+    w.ask(Request::Allow { thread: threads[2], card: cards[2].card, then: None }).unwrap();
     w.ask(Request::Deny { thread: threads[1], card: cards[1].card, why: String::new() }).unwrap();
-    assert!(w.ask(Request::Allow { thread: threads[1], card: cards[1].card }).is_err());
-    assert!(w.ask(Request::Allow { thread: threads[2], card: cards[2].card }).is_err(), "used up");
-    assert!(w.ask(Request::Allow { thread: threads[3] + 1, card: 1 }).is_err());
+    assert!(w.ask(Request::Allow { thread: threads[1], card: cards[1].card, then: None }).is_err());
+    assert!(
+        w.ask(Request::Allow { thread: threads[2], card: cards[2].card, then: None }).is_err(),
+        "used up"
+    );
+    assert!(w.ask(Request::Allow { thread: threads[3] + 1, card: 1, then: None }).is_err());
     for (i, t) in threads.iter().enumerate() {
         let a = w.allowed(*t);
         assert_eq!(a.contains(&format!("command-{t}")), i == 2, "{a}");
     }
+}
+
+#[test]
+fn the_person_chooses_the_mode() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let start = Request::Start { folder, chat: None, model: None, mode: Mode::Edits };
+    let Ok(Reply::Started { thread: t, .. }) = w.ask(start) else { panic!("not started") };
+    let mode = |w: &mut Window| {
+        w.event(t, "mode", |e| match e {
+            Event::Started { mode, .. } | Event::Mode { mode } => Some(*mode),
+            _ => None,
+        })
+    };
+    assert_eq!(mode(&mut w), Mode::Edits);
+    assert!(w.turn(t, "args").contains("--permission-mode=acceptEdits"));
+    w.ask(Request::SetMode { thread: t, mode: Mode::Plan }).unwrap();
+    assert_eq!(mode(&mut w), Mode::Plan);
+    assert_eq!(p.window().state().threads[0].mode, Mode::Plan, "a new window knows it too");
+
+    // Only a plan says how to go on.
+    w.say(t, "ask x");
+    let c = w.card(t);
+    assert!(!c.plan);
+    let odd = Request::Allow { thread: t, card: c.card, then: Some(Mode::Edits) };
+    assert!(w.ask(odd).is_err());
+    w.ask(Request::Deny { thread: t, card: c.card, why: String::new() }).unwrap();
+    w.say(t, "plan 1. do it");
+    let c = w.card(t);
+    assert!(c.plan && c.details == "1. do it");
+    w.ask(Request::Allow { thread: t, card: c.card, then: Some(Mode::Edits) }).unwrap();
+    assert_eq!(mode(&mut w), Mode::Edits);
+
+    // Every choice is in the record, before anything that came of it.
+    let record = std::fs::read_to_string(p.home.join(format!("record/{t}.jsonl"))).unwrap();
+    let at = |what: &str| record.find(what).unwrap_or_else(|| panic!("no {what} in {record}"));
+    assert!(at(r#""person_chose":{"mode":"plan"}"#) < at(r#""mode":{"mode":"plan"}}"#));
+    assert!(at(r#""allow":true,"then":"edits""#) < at(r#""what":{"mode":{"mode":"edits"}}"#));
+
+    w.say(t, "mode bypassPermissions");
+    let why = w.event(t, "notice", |e| match e {
+        Event::Notice { text } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(why.contains("bypassPermissions"), "{why}");
+    w.ended(t);
+    assert!(w.ask(Request::SetMode { thread: t, mode: Mode::Ask }).is_err());
 }
 
 #[test]
@@ -278,7 +332,7 @@ fn threads_survive_a_killed_window() {
     assert_eq!((s.threads.len(), t.status, t.cards.len()), (1, Status::Waiting, 1));
     assert!(t.cards[0].details.contains("from the first window"));
     assert_eq!(w.card(t.thread), t.cards[0], "earlier events are sent again");
-    w.ask(Request::Allow { thread: t.thread, card: t.cards[0].card }).unwrap();
+    w.ask(Request::Allow { thread: t.thread, card: t.cards[0].card, then: None }).unwrap();
     assert!(w.allowed(t.thread).contains("from the first window"));
 
     assert!(w.ask(Request::Quit {}).is_err(), "a thread is running");
@@ -421,7 +475,7 @@ fn nothing_is_said_or_allowed_once_a_thread_is_closing() {
     w.say(t, "ask x");
     let card = w.card(t).card;
     w.ask(Request::Close { thread: t }).unwrap();
-    assert!(w.ask(Request::Allow { thread: t, card }).is_err());
+    assert!(w.ask(Request::Allow { thread: t, card, then: None }).is_err());
     assert!(w.ask(Request::Say { thread: t, text: "x".into() }).is_err());
     w.event(t, "card gone", |e| (*e == Event::CardGone { card }).then_some(()));
     w.ended(t);
@@ -806,7 +860,9 @@ fn a_chat_that_starts_during_a_change_gets_the_newest_notes() {
     for i in 0..12 {
         let save = Request::SaveNote { folder: folder.clone(), text: format!("Old {i}."), replaces: None };
         let Ok(Reply::NoteSaved { note }) = w.ask(save) else { panic!("not saved") };
-        let start = w.s.send(Request::Start { folder: folder.clone(), chat: None, model: None }).unwrap();
+        let start =
+            w.s.send(Request::Start { folder: folder.clone(), chat: None, model: None, mode: Mode::Ask })
+                .unwrap();
         std::thread::sleep(Duration::from_millis(i));
         w.ask(Request::RemoveNote { folder: folder.clone(), note, status: NoteStatus::InUse }).unwrap();
         let save = Request::SaveNote { folder: folder.clone(), text: format!("New {i}."), replaces: None };
@@ -1011,7 +1067,7 @@ fn the_record_shows_what_ran_and_who_allowed_it() {
     }
     w.say(t, "ask rm x");
     let card = w.card(t).card;
-    w.ask(Request::Allow { thread: t, card }).unwrap();
+    w.ask(Request::Allow { thread: t, card, then: None }).unwrap();
     w.event(t, "end of the turn", |e| matches!(e, Event::TurnEnded { .. }).then_some(()));
     w.ask(Request::Close { thread: t }).unwrap();
     w.ended(t);

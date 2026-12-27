@@ -4,11 +4,12 @@ use crate::process::Family;
 use crate::protocol::{self, Incoming};
 use crate::text::{exact, line, reveal, short};
 use proven_core::approval::{self, Action, Approval, Event, Gate};
+use proven_core::modes::{self, Mode, ModePermit, Modes};
 use proven_core::project::StartPermit;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -23,6 +24,8 @@ const MAX_COMPLAINT: u64 = 4096;
 const MAX_RESULT: usize = 2000;
 const HELLO: &str = "proven-hello";
 const STOP: &str = "proven-stop";
+/// The number of the choice follows.
+const MODE: &str = "proven-mode-";
 
 pub struct Options {
     /// Checked by `locate::check`.
@@ -33,6 +36,11 @@ pub struct Options {
     /// A session ID to continue.
     pub resume: Option<String>,
     pub extra: Vec<String>,
+    /// How much `claude` may do without asking, as the person chose.
+    pub mode: Mode,
+    /// A small file that is written when it is needed, for the same reason as the one in `Tools`. It must be
+    /// in a private folder.
+    pub settings: PathBuf,
     /// Tools of this app's own. `claude` may use them without asking.
     pub tools: Option<Arc<Tools>>,
 }
@@ -62,11 +70,7 @@ impl Tools {
     /// `Session::start` does this too. Only written when it is not there or not right, because another
     /// `claude` may be reading it.
     pub fn write(&self) -> io::Result<()> {
-        let want = protocol::server_config(self.server).to_string();
-        match std::fs::read(&self.config) {
-            Ok(have) if have == want.as_bytes() => Ok(()),
-            _ => std::fs::write(&self.config, want),
-        }
+        write(&self.config, &protocol::server_config(self.server))
     }
 
     /// Is this, as `claude` names it, one of these tools?
@@ -93,6 +97,15 @@ impl Tools {
     }
 }
 
+/// Writes a file that is not there or not right.
+fn write(at: &Path, what: &Value) -> io::Result<()> {
+    let want = what.to_string();
+    match std::fs::read(at) {
+        Ok(have) if have == want.as_bytes() => Ok(()),
+        _ => std::fs::write(at, want),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     /// The connection works and messages can be sent.
@@ -111,6 +124,8 @@ pub enum Update {
         details: String,
         /// The matching `Tool`. Empty if claude did not say.
         call: String,
+        /// `claude` has finished a plan and asks to begin. `Session::allow_plan` answers it.
+        plan: bool,
     },
     /// This card can no longer be answered.
     CardGone {
@@ -137,6 +152,10 @@ pub enum Update {
         /// The start of what came back, safe to show.
         result: String,
     },
+    /// `claude` is in this mode now. It can go into plan mode by itself, and come back.
+    Mode(Mode),
+    /// `claude` was in a mode that the person did not choose, so it was ended.
+    WrongMode(String),
     /// claude replaced the conversation so far with a summary.
     Compacted,
     TurnEnded {
@@ -157,6 +176,7 @@ struct Card {
     id: u64,
     request: String,
     input: Map<String, Value>,
+    plan: bool,
 }
 
 /// A call of one of our own tools that waits for its answer.
@@ -170,6 +190,10 @@ struct State {
     /// `None` only while a decision is being made. If that were ever interrupted, every later
     /// decision comes out as "nothing allowed".
     gate: Option<Gate>,
+    /// The same.
+    modes: Option<Modes>,
+    /// How often the person chose a mode.
+    changes: u64,
     /// Our own number for each request ID that claude uses.
     ids: HashMap<String, u64>,
     next_card: u64,
@@ -200,12 +224,54 @@ fn pretty(input: &Value) -> String {
     exact(&serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()))
 }
 
+/// A plan, safe to show, and whatever else came with it.
+fn plan_details(input: &Map<String, Value>) -> String {
+    let mut rest = input.clone();
+    let plan = match rest.remove("plan") {
+        Some(Value::String(plan)) => reveal(&plan),
+        Some(other) => pretty(&other),
+        None => String::new(),
+    };
+    // Where `claude` keeps the plan, and what `grant` leaves out.
+    rest.retain(|k, _| k != "planFilePath" && k != "allowedPrompts");
+    let rest = if rest.is_empty() { String::new() } else { pretty(&Value::Object(rest)) };
+    [plan, rest].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// The mode to start `claude` in.
+fn first_mode(mode: Mode) -> (Modes, Option<ModePermit>) {
+    let (modes, action) = modes::step(modes::new(), modes::Event::UserChose { mode, change: 0 });
+    // It never runs in another one, so everything it says counts.
+    let (modes, _) = modes::step(modes, modes::Event::Answered { change: 0 });
+    match action {
+        modes::Action::Use(permit) => (modes, Some(permit)),
+        _ => (modes, None),
+    }
+}
+
 impl State {
     fn decide(&mut self, e: Event) -> Action {
         let Some(gate) = self.gate.take() else { return Action::Nothing };
         let (gate, action) = approval::step(gate, e);
         self.gate = Some(gate);
         action
+    }
+
+    fn decide_mode(&mut self, e: modes::Event) -> modes::Action {
+        let Some(modes) = self.modes.take() else { return modes::Action::End };
+        let (modes, action) = modes::step(modes, e);
+        self.modes = Some(modes);
+        action
+    }
+
+    /// The person chose this mode.
+    fn choose(&mut self, mode: Mode) -> bool {
+        self.changes += 1;
+        let change = self.changes;
+        match self.decide_mode(modes::Event::UserChose { mode, change }) {
+            modes::Action::Use(permit) => self.send(&protocol::set_mode(permit, &format!("{MODE}{change}"))),
+            _ => false,
+        }
     }
 
     /// Returns false if the program has ended or is closing. The reader reports that too.
@@ -230,7 +296,11 @@ impl State {
 
     fn grant(&mut self, permit: Approval) -> bool {
         match self.cards.remove(&permit.card()) {
-            Some(c) if c.id == permit.id() => {
+            Some(mut c) if c.id == permit.id() => {
+                if c.plan {
+                    // A plan can also ask for commands to be allowed from now on. That is never given.
+                    c.input.remove("allowedPrompts");
+                }
                 self.send(&protocol::allow(permit, &c.request, c.input));
                 true
             }
@@ -248,17 +318,18 @@ impl Shared {
     fn handle(&self, message: &str) {
         match protocol::parse(message) {
             Incoming::ToolRequest { request, tool, input, call } => {
-                let details = pretty(&Value::Object(input.clone()));
+                let plan = tool == protocol::PLAN;
+                let details = if plan { plan_details(&input) } else { pretty(&Value::Object(input.clone())) };
                 let mut s = lock(&self.state);
                 let id = s.number(&request);
                 let gone = s.drop_cards(Some(id));
                 s.next_card += 1;
                 let card = s.next_card;
-                s.cards.insert(card, Card { id, request, input });
+                s.cards.insert(card, Card { id, request, input, plan });
                 s.decide(Event::Request { id, card });
                 drop(s);
                 gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
-                self.tell(Update::Card { card, tool: line(&tool), details, call: line(&call) });
+                self.tell(Update::Card { card, tool: line(&tool), details, call: line(&call), plan });
             }
             Incoming::RequestCancelled { request } => {
                 let mut s = lock(&self.state);
@@ -274,14 +345,31 @@ impl Shared {
                 _ => self.refuse(&request, "mcp_message"),
             },
             Incoming::OtherRequest { request, kind } => self.refuse(&request, &kind),
-            Incoming::Response { request, ok } if request == HELLO => {
+            Incoming::Response { request, ok, .. } if request == HELLO => {
                 self.tell(if ok { Update::Ready } else { Update::HandshakeFailed });
             }
-            Incoming::Init { session, version, mode } => self.tell(Update::Loaded { session, version, mode }),
+            Incoming::Response { request, ok, mode } if request.starts_with(MODE) => {
+                let Ok(change) = request[MODE.len()..].parse() else { return };
+                lock(&self.state).decide_mode(modes::Event::Answered { change });
+                match mode {
+                    // It is still in the mode before, which may be a looser one.
+                    _ if !ok => self.in_mode("unknown"),
+                    Some(mode) => self.in_mode(&mode),
+                    None => {}
+                }
+            }
+            Incoming::Init { session, version, mode } => {
+                self.in_mode(&mode);
+                self.tell(Update::Loaded { session, version, mode });
+            }
+            Incoming::Mode(mode) => self.in_mode(&mode),
             Incoming::Text(t) => self.tell(Update::Text(reveal(&t))),
             Incoming::Tools(calls) => {
                 for c in calls {
-                    let details = pretty(&c.input);
+                    let details = match &c.input {
+                        Value::Object(input) if c.tool == protocol::PLAN => plan_details(input),
+                        input => pretty(input),
+                    };
                     let (call, tool) = (line(&c.call), line(&c.tool));
                     self.tell(Update::Tool { call, tool, details, input: c.input });
                 }
@@ -301,6 +389,20 @@ impl Shared {
                 self.tell(Update::Unknown("unreadable line".into()));
             }
             Incoming::Response { .. } | Incoming::Other(_) => {}
+        }
+    }
+
+    /// `claude` says which mode it is in.
+    fn in_mode(&self, name: &str) {
+        let mode = protocol::mode(name);
+        let mut s = lock(&self.state);
+        let wrong = matches!(s.decide_mode(modes::Event::Reported { mode }), modes::Action::End);
+        drop(s);
+        if wrong {
+            lock(&self.family).kill();
+            self.tell(Update::WrongMode(line(name)));
+        } else if let Some(mode) = mode {
+            self.tell(Update::Mode(mode));
         }
     }
 
@@ -389,6 +491,13 @@ impl Session {
             tools.write()?;
             cmd.args(tools.args());
         }
+        write(&o.settings, &protocol::settings())?;
+        let mut settings = std::ffi::OsString::from("--settings=");
+        settings.push(&o.settings);
+        cmd.arg(settings);
+        let (modes, permit) = first_mode(o.mode);
+        // The folder's own settings can name a mode too. This wins over them.
+        cmd.arg(protocol::mode_argument(permit.ok_or_else(|| io::Error::other("no mode was chosen"))?));
         cmd.args(&o.extra).current_dir(&o.folder);
         let path = locate::safe_path(&o.path);
         cmd.env("PATH", path.ok_or_else(|| io::Error::other("no safe folder on the search path (PATH)"))?);
@@ -429,6 +538,8 @@ impl Session {
             tools: o.tools.clone(),
             state: Mutex::new(State {
                 gate: Some(approval::new()),
+                modes: Some(modes),
+                changes: 0,
                 ids: HashMap::new(),
                 next_card: 0,
                 cards: HashMap::new(),
@@ -503,12 +614,24 @@ impl Session {
         s.send(&protocol::server_result(&a.request, &a.id, protocol::tool_result(text, failed)))
     }
 
-    /// The person pressed Allow on this card. Returns false if the card was no longer valid.
+    /// The person pressed Allow on this card. Returns false if the card was no longer valid. After a plan,
+    /// `claude` goes on in the mode where it asks.
     pub fn allow(&self, card: u64) -> bool {
+        self.allow_plan(card, Mode::Ask)
+    }
+
+    /// The same, for a plan and how to carry it out.
+    pub fn allow_plan(&self, card: u64, then: Mode) -> bool {
         let mut s = lock(&self.shared.state);
-        let Some(id) = s.cards.get(&card).map(|c| c.id) else { return false };
+        let Some((id, plan)) = s.cards.get(&card).map(|c| (c.id, c.plan)) else { return false };
         match s.decide(Event::UserAllow { id, card }) {
-            Action::Allow(permit) => s.grant(permit),
+            Action::Allow(permit) => {
+                // First, because `claude` would go back to the mode from before the plan otherwise.
+                if plan && !s.choose(then) {
+                    return false;
+                }
+                s.grant(permit)
+            }
             Action::Nothing | Action::Deny { .. } => {
                 // The core disagrees with our list of cards. Refuse, and tell claude so.
                 if let Some(c) = s.cards.remove(&card) {
@@ -526,6 +649,12 @@ impl Session {
         s.decide(Event::UserDeny { id: c.id });
         s.send(&protocol::deny(&c.request, why));
         true
+    }
+
+    /// The person chose how much `claude` may do without asking. `Update::Mode` follows. Returns false if it
+    /// is too late.
+    pub fn set_mode(&self, mode: Mode) -> bool {
+        lock(&self.shared.state).choose(mode)
     }
 
     /// Stop the current reply. Open cards are cancelled by `claude`.

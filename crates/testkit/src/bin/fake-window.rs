@@ -1,6 +1,6 @@
 //! A window that starts the background process, starts a thread, asks for something and then hangs,
 //! so that a test can kill it. Arguments: background process, claude, folder.
-use proven_link::{open, Event, Message, Reply, Request};
+use proven_link::{open, Event, Message, Mode, Reply, Request};
 use std::path::Path;
 
 fn main() {
@@ -11,7 +11,8 @@ fn main() {
         match r.receive().unwrap().unwrap() {
             Message::Answer { result: Ok(Reply::Look(l)), .. } => {
                 s.send(Request::Trust { folder: l.folder.clone(), seen: l.seen }).unwrap();
-                s.send(Request::Start { folder: l.folder, chat: None, model: None }).unwrap();
+                s.send(Request::Start { folder: l.folder, chat: None, model: None, mode: Mode::Ask })
+                    .unwrap();
             }
             Message::Answer { result: Ok(Reply::Started { thread, .. }), .. } => {
                 s.send(Request::Say { thread, text: "ask from the first window".into() }).unwrap();

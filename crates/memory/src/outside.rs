@@ -202,12 +202,26 @@ fn on_network(path: &str) -> bool {
 
 /// `\??\UNC\server\share` leads to the same place, and so does a folder that Git Bash adds.
 fn system_path(path: &str) -> bool {
-    let wild = |s: &str| s.contains(['*', '?', '[']);
-    let mut parts = path.split(['/', '\\']);
-    // A pattern could also stand for `proc`, unless it is only a file name in the current folder.
-    let first = parts.clone().find(|p| !p.is_empty()).unwrap_or("");
-    let first_is_wild = wild(first) && first != path;
-    ["/??", "\\??"].iter().any(|s| path.contains(s)) || parts.any(|p| p == "proc") || first_is_wild
+    let folders = folders(path);
+    let first = folders.first().copied().unwrap_or("");
+    let from_top = path.starts_with(['/', '\\']);
+    ["/??", "\\??"].iter().any(|s| path.contains(s))
+        || (first == "proc" && (from_top || folders.len() > 1))
+        // A pattern that could stand for it.
+        || (from_top && first.contains(['*', '?', '[']))
+}
+
+/// The folders and the file in a path, without `.` and `..`.
+fn folders(path: &str) -> Vec<&str> {
+    let mut folders = vec![];
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => drop(folders.pop()),
+            _ => folders.push(part),
+        }
+    }
+    folders
 }
 
 /// Could this tool bring in text from another computer?
@@ -386,6 +400,10 @@ fn is_local(part: &[String], powershell: bool) -> bool {
     PROGRAMS.contains(&program)
         && !(powershell && rest.iter().any(|w| place(w)))
         && match program {
+            // From there, `/proc` has other names.
+            "cd" | "set-location" => {
+                !rest.iter().any(|w| w.starts_with(['/', '\\']) && folders(w).is_empty())
+            }
             "find" => !rest.iter().any(|w| w.starts_with("-exec") || w.starts_with("-ok")),
             "make" => !rest.iter().any(|w| w.starts_with('-') || w.contains('=')),
             "rg" => !rest.iter().any(|w| w.starts_with("--pre") || w.starts_with("--hostname-bin")),
@@ -414,6 +432,9 @@ mod tests {
         assert!(!reads_outside("ToolSearch", &json!({"query": "select:TaskCreate,Monitor"})));
         assert!(reads_outside("ToolSearch", &json!({"query": "select:Monitor,mcp__x__y"})));
         assert!(reads_outside("ToolSearch", &json!({"query": "issues"})));
+        assert!(!reads_outside("Read", &json!({"file_path": "/home/me/src/proc/mod.rs"})));
+        assert!(!reads_outside("Glob", &json!({"pattern": "**/*.rs"})));
+        assert!(!reads_outside("Grep", &json!({"pattern": "//", "path": "src"})));
         assert!(!reads_outside("TaskCreate", &json!({"subject": "plan"})));
         assert!(!reads_outside("Write", &json!({"file_path": "C:\\a.js", "content": "// a comment"})));
         for path in [
@@ -446,7 +467,8 @@ mod tests {
             "grep -E '\\d+$' notes.txt | sort | uniq -c",
             "sed -n '10,40p' src/main.rs",
             "find . -name '*.rs'",
-            "ls *.rs src/*/mod.rs",
+            "ls *.rs src/*/mod.rs */Cargo.toml",
+            "cat src/proc/mod.rs /home/me/app/src/proc/mod.rs",
             "echo \"a b\" > out.txt",
             "> 'out file' echo a >> log 2>&1 | wc -l > /dev/null",
             "make test",
@@ -519,6 +541,10 @@ mod tests {
             "cd /proc && cat sys/x",
             "cd /; cat proc/sys/x",
             "cat /pro?/sys/x",
+            "cat /./pro?/sys/x",
+            "cat /a/../pro?/sys/x",
+            "cd /; cat ./pro?/sys/x",
+            "cd /..; cat ./pro?/sys/x",
             "cat /\"\"/evil.example/s/a",
             "cat \\\\\\\\evil.example\\\\s\\\\a",
             "grep -rf//evil.example/s/a x",

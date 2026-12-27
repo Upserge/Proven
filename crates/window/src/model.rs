@@ -762,15 +762,15 @@ impl Model {
             return self.remove(id, now);
         }
         (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
-        // A chat that ended before anything was said in it is forgotten too. Its notes say why it ended.
-        if c.items.is_empty() || c.items.iter().any(|i| !matches!(i, Item::Note(_))) {
+        if c.items.iter().any(|i| !matches!(i, Item::Note(_))) {
             if c.draft.is_empty() {
                 return self.remove(id, now);
             }
             // What the person is typing stays, and starts a new chat when it is sent.
             c.items.clear();
-            c.note(GONE);
         }
+        // A chat that ended before anything was said in it is forgotten too. Its notes say why it ended.
+        c.note(GONE);
     }
 
     /// Puts what was said earlier above what is here.
@@ -858,7 +858,9 @@ impl Model {
         if let (Why::Start(id), GONE) = (&why, problem.as_str()) {
             // It was deleted, or it ended before anything was said in it. The person still wants an answer
             // to what they wrote, so it goes on as a new chat, which says that Claude knows nothing.
-            if self.get(*id).is_some_and(|c| c.saved.take().is_some()) {
+            if let Some(c) = self.get(*id).filter(|c| c.saved.is_some()) {
+                // What is here is all there is, so nothing that is saved later may replace it.
+                (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
                 return self.start(*id);
             }
         }

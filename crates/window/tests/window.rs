@@ -1032,7 +1032,11 @@ fn a_chat_that_failed_before_anything_was_said_keeps_the_reason() {
     t.answer(id, Err(GONE));
     let c = t.m.chat().unwrap();
     assert!(c.saved.is_none() && t.m.problem.is_none());
-    assert!(matches!(t.items(), [Item::Note(n)] if n.contains("code 1")), "{:?}", t.items());
+    assert!(
+        matches!(t.items(), [Item::Note(n), Item::Note(gone)] if n.contains("code 1") && gone == GONE),
+        "{:?}",
+        t.items()
+    );
 }
 
 #[test]
@@ -1053,4 +1057,28 @@ fn a_deleted_chat_is_asked_for_again_when_a_start_is_refused() {
     t.answer(id, Err(GONE));
     let c = t.m.chat().unwrap();
     assert_eq!((c.saved, c.draft.as_str()), (None, "go on"));
+}
+
+#[test]
+fn what_is_here_of_a_deleted_chat_stays_when_the_person_goes_on() {
+    let mut t = with_saved();
+    t.event(9, started(5));
+    t.event(9, Event::Said { text: "old".into() });
+    t.event(9, Event::Ended { code: Some(0) });
+    t.m.open(5, t.now);
+    let (entries, _) = t.asks();
+    assert!(t.m.say("go on"));
+    let (id, _) = t.asks();
+    t.answer(entries, Err(GONE));
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Err(GONE));
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Start { chat: None, .. }));
+    t.answer(id, Ok(Reply::Started { thread: 10, chat: Some(71) }));
+    t.asks();
+    t.event(10, Event::Said { text: "go on".into() });
+    t.event(10, Event::TurnEnded { ok: true, reason: String::new() });
+    assert!(t.m.out.is_empty(), "what is saved does not replace it");
+    assert!(t.items().contains(&Item::Said("old".into())));
 }

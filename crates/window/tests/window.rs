@@ -464,9 +464,7 @@ fn a_chat_that_ends_before_its_start_is_answered_can_go_on() {
         assert!(t.m.say("hello"));
         let (id, _) = t.asks();
         t.answer(id, Ok(Reply::Look(look(true))));
-        let (id, r) = t.asks();
-        // The chat that nothing was said in is not kept.
-        assert!(matches!(r, Request::Start { chat: None, .. }));
+        let (id, _) = t.asks();
         t.event(thread, started());
         t.event(thread, Event::Ended { code: Some(1) });
         t.answer(id, Ok(Reply::Started { thread, chat: Some(70) }));
@@ -527,66 +525,6 @@ fn a_chat_that_could_not_be_saved_says_so_when_it_goes_on() {
     t.answer(id, Ok(Reply::Look(look(true))));
     assert!(matches!(t.asks().1, Request::Start { chat: None, .. }));
     assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.contains("could not be saved")));
-}
-
-#[test]
-fn only_a_chat_without_a_word_in_it_loses_its_number() {
-    let next = |t: &mut Test| {
-        t.event(t.m.chat().unwrap().thread.unwrap(), Event::Ended { code: Some(1) });
-        t.m.say("hello");
-        let (id, _) = t.asks();
-        t.answer(id, Ok(Reply::Look(look(true))));
-        let (id, r) = t.asks();
-        let Request::Start { chat, .. } = r else { panic!("{r:?}") };
-        (id, chat)
-    };
-    // The answer comes before any event, and "hello" is refused.
-    let mut t = Test::new();
-    t.m.say("hello");
-    let (id, _) = t.asks();
-    t.answer(id, Ok(Reply::Look(look(true))));
-    let (id, _) = t.asks();
-    t.answer(id, Ok(Reply::Started { thread: 7, chat: Some(70) }));
-    let (id, _) = t.asks();
-    t.answer(id, Err("not running"));
-    assert_eq!(next(&mut t).1, None);
-    // One that goes on from its saved text keeps its number, although nothing was said since.
-    let mut t = Test::running();
-    let (id, chat) = next(&mut t);
-    assert_eq!(chat, Some(70));
-    t.answer(id, Ok(Reply::Started { thread: 8, chat: Some(70) }));
-    let (id, _) = t.asks();
-    t.answer(id, Err("not running"));
-    let started = Event::Started {
-        folder: "/work/app".into(),
-        program: String::new(),
-        chat: Some(70),
-        resume: None,
-        findings: vec![],
-    };
-    t.event(8, started.clone());
-    assert_eq!(next(&mut t).1, Some(70));
-    // Another window began it, so this one cannot know what was said before.
-    let mut t = Test::new();
-    t.event(9, started);
-    t.m.select(t.m.chats.last().unwrap().id, t.now);
-    assert_eq!(next(&mut t).1, Some(70));
-    // Something was said, but this window missed it.
-    for by_state in [true, false] {
-        let mut t = Test::new();
-        t.m.say("hello");
-        let (id, _) = t.asks();
-        t.answer(id, Ok(Reply::Look(look(true))));
-        let (id, _) = t.asks();
-        t.answer(id, Ok(Reply::Started { thread: 7, chat: Some(70) }));
-        t.m.out.clear();
-        t.event(7, Event::Ready {});
-        t.event += 3;
-        if by_state {
-            t.state(vec![thread(vec![])]);
-        }
-        assert_eq!(next(&mut t).1, Some(70));
-    }
 }
 
 #[test]

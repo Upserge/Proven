@@ -796,8 +796,8 @@ impl Model {
                 }
                 self.remove(id, now);
             }
-            (Why::Notes(notes::Why::List(request)), Reply::Notes(all)) => {
-                self.problem = self.notes.listed(request, all, now).or(self.problem.take());
+            (Why::Notes(notes::Why::List(folder)), Reply::Notes(all)) => {
+                self.problem = self.notes.listed(&folder, all, now).or(self.problem.take());
                 self.pass_on();
             }
             (Why::Notes(why), _) => self.on_notes(|n| n.done(why, now)),

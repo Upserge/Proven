@@ -1365,15 +1365,27 @@ fn a_question_that_was_hidden_has_only_just_come_up() {
 }
 
 #[test]
-fn only_the_newest_request_for_notes_counts() {
-    let mut t = Test::running();
-    t.m.open_notes(t.now);
-    let (first, _) = t.asks();
-    t.m.close_notes(t.now);
-    t.m.open_notes(t.now);
-    let (second, _) = t.asks();
-    t.answer(first, Ok(Reply::Notes(vec![note(1, NoteStatus::Waiting, None)])));
-    assert!(!t.m.notes.loaded(), "it can be out of date");
-    t.answer(second, Ok(Reply::Notes(vec![note(2, NoteStatus::Waiting, None)])));
-    assert_eq!(t.asked_about(), Some((2, 1)));
+fn there_is_one_request_for_notes_at_a_time() {
+    for refused in [false, true] {
+        let mut t = Test::running();
+        t.m.open_notes(t.now);
+        let (first, _) = t.asks();
+        t.m.close_notes(t.now);
+        t.m.open_notes(t.now);
+        assert!(t.m.out.is_empty());
+        t.now += SETTLE;
+        t.answer(first, if refused { Err("Still busy.") } else { Ok(Reply::Notes(vec![])) });
+        assert!(!t.m.may_change_notes(t.now), "the answer can be from before the page was opened");
+        t.lists(vec![note(2, NoteStatus::Waiting, None)]);
+        assert_eq!(t.asked_about(), Some((2, 1)));
+        assert!(!t.m.notes.failing() && t.m.may_change_notes(t.now + SETTLE));
+        // Nobody looks when the answer comes, and later somebody does.
+        t.state(vec![]);
+        let (id, _) = t.asks();
+        t.m.close_notes(t.now);
+        t.answer(id, Ok(Reply::Notes(vec![])));
+        t.m.open_notes(t.now);
+        assert!(!t.m.notes.loaded());
+        t.lists(vec![]);
+    }
 }

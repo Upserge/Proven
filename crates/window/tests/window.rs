@@ -1365,14 +1365,15 @@ fn a_question_that_was_hidden_has_only_just_come_up() {
 }
 
 #[test]
-fn notes_opened_twice_work_when_one_request_is_refused() {
+fn only_the_newest_request_for_notes_counts() {
     let mut t = Test::running();
     t.m.open_notes(t.now);
     let (first, _) = t.asks();
     t.m.close_notes(t.now);
     t.m.open_notes(t.now);
     let (second, _) = t.asks();
-    t.answer(second, Err("Still busy with earlier requests. Try again."));
     t.answer(first, Ok(Reply::Notes(vec![note(1, NoteStatus::Waiting, None)])));
-    assert!(!t.m.notes.failing() && t.m.may_change_notes(t.now + SETTLE));
+    assert!(!t.m.notes.loaded(), "it can be out of date");
+    t.answer(second, Ok(Reply::Notes(vec![note(2, NoteStatus::Waiting, None)])));
+    assert_eq!(t.asked_about(), Some((2, 1)));
 }

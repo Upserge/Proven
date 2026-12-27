@@ -8,8 +8,8 @@ use std::time::Instant;
 /// Why something was asked, to know what its answer means.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Why {
-    /// All notes of this folder.
-    List(String),
+    /// All notes of the folder, and which request this is. Only the answer to the newest counts.
+    List(u64),
     /// Approving or deleting one.
     Change,
     /// Keeping what the person wrote for this folder.
@@ -31,7 +31,9 @@ struct Page {
     folder: String,
     /// `None` until the first answer.
     all: Option<Vec<Note>>,
-    /// A list was asked for and is not here yet, and something changed after that.
+    /// The number of the last request for a list.
+    request: u64,
+    /// That list is not here yet, and something changed after that.
     asked: bool,
     again: bool,
     /// The last list was refused, so what is here may be old.
@@ -50,6 +52,8 @@ struct Page {
 pub struct Notes {
     page: Option<Page>,
     writing: HashMap<String, Writing>,
+    /// How many lists were asked for.
+    lists: u64,
     /// Goes up when what is written changes in another way than by typing.
     pub given_back: u64,
     pub out: Vec<(Request, Why)>,
@@ -64,6 +68,7 @@ impl Notes {
         self.page = Some(Page {
             folder: folder.to_owned(),
             all: None,
+            request: 0,
             asked: false,
             again: false,
             failed: false,
@@ -97,9 +102,9 @@ impl Notes {
             if p.asked {
                 p.again = true;
             } else {
-                (p.asked, p.failed) = (true, false);
-                let folder = p.folder.clone();
-                self.out.push((Request::Notes { folder: folder.clone() }, Why::List(folder)));
+                self.lists += 1;
+                (p.asked, p.failed, p.request) = (true, false, self.lists);
+                self.out.push((Request::Notes { folder: p.folder.clone() }, Why::List(p.request)));
             }
         }
     }
@@ -282,8 +287,8 @@ impl Notes {
     /// It was refused, or there will be no answer.
     pub fn failed(&mut self, why: Why, now: Instant) {
         match why {
-            Why::List(folder) => {
-                if let Some(p) = self.page.as_mut().filter(|p| p.folder == folder) {
+            Why::List(request) => {
+                if let Some(p) = self.page.as_mut().filter(|p| p.request == request) {
                     (p.asked, p.again, p.failed) = (false, false, true);
                 }
             }
@@ -298,10 +303,10 @@ impl Notes {
     }
 
     /// Returns something that the person should know.
-    pub fn listed(&mut self, folder: &str, all: Vec<Note>, now: Instant) -> Option<String> {
+    pub fn listed(&mut self, request: u64, all: Vec<Note>, now: Instant) -> Option<String> {
         let before = self.waiting().map(|(n, _)| n.clone());
-        let p = self.page.as_mut().filter(|p| p.folder == folder)?;
-        (p.all, p.asked, p.failed) = (Some(all), false, false);
+        let p = self.page.as_mut().filter(|p| p.request == request)?;
+        (p.all, p.asked) = (Some(all), false);
         if std::mem::take(&mut p.again) {
             self.ask();
         }

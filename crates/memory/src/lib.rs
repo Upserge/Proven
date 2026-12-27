@@ -272,7 +272,9 @@ impl Memory {
     }
 
     /// The person rejects or deletes a fact. Its text and that of the versions it replaced are erased,
-    /// also where they wait or were replaced under another number. Chats that already have it are told that it no longer holds.
+    /// also where they were replaced under another number. Another chat's question with the same text is
+    /// answered too; one with an older text still waits. Chats that already have it are told that it no
+    /// longer holds.
     /// `shown` is the status the person saw: if a chat corrected the fact in the meantime, nothing happens
     /// and the person has to look again, because the correction would stay in use. After a storage error,
     /// call it again to finish the erasing.
@@ -290,14 +292,17 @@ impl Memory {
                 return Err(Error::Changed);
             }
             // The same text can also wait for the person again, or be in the past of another fact. Saying no
-            // to a waiting fact leaves that past alone.
+            // to a waiting fact leaves that past alone. A question with an older text of this fact is not
+            // what the person said no to, so it stays.
             let copies: Vec<Fact> = {
                 let mut q = c.tx.prepare(&format!(
                     "WITH RECURSIVE old(id) AS (
                          VALUES (?1) UNION SELECT f.id FROM facts f JOIN old ON f.replaced_by = old.id)
                      {} WHERE project = ?2 AND status IN ('waiting', 'replaced') AND id <> ?1
-                     AND (id IN old OR (text IN (SELECT text FROM facts WHERE id IN old)
-                                        AND (status = 'waiting' OR ?3)))",
+                     AND (id IN old
+                          OR (status = 'waiting' AND text = (SELECT text FROM facts WHERE id = ?1))
+                          OR (status = 'replaced' AND ?3
+                              AND text IN (SELECT text FROM facts WHERE id IN old)))",
                     store::FACT
                 ))?;
                 let rows = q.query_map(

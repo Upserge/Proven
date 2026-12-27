@@ -258,6 +258,28 @@ fn saying_no_keeps_the_past_of_other_facts() {
 }
 
 #[test]
+fn saying_no_answers_only_what_was_shown() {
+    let f = Folder::new();
+    let mut m = f.open();
+    read_web(&mut m, A);
+    read_web(&mut m, B);
+    m.save(A, "Port is 80", None).unwrap();
+    m.save(A, "Port is 81", Some(1)).unwrap();
+    assert_eq!(m.save(B, "Port is 80", None), Ok(Saved::Waits(3)));
+    m.remove(10, 2, Status::Waiting).unwrap();
+    let left: Vec<_> = m.list(10).unwrap().into_iter().filter_map(|f| Some((f.id, f.text?))).collect();
+    assert_eq!(left, [(3, "Port is 80".to_string())]);
+
+    // A correction back to an older text outlives the wrong fact.
+    m.approve(10, 3, None).unwrap();
+    m.save_for_person(10, "Port is 82", Some(3)).unwrap();
+    assert_eq!(m.save(B, "Port is 80", Some(4)), Ok(Saved::Waits(5)));
+    m.remove(10, 4, Status::InUse).unwrap();
+    m.approve(10, 5, None).unwrap();
+    assert!(hear(&mut m, A).contains("Port is 80"));
+}
+
+#[test]
 fn a_shortened_chat_still_hears_corrections() {
     let f = Folder::new();
     let mut m = f.open();
@@ -332,7 +354,10 @@ fn removed_facts_are_erased_and_withdrawn() {
     read_web(&mut m, A);
     m.save(A, "Codeword heron", None).unwrap();
     m.remove(10, 6, Status::InUse).unwrap();
-    assert!(!f.contains("heron") && !f.contains("finch"));
+    assert!(!f.contains("finch"));
+    // The question with the older text is still the person's to answer. A no erases that too.
+    m.remove(10, 7, Status::Waiting).unwrap();
+    assert!(!f.contains("heron"));
     assert_eq!(m.approve(10, 7, None), Err(Error::NoSuchFact));
     assert!(m.list(10).unwrap().iter().all(|f| f.text.is_none()));
 }

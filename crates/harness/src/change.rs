@@ -23,9 +23,11 @@ const LETTERS: usize = 1000;
 pub fn change(result: &Value) -> Option<String> {
     let file = result.get("filePath")?.as_str()?;
     let parts = result.get("structuredPatch")?.as_array()?;
-    // For a file that is too long to compare, it says nothing about the lines.
+    // With no lines the file is the same as before, or too long to compare. Then what it was is not there.
     let create = result.get("type").and_then(Value::as_str) == Some("create");
-    if parts.is_empty() && !create {
+    let text = |k: &str| result.get(k).and_then(Value::as_str);
+    let same = text("content").is_some() && text("content") == text("originalFile");
+    if parts.is_empty() && !create && !same {
         return None;
     }
     let mut all = Lines::default();
@@ -56,8 +58,10 @@ pub fn asked(tool: &str, input: &Value) -> Option<String> {
         }
         "Write" => (text("file_path")?, "", text("content")?, "Claude did not say what was there before"),
         "NotebookEdit" => {
-            let new = text("new_source").unwrap_or_default();
-            (text("notebook_path")?, "", new, "One cell. Claude did not say what was there before")
+            let gone = text("edit_mode") == Some("delete");
+            let new = text("new_source").filter(|_| !gone).unwrap_or_default();
+            let cell = "One cell. Claude did not say what was there before";
+            (text("notebook_path")?, "", new, if gone { "One cell was deleted" } else { cell })
         }
         _ => return None,
     };
@@ -150,5 +154,10 @@ mod tests {
         assert!(asked("NotebookEdit", &cell).unwrap().starts_with("+1 -0 /n.ipynb\n"));
         let long = json!({"type":"update","filePath":"/a","structuredPatch":[],"originalFile":null});
         assert_eq!(change(&long), None);
+        let same =
+            json!({"type":"update","filePath":"/a","structuredPatch":[],"originalFile":"x","content":"x"});
+        assert_eq!(change(&same).unwrap(), "+0 -0 /a");
+        let gone = json!({"notebook_path":"/n","cell_id":"1","new_source":"x","edit_mode":"delete"});
+        assert!(asked("NotebookEdit", &gone).unwrap().ends_with("One cell was deleted"));
     }
 }

@@ -369,6 +369,108 @@ def facts.step
     then ok (f, facts.Action.Give { fact })
     else ok (f, facts.Action.Refuse)
 
+/-- [proven_core::history::History]
+    Source: 'crates/core/src/history.rs', lines 4:0-9:1
+    Visibility: public -/
+structure history.History where
+  running : pairs.Pairs
+  deleted : pairs.Pairs
+
+/-- [proven_core::history::Event]
+    Source: 'crates/core/src/history.rs', lines 11:0-20:1
+    Visibility: public -/
+@[discriminant isize]
+inductive history.Event where
+| Begin : Std.U64 → Std.U64 → history.Event
+| Save : Std.U64 → Std.U64 → history.Event
+| End : Std.U64 → Std.U64 → history.Event
+| UserDelete : Std.U64 → history.Event
+
+/-- [proven_core::history::SavePermit]
+    Source: 'crates/core/src/history.rs', lines 23:0-26:1
+    Visibility: public -/
+structure history.SavePermit where
+  chat : Std.U64
+  thread : Std.U64
+
+/-- [proven_core::history::{proven_core::history::SavePermit}::chat]:
+    Source: 'crates/core/src/history.rs', lines 29:4-31:5
+    Visibility: public -/
+def history.SavePermit.impl.chat
+  (self : history.SavePermit) : Result Std.U64 := do
+  ok self.chat
+
+/-- [proven_core::history::{proven_core::history::SavePermit}::thread]:
+    Source: 'crates/core/src/history.rs', lines 32:4-34:5
+    Visibility: public -/
+def history.SavePermit.impl.thread
+  (self : history.SavePermit) : Result Std.U64 := do
+  ok self.thread
+
+/-- [proven_core::history::DeletePermit]
+    Source: 'crates/core/src/history.rs', lines 38:0-40:1
+    Visibility: public -/
+structure history.DeletePermit where
+  chat : Std.U64
+
+/-- [proven_core::history::{proven_core::history::DeletePermit}::chat]:
+    Source: 'crates/core/src/history.rs', lines 43:4-45:5
+    Visibility: public -/
+def history.DeletePermit.impl.chat
+  (self : history.DeletePermit) : Result Std.U64 := do
+  ok self.chat
+
+/-- [proven_core::history::Action]
+    Source: 'crates/core/src/history.rs', lines 48:0-53:1
+    Visibility: public -/
+@[discriminant isize]
+inductive history.Action where
+| Nothing : history.Action
+| Save : history.SavePermit → history.Action
+| Delete : history.DeletePermit → history.Action
+| Refuse : history.Action
+
+/-- [proven_core::history::new]:
+    Source: 'crates/core/src/history.rs', lines 55:0-57:1
+    Visibility: public -/
+def history.new : Result history.History := do
+  ok { running := pairs.Pairs.Nil, deleted := pairs.Pairs.Nil }
+
+/-- [proven_core::history::step]:
+    Source: 'crates/core/src/history.rs', lines 59:0-90:1
+    Visibility: public -/
+def history.step
+  (h : history.History) (e : history.Event) :
+  Result (history.History × history.Action)
+  := do
+  match e with
+  | history.Event.Begin chat thread =>
+    let b ← pairs.has_first h.deleted chat
+    if b
+    then ok (h, history.Action.Refuse)
+    else
+      let b1 ← pairs.has_first h.running chat
+      if b1
+      then ok (h, history.Action.Refuse)
+      else
+        let p ← pairs.add h.running chat thread
+        ok ({ h with running := p }, history.Action.Nothing)
+  | history.Event.Save chat thread =>
+    let b ← pairs.has h.running chat thread
+    if b
+    then ok (h, history.Action.Save { chat, thread })
+    else ok (h, history.Action.Refuse)
+  | history.Event.End chat thread =>
+    let p ← pairs.remove h.running chat thread
+    ok ({ h with running := p }, history.Action.Nothing)
+  | history.Event.UserDelete chat =>
+    let b ← pairs.has_first h.running chat
+    if b
+    then ok (h, history.Action.Refuse)
+    else
+      let p ← pairs.add h.deleted chat chat
+      ok ({ h with deleted := p }, history.Action.Delete { chat })
+
 /-- [proven_core::memory::Grants]
     Source: 'crates/core/src/memory.rs', lines 4:0-7:1
     Visibility: public -/

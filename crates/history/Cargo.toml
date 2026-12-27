@@ -5,12 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+proven-core = { path = "../core" }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "functions"] }
 serde_json = "1"
 unicode-normalization = "0.1"
 
 [dev-dependencies]
-proven-core = { path = "../core" }
 proven-harness = { path = "../harness" }
 testkit = { path = "../testkit" }
 

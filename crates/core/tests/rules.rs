@@ -2,7 +2,7 @@
 //! Lean proves the rules about the source. This would catch a compiler or translation mistake.
 //! Each expected answer is worked out from the whole history, not from the core's own state.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use proven_core::{approval, chats, facts, memory, project};
+use proven_core::{approval, chats, facts, history, memory, project};
 
 struct Rng(u64);
 impl Rng {
@@ -205,4 +205,54 @@ fn facts_reach_chats() {
         }
     });
     assert!(given > 10_000 && replaced > 1_000, "the test must reach these decisions");
+}
+
+#[test]
+fn saving_and_deleting() {
+    use history::{step, Action, Event as E};
+    let mut permits = [0, 0];
+    sequences(|r| {
+        let mut g = history::new();
+        let (mut running, mut deleted) = (std::collections::HashMap::new(), std::collections::HashSet::new());
+        for _ in 0..40 {
+            let (kind, chat, thread) = (r.below(10), r.below(3), r.below(3));
+            let e = match kind {
+                0..=2 => E::Begin { chat, thread },
+                3..=5 => E::Save { chat, thread },
+                6..=8 => E::End { chat, thread },
+                _ => E::UserDelete { chat },
+            };
+            let free = !running.contains_key(&chat);
+            let mine = running.get(&chat) == Some(&thread);
+            let (g2, a) = step(g, e);
+            g = g2;
+            match kind {
+                0..=2 => {
+                    let ok = free && !deleted.contains(&chat);
+                    assert_eq!(matches!(a, Action::Nothing), ok);
+                    if ok {
+                        running.insert(chat, thread);
+                    }
+                }
+                3..=5 => {
+                    let got = matches!(&a, Action::Save(p) if p.chat() == chat && p.thread() == thread);
+                    assert_eq!(got, mine);
+                    assert!(!got || !deleted.contains(&chat));
+                    permits[0] += u32::from(got);
+                }
+                6..=8 if mine => drop(running.remove(&chat)),
+                6..=8 => {}
+                _ => {
+                    assert_eq!(matches!(&a, Action::Delete(p) if p.chat() == chat), free);
+                    if free {
+                        deleted.insert(chat);
+                        permits[1] += 1;
+                    }
+                }
+            }
+            assert!(!matches!(a, Action::Save(_)) || (3..=5).contains(&kind));
+            assert!(!matches!(a, Action::Delete(_)) || kind == 9);
+        }
+    });
+    assert!(permits.iter().all(|n| *n > 10_000), "the test must reach both permits");
 }

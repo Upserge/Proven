@@ -4,7 +4,8 @@ use rusqlite::functions::FunctionFlags;
 use rusqlite::Connection;
 use std::path::Path;
 use std::time::Duration;
-use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+pub use unicode_normalization::char::is_combining_mark as is_mark;
+use unicode_normalization::UnicodeNormalization;
 
 /// Raise this and add a step in `open` when the tables change.
 const VERSION: i64 = 1;
@@ -55,13 +56,28 @@ CREATE TRIGGER entries_changed AFTER UPDATE OF text ON entries BEGIN
 END;
 ";
 
-/// Text without capitals and accents, for comparing.
+/// Text without capitals and accents, for comparing. In scripts such as Hindi the marks are kept,
+/// because there they make a different word.
 pub fn fold(s: &str) -> String {
     if s.is_ascii() {
         return s.to_ascii_lowercase();
     }
-    // Put together again at the end, so that a Korean syllable counts as one letter.
-    s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).nfc().collect()
+    let mut accents = false;
+    let plain = s.nfd().filter(|c| {
+        if is_mark(*c) {
+            // The last ones only choose between two ways to draw a symbol.
+            return !accents && !matches!(*c, '\u{FE00}'..='\u{FE0F}');
+        }
+        // Latin, Greek and Cyrillic, with the letters that have accents built in, and then Hebrew and
+        // Arabic, where the marks are vowels that are usually left out.
+        accents = matches!(*c as u32, 0x41..=0x52F | 0x1E00..=0x1FFF | 0x590..=0x6FF | 0x750..=0x77F
+            | 0x8A0..=0x8FF);
+        true
+    });
+    // Put together again at the end, so that a Korean syllable counts as one letter. Greek has a second
+    // small sigma for the ends of words.
+    let small = plain.flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c });
+    small.nfc().collect()
 }
 
 pub fn open(path: &Path) -> Result<Connection> {

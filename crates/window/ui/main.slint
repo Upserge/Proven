@@ -5,6 +5,8 @@ export enum Kind { said, text, large, heading, quote, code, tool, note }
 export struct Row {
     kind: Kind,
     words: styled-text,
+    // The same words for a screen reader.
+    plain: string,
     // The language of code, or the name of a tool.
     label: string,
     // A tool: what it is doing, and how that went.
@@ -47,6 +49,7 @@ component Press inherits Rectangle {
     opacity: enabled ? 1 : 0.45;
     background: strong ? Look.accent : touch.has-hover && enabled ? Look.hover : quiet ? transparent : Look.raised;
     label := Text {
+        accessible-role: none; // The button says it.
         text: root.text;
         color: strong ? white : Look.ink;
         font-size: 13px;
@@ -98,6 +101,8 @@ component RowView inherits Rectangle {
                     if part.label != "": Text { text: part.label; font-size: 11px; color: Look.faint; }
                     Words {
                         text: part.words;
+                        accessible-role: text;
+                        accessible-label: part.plain;
                         default-font-size: part.kind == Kind.large ? 21px : part.kind == Kind.heading ? 17px
                             : part.kind == Kind.code || part.kind == Kind.note ? 13px : 15px;
                         default-font-family: part.kind == Kind.code ? Look.mono : "";
@@ -120,9 +125,9 @@ component RowView inherits Rectangle {
                 padding-left: 12px;
                 padding-right: 12px;
                 spacing: 8px;
-                Text { text: part.label; font-size: 13px; font-weight: 600; color: Look.ink; vertical-alignment: center; }
-                Text { text: part.detail; font-size: 13px; color: Look.faint; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                Text { text: part.outcome; font-size: 12px; color: Look.faint; vertical-alignment: center; }
+                Text { accessible-role: none; text: part.label; font-size: 13px; font-weight: 600; color: Look.ink; vertical-alignment: center; }
+                Text { accessible-role: none; text: part.detail; font-size: 13px; color: Look.faint; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                Text { accessible-role: none; text: part.outcome; font-size: 12px; color: Look.faint; vertical-alignment: center; }
             }
             area := TouchArea { mouse-cursor: pointer; clicked => { root.open-tool(part.item); } }
         }
@@ -234,11 +239,11 @@ export component Main inherits Window {
                             padding-left: 10px;
                             padding-right: 10px;
                             alignment: center;
-                            Text { text: c.title; font-size: 13px; color: Look.ink; overflow: elide; }
+                            Text { accessible-role: none; text: c.title; font-size: 13px; color: Look.ink; overflow: elide; }
                             HorizontalLayout {
                                 spacing: 6px;
-                                Text { text: c.folder; font-size: 11px; color: Look.faint; overflow: elide; horizontal-stretch: 1; }
-                                Text { text: c.status; font-size: 11px; color: c.waiting ? Look.accent : Look.faint; }
+                                Text { accessible-role: none; text: c.folder; font-size: 11px; color: Look.faint; overflow: elide; horizontal-stretch: 1; }
+                                Text { accessible-role: none; text: c.status; font-size: 11px; color: c.waiting ? Look.accent : Look.faint; }
                             }
                         }
                     }
@@ -394,7 +399,7 @@ export component Main inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            Text { text: "Scroll to the end to read all of it."; opacity: read ? 0 : 1; color: Look.faint; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                            Text { text: "Scroll to the end to read all of it."; visible: !read; color: Look.faint; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
                             Press { text: "Deny"; clicked => { root.answer(card, false); box.focus(); } }
                             Press { text: "Allow"; strong: true; enabled: may-allow && read; clicked => { root.answer(card, true); box.focus(); } }
                         }

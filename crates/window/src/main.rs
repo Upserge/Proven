@@ -469,18 +469,18 @@ fn bold(s: &str) -> StyledText {
 }
 
 fn rows(i: usize, item: &Item) -> Vec<Row> {
-    let row = |kind, words| Row { kind, words, item: i as i32, ..Row::default() };
-    let plain = |kind, s: &str| row(kind, StyledText::from_plain_text(s));
+    let row = |kind, words, s: &str| Row { kind, words, plain: s.into(), item: i as i32, ..Row::default() };
+    let plain = |kind, s: &str| row(kind, StyledText::from_plain_text(s), s);
     match item {
         Item::Said(s) => vec![plain(Kind::Said, s)],
         Item::Note(s) => vec![plain(Kind::Note, s)],
         Item::Reply { text, .. } => blocks(text)
             .into_iter()
             .map(|b| match b {
-                Block::Text(s) => row(Kind::Text, words(&s)),
-                Block::Heading(1 | 2, s) => row(Kind::Large, bold(&s)),
-                Block::Heading(_, s) => row(Kind::Heading, bold(&s)),
-                Block::Quote(s) => row(Kind::Quote, words(&s)),
+                Block::Text(s) => row(Kind::Text, words(&s), &s),
+                Block::Heading(1 | 2, s) => row(Kind::Large, bold(&s), &s),
+                Block::Heading(_, s) => row(Kind::Heading, bold(&s), &s),
+                Block::Quote(s) => row(Kind::Quote, words(&s), &s),
                 Block::Code { language, text } => Row { label: language.into(), ..plain(Kind::Code, &text) },
             })
             .collect(),

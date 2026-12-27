@@ -564,6 +564,42 @@ fn only_a_chat_without_a_word_in_it_loses_its_number() {
         resume: None,
         findings: vec![],
     };
-    t.event(8, started);
+    t.event(8, started.clone());
     assert_eq!(next(&mut t).1, Some(70));
+    // Another window began it, so this one cannot know what was said before.
+    let mut t = Test::new();
+    t.event(9, started);
+    t.m.select(t.m.chats.last().unwrap().id, t.now);
+    assert_eq!(next(&mut t).1, Some(70));
+    // Something was said, but this window missed it.
+    for by_state in [true, false] {
+        let mut t = Test::new();
+        t.m.say("hello");
+        let (id, _) = t.asks();
+        t.answer(id, Ok(Reply::Look(look(true))));
+        let (id, _) = t.asks();
+        t.answer(id, Ok(Reply::Started { thread: 7, chat: Some(70) }));
+        t.m.out.clear();
+        t.event(7, Event::Ready {});
+        t.event += 3;
+        if by_state {
+            t.state(vec![thread(vec![])]);
+        }
+        assert_eq!(next(&mut t).1, Some(70));
+    }
+}
+
+#[test]
+fn a_reply_that_claude_will_not_remember_is_said_so() {
+    let mut t = Test::new();
+    t.event(7, Event::Text { text: "a reply".into() });
+    t.event(7, Event::Ended { code: Some(0) });
+    t.m.select(t.m.chats.last().unwrap().id, t.now);
+    let id = t.m.selected.unwrap();
+    t.m.chats.iter_mut().find(|c| c.id == id).unwrap().folder = "/work/app".into();
+    t.m.say("more");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    assert!(matches!(t.asks().1, Request::Start { chat: None, .. }));
+    assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.contains("could not be saved")));
 }

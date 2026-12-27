@@ -39,7 +39,7 @@ pub struct Chat {
     pub folder: String,
     /// Its number in the chat history, by which it can go on after it ended.
     pub saved: Option<u64>,
-    /// It is new and nothing was said in it. Such a chat is not kept after it ends.
+    /// This window began it, and certainly nothing was said in it. Such a chat is not kept after it ends.
     unsaid: bool,
     pub items: Vec<Item>,
     pub status: Status,
@@ -417,6 +417,7 @@ impl Model {
         for c in self.chats.iter_mut().filter(|c| c.thread.is_some()) {
             c.version += 1;
             c.over = true;
+            c.unsaid = false;
             c.note("Some of what happened here is not shown, because this window fell behind.");
         }
     }
@@ -439,6 +440,11 @@ impl Model {
                     c.saved = chat.or(c.saved);
                 }
             }
+            (Why::Say(id, _), _) => {
+                if let Some(c) = self.get(id) {
+                    c.unsaid = false;
+                }
+            }
             _ => {}
         }
     }
@@ -447,7 +453,7 @@ impl Model {
         let Some(c) = self.get(id) else { return };
         let (folder, chat) = (c.folder.clone(), c.saved);
         c.unsaid = chat.is_none();
-        if chat.is_none() && c.items.iter().any(|i| matches!(i, Item::Said(_))) {
+        if chat.is_none() && c.items.iter().any(|i| !matches!(i, Item::Note(_))) {
             c.note("This chat could not be saved, so Claude does not know what is above.");
         }
         self.out.push((Request::Start { folder, chat, model: None }, Why::Start(id)));
@@ -463,10 +469,14 @@ impl Model {
         let Some(c) = self.get(id) else { return };
         c.starting = false;
         if let Some(e) = early {
+            c.unsaid &= e.items.iter().all(|i| matches!(i, Item::Note(_)));
             c.items.extend(e.items);
             (c.cards, c.since, c.status, c.over) = (e.cards, now, e.status, e.over);
-            (c.saved, c.unsaid) = (e.saved.or(c.saved), e.unsaid);
             (c.thread, c.latest) = (e.thread, e.latest);
+            // If it has ended and nothing was said, there is no such chat any more.
+            if c.thread.is_some() || !c.unsaid {
+                c.saved = e.saved.or(c.saved);
+            }
         } else if c.latest != Some(thread) {
             (c.thread, c.latest) = (Some(thread), Some(thread));
             c.status = Status::Starting;
@@ -500,7 +510,7 @@ impl Model {
         let known = self.chats.iter().find(|c| c.thread == Some(thread)).map(|c| c.id);
         let id = known.unwrap_or_else(|| match &e {
             // A chat that goes on after it ended stays one chat.
-            Event::Started { chat, resume, .. } => {
+            Event::Started { chat, .. } => {
                 let same = |c: &&mut Chat| c.thread.is_none() && chat.is_some() && c.saved == *chat;
                 match self.chats.iter_mut().find(same) {
                     Some(c) => {
@@ -508,13 +518,7 @@ impl Model {
                         c.status = Status::Starting;
                         c.id
                     }
-                    None => {
-                        let id = self.add(String::new(), Some(thread), now);
-                        if let Some(c) = self.get(id) {
-                            c.unsaid = resume.is_none();
-                        }
-                        id
-                    }
+                    None => self.add(String::new(), Some(thread), now),
                 }
             }
             _ => {
@@ -539,7 +543,6 @@ impl Model {
             Event::Loaded { .. } => {}
             Event::Said { text } => {
                 c.working();
-                c.unsaid = false;
                 c.items.push(Item::Said(text));
             }
             Event::Text { text } => {
@@ -614,12 +617,16 @@ impl Model {
             // Numbers never go down, so this is another process that was given the same process number.
             self.another();
         }
+        let missed = s.number > self.last;
         self.last = s.number;
         self.halted = if s.stopped { self.halted.or(Some(now)) } else { None };
         self.stopped = s.stopped;
         self.trusted = s.trusted;
         self.trouble = s.trouble;
         for c in &mut self.chats {
+            if c.thread.is_some() && missed {
+                c.unsaid = false;
+            }
             if c.thread.is_some_and(|t| !s.threads.iter().any(|x| x.thread == t)) {
                 c.version += 1;
                 c.stopped();
@@ -664,6 +671,7 @@ impl Model {
 
 impl Chat {
     fn working(&mut self) {
+        self.unsaid = false;
         if self.cards.is_empty() {
             self.status = Status::Working;
         }

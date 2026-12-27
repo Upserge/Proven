@@ -1,6 +1,6 @@
 //! Input from outside: nothing may crash, and only a complete tool request may become a card.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use proven_harness::protocol::{parse, Incoming};
+use proven_harness::protocol::{parse, Incoming, Read};
 use proven_harness::{locate, text, trust};
 
 fn random(seed: &mut u64) -> u64 {
@@ -47,6 +47,18 @@ fn only_a_complete_request_is_a_card() {
     ] {
         assert!(!matches!(parse(&bad), Incoming::ToolRequest { .. }), "{bad}");
     }
+}
+
+#[test]
+fn the_room_is_that_of_the_model_that_answered() {
+    let read = |model: &str| Read { model: model.into(), tokens: 1 };
+    let all =
+        [("small-1".into(), 5), ("big-2[1m]".into(), 9), ("big-2".into(), 7), ("dated-3-20260101".into(), 8)];
+    for (model, room) in [("small-1", Some(5)), ("big-2", Some(9)), ("dated-3", Some(8)), ("new", None)] {
+        assert_eq!(read(model).room(&all), room, "{model}");
+    }
+    // One without a name is not known to be any of them.
+    assert_eq!(read("new").room(&[(String::new(), 5), ("[1m]".into(), 5)]), None);
 }
 
 #[test]

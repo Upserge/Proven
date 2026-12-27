@@ -133,8 +133,9 @@ fn full_conversation() {
     s.say(r#"DO {"find": "marmalade"}"#);
     assert_eq!(turn(&s, &rx, false).1, "found");
 
-    // It says how things are after every turn, and the effort can change in between.
-    let context = |u| matches!(u, Update::Context { used, most } if used > 0 && used < most);
+    // After every turn the app knows how full the conversation is, and the effort can change in between.
+    // The stand-in counts 10 tokens and then 5.
+    let context = |u| matches!(u, Update::Context { used: 15, most } if most >= 200_000);
     while !context(next(&rx)) {}
     assert!(s.set_effort("low"));
     while !matches!(next(&rx), Update::Effort(e) if e == "low") {}

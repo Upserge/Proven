@@ -219,6 +219,8 @@ struct State {
     asked: Vec<Asked>,
     /// For each tool in use that edits files: what it will have changed.
     edits: HashMap<String, String>,
+    /// The newest answer of the model service, and how long it is.
+    read: Option<(protocol::Read, u64)>,
     /// Lines for `claude`. `None` once closed.
     out: Option<Sender<String>>,
 }
@@ -378,10 +380,7 @@ impl Shared {
                     None => {}
                 }
             }
-            Incoming::Response { request, context, effort, .. } if request == ABOUT => {
-                if let Some((used, most)) = context {
-                    self.tell(Update::Context { used, most });
-                }
+            Incoming::Response { request, effort, .. } if request == ABOUT => {
                 if let Some(effort) = effort {
                     self.tell(Update::Effort(effort));
                 }
@@ -417,13 +416,30 @@ impl Shared {
                     }
                 }
             }
-            Incoming::Compacted => self.tell(Update::Compacted),
-            Incoming::TurnEnded { session, ok, reason } => {
+            Incoming::Compacted => {
+                lock(&self.state).read = None;
+                self.tell(Update::Compacted);
+            }
+            Incoming::Counted(read) => lock(&self.state).read = Some((read, 0)),
+            Incoming::Written(n) => {
+                if let Some((_, written)) = &mut lock(&self.state).read {
+                    *written = n;
+                }
+            }
+            Incoming::TurnEnded { session, ok, reason, room } => {
                 self.tell(Update::TurnEnded { session, ok, reason });
+                let mut s = lock(&self.state);
                 // A command can have changed the effort too.
-                let s = lock(&self.state);
-                s.send(&protocol::context(ABOUT));
                 s.send(&protocol::applied(ABOUT));
+                // `claude` can also be asked for this, but then it sends much to the model service (seen with
+                // 2.1.128 and 2.1.358).
+                let context = s.read.take().and_then(|(read, written)| {
+                    Some((read.tokens.saturating_add(written), read.room(&room)?))
+                });
+                drop(s);
+                if let Some((used, most)) = context.filter(|(used, _)| *used > 0) {
+                    self.tell(Update::Context { used, most });
+                }
             }
             Incoming::Garbage => {
                 lock(&self.state).decide(Event::Unknown);
@@ -587,6 +603,7 @@ impl Session {
                 next_ask: 0,
                 asked: Vec::new(),
                 edits: HashMap::new(),
+                read: None,
                 out: Some(out),
             }),
             family: Mutex::new(family),

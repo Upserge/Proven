@@ -1872,8 +1872,12 @@ fn the_effort_is_what_claude_says_while_it_runs() {
     assert_eq!(effort(&t), Some(Medium), "not yet");
     says(&mut t, Some(Low), None);
     assert_eq!((effort(&t), t.m.chat().unwrap().context), (Some(Low), Some((5, 10))));
+    // Another window chose this one last, so the chat goes on with it.
+    says(&mut t, Some(High), None);
+    t.event(7, Event::ContextLost {});
+    assert_eq!(t.m.chat().unwrap().context, None);
     t.event(7, Event::Ended { code: None });
-    assert_eq!(effort(&t), Some(Low), "it goes on like that");
+    assert_eq!(effort(&t), Some(High), "it goes on like that");
 }
 
 #[test]

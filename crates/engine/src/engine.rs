@@ -986,6 +986,7 @@ impl Engine {
                 if before.as_ref().is_some_and(|b| *b != session) {
                     // This is what "/clear" does.
                     cleared = true;
+                    all.now(thread, |t| t.context = None);
                     all.emit(thread, Event::ContextLost {});
                 }
                 if let Some(c) = chat {
@@ -1019,7 +1020,10 @@ impl Engine {
             }
             Update::ToolDone { call, ok, result } => Event::ToolDone { call, ok, result },
             Update::Changed { call, change } => Event::Changed { call, change },
-            Update::Compacted => Event::ContextLost {},
+            Update::Compacted => {
+                all.now(thread, |t| t.context = None);
+                Event::ContextLost {}
+            }
             // These say how things are now, so they are part of the state and not of what happened.
             Update::Context { used, most } => return all.now(thread, |t| t.context = Some((used, most))),
             Update::Effort(name) => return all.now(thread, |t| t.effort = Effort::read(&name)),

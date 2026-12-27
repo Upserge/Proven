@@ -634,7 +634,7 @@ export component Main inherits Window {
                                         alignment: LayoutAlignment.start;
                                         spacing: 10px;
                                         for n[i] in Look.names: ThemePress {
-                                            width: min(116px, (min(640px, root.width - side - 40px) - 40px) / 5);
+                                            width: min(116px, (min(640px, root.width - side - 40px) - 54px) / 5);
                                             theme: i;
                                             on: root.theme == i;
                                             clicked => { root.set-theme(i); }
@@ -1039,8 +1039,9 @@ export component Main inherits Window {
                     padding: 5px;
                     spacing: 5px;
                     list-of-choices := Choices {
-                        tight: root.height < 560px;
                         of: menu;
+                        // The longest one. What the others say below each choice matters.
+                        tight: menu == "model" && root.height < 560px;
                         items: menu == "folder" ? folders
                             : menu == "model" ? models
                             : menu == "mode" ? modes

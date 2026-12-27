@@ -211,7 +211,9 @@ impl Chat {
 
     fn stopped(&mut self) {
         self.over = true;
-        (self.thread, self.doing) = (None, None);
+        // The next `claude` does not remember it, and the person was shown this one.
+        self.effort = self.doing.take().or(self.effort);
+        self.thread = None;
         self.cards.clear();
         self.starting = false;
         self.status = Status::Idle;
@@ -1547,6 +1549,7 @@ impl Model {
             }
             Event::ContextLost {} => {
                 c.over = true;
+                c.context = None;
                 c.note("Claude no longer has the full conversation above. It was cleared or summarised.");
             }
             Event::Unknown { what } => {

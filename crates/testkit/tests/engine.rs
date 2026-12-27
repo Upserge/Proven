@@ -348,6 +348,9 @@ fn windows_know_how_full_a_chat_is_and_how_much_claude_thinks() {
     w.say(t, r#"limits {"rateLimitType":"five_hour","utilization":0.9,"resetsAt":7}"#);
     until(&mut w, &|s| s.limits.len() == 2 && s.limits[&Span::FiveHours] == limit(90, 7));
     assert_eq!(p.window().state().threads[0].effort, Some(Effort::Low), "a new window knows it too");
+    // What was counted before says nothing about a summary.
+    w.say(t, "compact");
+    until(&mut w, &|s| s.threads[0].context.is_none());
 }
 
 /// What the person decided is kept in the app's own folder, which Claude must not change unseen.

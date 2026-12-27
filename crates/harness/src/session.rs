@@ -2,7 +2,7 @@
 use crate::locate;
 use crate::process::Family;
 use crate::protocol::{self, Incoming};
-use crate::text::{line, reveal};
+use crate::text::{line, reveal, short};
 use proven_core::approval::{self, Action, Approval, Event, Gate};
 use proven_core::project::StartPermit;
 use serde_json::{Map, Value};
@@ -12,12 +12,14 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A longer line than this ends the session instead of filling memory.
 const MAX_LINE: u64 = 256 * 1024 * 1024;
 /// Longer error lines are shown in parts.
 const MAX_COMPLAINT: u64 = 4096;
+/// Characters shown of what a tool returned.
+const MAX_RESULT: usize = 2000;
 const HELLO: &str = "proven-hello";
 const STOP: &str = "proven-stop";
 
@@ -48,11 +50,27 @@ pub enum Update {
         card: u64,
         tool: String,
         details: String,
+        /// The matching `Tool`. Empty if claude did not say.
+        call: String,
     },
     /// This card can no longer be answered.
     CardGone {
         card: u64,
     },
+    /// claude is using a tool, whether or not it asks first. Only for showing and recording.
+    Tool {
+        call: String,
+        tool: String,
+        details: String,
+    },
+    ToolDone {
+        call: String,
+        ok: bool,
+        /// The start of what came back, safe to show.
+        result: String,
+    },
+    /// claude replaced the conversation so far with a summary.
+    Compacted,
     TurnEnded {
         session: String,
         ok: bool,
@@ -99,6 +117,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A tool's input, safe to show.
+fn pretty(input: &Value) -> String {
+    reveal(&serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()))
+}
+
 impl State {
     fn decide(&mut self, e: Event) -> Action {
         let Some(gate) = self.gate.take() else { return Action::Nothing };
@@ -107,11 +130,9 @@ impl State {
         action
     }
 
-    fn send(&self, v: &Value) {
-        if let Some(out) = &self.out {
-            // A failed send means the program has ended, which the reader reports.
-            let _ = out.send(v.to_string());
-        }
+    /// Returns false if the program has ended or is closing. The reader reports that too.
+    fn send(&self, v: &Value) -> bool {
+        self.out.as_ref().is_some_and(|out| out.send(v.to_string()).is_ok())
     }
 
     fn number(&mut self, request: &str) -> u64 {
@@ -148,9 +169,8 @@ impl Shared {
 
     fn handle(&self, message: &str) {
         match protocol::parse(message) {
-            Incoming::ToolRequest { request, tool, input } => {
-                let details = Value::Object(input.clone());
-                let details = serde_json::to_string_pretty(&details).unwrap_or_else(|_| details.to_string());
+            Incoming::ToolRequest { request, tool, input, call } => {
+                let details = pretty(&Value::Object(input.clone()));
                 let mut s = lock(&self.state);
                 let id = s.number(&request);
                 let gone = s.drop_cards(Some(id));
@@ -160,7 +180,7 @@ impl Shared {
                 s.decide(Event::Request { id, card });
                 drop(s);
                 gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
-                self.tell(Update::Card { card, tool: line(&tool), details: reveal(&details) });
+                self.tell(Update::Card { card, tool: line(&tool), details, call: line(&call) });
             }
             Incoming::RequestCancelled { request } => {
                 let mut s = lock(&self.state);
@@ -182,6 +202,19 @@ impl Shared {
             }
             Incoming::Init { session, version, mode } => self.tell(Update::Loaded { session, version, mode }),
             Incoming::Text(t) => self.tell(Update::Text(reveal(&t))),
+            Incoming::Tools(calls) => {
+                for c in calls {
+                    let details = pretty(&c.input);
+                    self.tell(Update::Tool { call: line(&c.call), tool: line(&c.tool), details });
+                }
+            }
+            Incoming::ToolsDone(done) => {
+                for d in done {
+                    let result = reveal(&short(&d.result, MAX_RESULT));
+                    self.tell(Update::ToolDone { call: line(&d.call), ok: d.ok, result });
+                }
+            }
+            Incoming::Compacted => self.tell(Update::Compacted),
             Incoming::TurnEnded { session, ok, reason } => {
                 self.tell(Update::TurnEnded { session, ok, reason })
             }
@@ -193,6 +226,14 @@ impl Shared {
         }
     }
 
+    /// Waits up to two seconds. The family is free in between, so that `end` and `owns` never wait.
+    fn wait_until(&self, done: impl Fn(&mut Family) -> bool) {
+        let until = Instant::now() + Duration::from_secs(2);
+        while !done(&mut lock(&self.family)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn ended(&self, complaints: &Receiver<()>) {
         let mut s = lock(&self.state);
         s.decide(Event::Crash);
@@ -200,7 +241,11 @@ impl Shared {
         let gone = s.drop_cards(None);
         drop(s);
         gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
-        let code = lock(&self.family).finish(Duration::from_secs(2));
+        // A moment to end by itself, then the order to end, then a moment for Windows to carry that out.
+        self.wait_until(Family::ended);
+        lock(&self.family).kill();
+        self.wait_until(|f| f.empty());
+        let code = lock(&self.family).finish();
         // The reason for a failed start is often the last thing written, so let it arrive first.
         let _ = complaints.recv_timeout(Duration::from_millis(500));
         self.tell(Update::Ended { code });
@@ -308,8 +353,9 @@ impl Session {
         Ok(me)
     }
 
-    pub fn say(&self, text: &str) {
-        lock(&self.shared.state).send(&protocol::user(text));
+    /// Returns false if it is too late to say anything.
+    pub fn say(&self, text: &str) -> bool {
+        lock(&self.shared.state).send(&protocol::user(text))
     }
 
     /// The person pressed Allow on this card. Returns false if the card was no longer valid.
@@ -342,6 +388,16 @@ impl Session {
         lock(&self.shared.state).send(&protocol::interrupt(STOP));
     }
 
+    /// End `claude` and everything it started. `Update::Ended` follows.
+    pub fn end(&self) {
+        lock(&self.shared.family).kill();
+    }
+
+    /// Is this process `claude`, or something it started? "Yes" when that cannot be found out.
+    pub fn owns(&self, pid: u32) -> bool {
+        lock(&self.shared.family).owns(pid)
+    }
+
     /// Let `claude` finish writing its transcript and end by itself.
     pub fn close(&self) {
         lock(&self.shared.state).out = None;
@@ -350,6 +406,6 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        lock(&self.shared.family).kill();
+        self.end();
     }
 }

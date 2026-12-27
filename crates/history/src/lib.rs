@@ -11,7 +11,7 @@ pub use claude::Claude;
 use claude::Session;
 use proven_core::history::{self as rules, Action, DeletePermit, Event as Ask, SavePermit};
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -261,6 +261,8 @@ pub struct History {
     /// `None` only while a decision is being made. If that were ever interrupted, every later decision
     /// comes out as a refusal.
     rules: Option<rules::History>,
+    /// Chats that the core let go but the database could not delete. `catch_up` tries again.
+    unfinished: Vec<i64>,
 }
 
 fn decide(rules: &mut Option<rules::History>, ask: Ask) -> Action {
@@ -326,6 +328,7 @@ impl History {
             claude,
             running: HashMap::new(),
             rules: Some(rules::new()),
+            unfinished: Vec::new(),
         })
     }
 
@@ -632,8 +635,10 @@ impl History {
             let ids = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
             Ok(ids)
         };
-        let (deleted, kept) =
+        let (mut deleted, mut kept) =
             (ids("SELECT id FROM chats WHERE deleted")?, ids("SELECT id FROM chats WHERE NOT deleted")?);
+        kept.retain(|id| !self.unfinished.contains(id));
+        deleted.extend(&self.unfinished);
         let mut problems = Vec::new();
         for id in deleted {
             problems.extend(self.erase(id).map_or_else(|e| vec![e.0], |d| d.left));
@@ -646,21 +651,22 @@ impl History {
 
     /// The person asked to delete this chat, now or before the app was closed.
     fn erase(&mut self, chat: i64) -> Result<Deleted> {
-        match decide(&mut self.rules, Ask::UserDelete { chat: chat as u64 }) {
-            Action::Delete(permit) => self.erase_with(permit),
-            _ => Err(Error("This chat is still running.".into())),
+        // Waits for its turn to write first, because the core never takes a deletion back.
+        let t = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Action::Delete(permit) = decide(&mut self.rules, Ask::UserDelete { chat: chat as u64 }) else {
+            return Err(Error("This chat is still running.".into()));
+        };
+        self.unfinished.retain(|c| *c != chat);
+        if let Err(e) = wipe(t, &permit) {
+            self.unfinished.push(chat);
+            return Err(e);
         }
+        self.remove_files(permit)
     }
 
-    /// The only place that deletes a chat. It uses up a permit, which only the proven core can make.
-    /// First the text goes, then the files, and then the last trace.
-    fn erase_with(&mut self, permit: DeletePermit) -> Result<Deleted> {
+    /// Removes the files of a chat whose text is gone, and then the last trace of it.
+    fn remove_files(&mut self, permit: DeletePermit) -> Result<Deleted> {
         let chat = permit.chat() as i64;
-        let t = self.db.transaction()?;
-        t.execute("UPDATE chats SET title = '', folder = '', deleted = 1 WHERE id = ?", [chat])?;
-        t.execute("DELETE FROM entries WHERE chat = ?", [chat])?;
-        t.execute("UPDATE sessions SET folder = '' WHERE chat = ?", [chat])?;
-        t.commit()?;
         let mut left = Vec::new();
         let mut paths = vec![self.kept(chat), self.working(chat)];
         for s in self.sessions(chat)? {
@@ -741,6 +747,15 @@ impl History {
         }
         Ok(())
     }
+}
+
+/// The only place that deletes the text of a chat. The permit can only come from the proven core.
+fn wipe(t: Transaction, permit: &DeletePermit) -> Result<()> {
+    let chat = permit.chat() as i64;
+    t.execute("UPDATE chats SET title = '', folder = '', deleted = 1 WHERE id = ?", [chat])?;
+    t.execute("DELETE FROM entries WHERE chat = ?", [chat])?;
+    t.execute("UPDATE sessions SET folder = '' WHERE chat = ?", [chat])?;
+    Ok(t.commit()?)
 }
 
 fn gone() -> Error {

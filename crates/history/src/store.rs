@@ -56,8 +56,8 @@ CREATE TRIGGER entries_changed AFTER UPDATE OF text ON entries BEGIN
 END;
 ";
 
-/// Text without capitals and accents, for comparing. In other scripts the marks are kept, because
-/// there they make a different word.
+/// Text without capitals and accents, for comparing. In scripts such as Hindi the marks are kept,
+/// because there they make a different word.
 pub fn fold(s: &str) -> String {
     if s.is_ascii() {
         return s.to_ascii_lowercase();
@@ -65,10 +65,13 @@ pub fn fold(s: &str) -> String {
     let mut accents = false;
     let plain = s.nfd().filter(|c| {
         if is_mark(*c) {
-            return !accents;
+            // The last ones only choose between two ways to draw a symbol.
+            return !accents && !matches!(*c, '\u{FE00}'..='\u{FE0F}');
         }
-        // Latin, Greek and Cyrillic, with the Latin and Greek letters that have accents built in.
-        accents = matches!(*c as u32, 0x41..=0x52F | 0x1E00..=0x1FFF);
+        // Latin, Greek and Cyrillic, with the letters that have accents built in, and then Hebrew and
+        // Arabic, where the marks are vowels that are usually left out.
+        accents = matches!(*c as u32, 0x41..=0x52F | 0x1E00..=0x1FFF | 0x590..=0x6FF | 0x750..=0x77F
+            | 0x8A0..=0x8FF);
         true
     });
     // Put together again at the end, so that a Korean syllable counts as one letter. Greek has a second

@@ -134,7 +134,7 @@ fn searches() {
         1,
         S1,
         "Größe of the PARSER table",
-        "It is \"40\" wide, 100% sure_thing 한국 Καλημέρα κόσμος всё हिन्दी ガラス",
+        "It is \"40\" wide, 100% sure_thing 한국 Καλημέρα κόσμος всё हिन्दी ガラス مُحَمَّد أحمد שָׁלוֹם ❤",
     );
     let b = talk(&mut h, 2, S2, "日本語のテキスト", "Hello there");
     let ids = |h: &History, q: &str| h.search(q, 10).unwrap().iter().map(|f| f.chat.id).collect::<Vec<_>>();
@@ -156,6 +156,11 @@ fn searches() {
         "ΚΌΣΜΟΣ",
         "हिन्दी",
         "ガラス",
+        "محمد",
+        "احمد",
+        "أحمد",
+        "שלום",
+        "❤\u{FE0F}",
     ] {
         let want: &[ChatId] = if q == "grosse OR" { &[] } else { &[a] };
         assert_eq!(ids(&h, q), want, "{q}");
@@ -350,6 +355,31 @@ fn a_chat_that_could_not_be_saved_can_still_be_deleted_and_reopened() {
     let c = end(&mut h, 2, S2);
     assert!(h.delete(c).unwrap().left.is_empty());
     assert!(!files(&p.0).iter().any(|f| f.to_string_lossy().contains(S2)));
+}
+
+/// A deletion that the database refuses must not leave a chat that is neither there nor gone.
+#[test]
+fn a_deletion_that_fails_can_be_finished() {
+    let p = Place::new("refused");
+    let mut h = p.open();
+    let own = p.transcript(S1, "x");
+    let c = talk(&mut h, 1, S1, "secret", "ok");
+    let other = rusqlite::Connection::open(p.0.join("history/history.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(h.delete(c).is_err());
+    other.execute_batch("ROLLBACK").unwrap();
+    h.begin(2, Some(c), work()).unwrap();
+    h.record(2, E::Ended).unwrap();
+
+    // This time it fails after the core has agreed.
+    let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'no'); END";
+    other.execute_batch(refuse).unwrap();
+    assert!(h.delete(c).is_err());
+    assert!(h.begin(3, Some(c), work()).is_err());
+    assert_eq!(h.catch_up().unwrap().len(), 1);
+    other.execute_batch("DROP TRIGGER refuse").unwrap();
+    assert!(h.catch_up().unwrap().is_empty());
+    assert!(h.chat(c).is_err() && !own.exists());
 }
 
 #[test]

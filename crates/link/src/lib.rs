@@ -14,12 +14,13 @@ pub use client::{connect, open, Lines, OpenError, Receiver, Sender};
 pub use system::{program_folder, Conn, Listener};
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Goes up with every change to the messages. A window only works with a background process of the same
 /// version. `Hello`, `Welcome`, `Request::Quit` and `Answer` must stay readable by every version, so that a
 /// newer window in the same folder can ask an older background process to make way.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The person's private folder for this app. `PROVEN_HOME` replaces it.
 pub fn home() -> Option<PathBuf> {
@@ -49,7 +50,7 @@ pub struct Ask {
 
 /// What the person did. Every request gets exactly one answer. Answers to `Look` and `Start` can come
 /// after answers to later requests, so that a slow disk never holds up a stop. So can the answers about
-/// saved chats, from `Chats` to `DeleteChat`.
+/// saved chats and notes, from `Chats` to `RemoveNote`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
@@ -129,6 +130,34 @@ pub enum Request {
     DeleteChat {
         chat: u64,
     },
+    /// The notes that the chats in this folder share, oldest first. Answered with `Reply::Notes`.
+    Notes {
+        folder: String,
+    },
+    /// The person writes a note, or a better version of note `replaces`. To change one that is waiting,
+    /// use `ApproveNote`. Answered with `Reply::NoteSaved`.
+    SaveNote {
+        folder: String,
+        text: String,
+        replaces: Option<u64>,
+    },
+    /// The person lets the chats have a waiting note. Refused if it changed since it was shown.
+    ApproveNote {
+        folder: String,
+        note: u64,
+        /// As it was shown.
+        replaces: Option<u64>,
+        /// The person's own words, if they changed it first.
+        text: Option<String>,
+    },
+    /// Deletes a note and the older versions of it. Chats that have it are told that it no longer holds.
+    /// Refused if it changed since it was shown.
+    RemoveNote {
+        folder: String,
+        note: u64,
+        /// As it was shown.
+        status: NoteStatus,
+    },
     /// End the background process. Refused while a thread is running.
     Quit {},
     /// This window is closing. Threads carry on.
@@ -152,6 +181,44 @@ pub enum Reply {
     Deleted {
         left: Vec<String>,
     },
+    Notes(Vec<Note>),
+    /// The number of the note that says this now. It can be an older one with the same words.
+    NoteSaved {
+        note: u64,
+    },
+}
+
+/// One thing that the chats in a folder know.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub note: u64,
+    /// Exactly what a chat gets. `None` once it was deleted.
+    pub text: Option<String>,
+    pub from: Author,
+    /// Milliseconds since 1970.
+    pub at: u64,
+    pub status: NoteStatus,
+    /// The note that this one corrects, or would correct.
+    pub replaces: Option<u64>,
+    pub replaced_by: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    Person,
+    /// A saved chat, or `None` if it is not saved any more.
+    Chat(Option<u64>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteStatus {
+    /// Its chat may have read something from the web or a connected tool, so no other chat gets it
+    /// before the person approves it.
+    Waiting,
+    InUse,
+    Replaced,
 }
 
 /// A saved chat.
@@ -241,6 +308,8 @@ pub enum Event {
         resume: Option<String>,
         /// What the folder was allowed to make `claude` do by itself.
         findings: Vec<String>,
+        /// The chat shares notes with the others in this folder.
+        notes: bool,
     },
     Ready {},
     Loaded {
@@ -250,6 +319,10 @@ pub enum Event {
     },
     Said {
         text: String,
+    },
+    /// Notes of this project that `claude` gets with the next `Said`: new ones, and ones that changed.
+    Notes {
+        notes: Vec<u64>,
     },
     /// The next piece of the reply.
     Text {
@@ -318,6 +391,9 @@ pub struct State {
     pub stopped: bool,
     pub trusted: Vec<String>,
     pub threads: Vec<Thread>,
+    /// How many notes wait for the person, for each folder that has any. A new state follows every change
+    /// to a note, so a window that shows them can ask again.
+    pub notes_waiting: BTreeMap<String, u32>,
     /// A problem the person should know about, such as a full disk.
     pub trouble: Option<String>,
 }

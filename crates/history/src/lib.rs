@@ -466,6 +466,32 @@ impl History {
         Ok(id.map(|id| ChatId(id as u64)))
     }
 
+    /// The first thread that ran this chat, and how many did.
+    pub fn threads(&self, id: ChatId) -> Result<Option<(u64, u64)>> {
+        let q = "SELECT min(id), count(*) FROM threads WHERE chat = ?";
+        let (first, runs): (Option<i64>, i64) =
+            self.db.query_row(q, [id.0 as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(first.map(|first| (first as u64, runs as u64)))
+    }
+
+    /// Is every message in the transcripts of this chat one that `known` knows? It is given the ID and the
+    /// text. `claude` can also be used in a terminal with the same chat, even while it is open here.
+    pub fn only_known(&self, id: ChatId, known: &dyn Fn(&str, &str) -> bool) -> Result<bool> {
+        let chat = id.0 as i64;
+        for s in self.sessions(chat)? {
+            let name = format!("{}.jsonl", s.id());
+            // Also our copies, because one of them is used when `claude` has removed its own file.
+            let copies = [self.working(chat).join(&name), self.kept(chat).join(&name)];
+            for f in self.claude.transcript(&s)?.into_iter().chain(copies.into_iter().filter(|p| p.is_file()))
+            {
+                if !claude::only_known(&f, known)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// The newest entries of a chat older than `before`, in the order they happened.
     pub fn entries(&self, id: ChatId, before: Option<u64>, most: u32) -> Result<Vec<Entry>> {
         let mut q = self.db.prepare(

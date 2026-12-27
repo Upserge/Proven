@@ -1,6 +1,6 @@
 //! The whole harness against a program that behaves like `claude` and misbehaves on demand.
 use proven_core::project::{self, Action, Event, StartPermit};
-use proven_harness::session::{Options, Session, Update};
+use proven_harness::session::{Options, Session, Tool, Tools, Update};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
@@ -20,6 +20,9 @@ struct Run {
 
 impl Run {
     fn new() -> Self {
+        Self::with(None)
+    }
+    fn with(tools: Option<std::sync::Arc<Tools>>) -> Self {
         let (tx, rx) = channel();
         let o = Options {
             program: PathBuf::from(env!("CARGO_BIN_EXE_fake-claude")),
@@ -27,6 +30,7 @@ impl Run {
             path: std::env::var_os("PATH").unwrap(),
             resume: None,
             extra: vec![],
+            tools,
         };
         let r = Self { s: Session::start(permit(), &o, tx).unwrap(), rx };
         assert_eq!(r.next(), Update::Ready);
@@ -65,6 +69,48 @@ fn allow_sends_back_exactly_what_the_card_showed() {
         r.allowed().contains(r#"{\"a\":2,\"b\":1,\"command\":\"rm -rf build\"}"#)
             || r.allowed().contains("rm -rf build")
     );
+}
+
+#[test]
+fn only_our_own_tools_are_carried() {
+    let config = std::env::temp_dir().join(format!("proven-tools-{}.json", std::process::id()));
+    let list = vec![Tool { name: "note", description: "d", input: serde_json::json!({"type":"object"}) }];
+    let tools = Tools::new("proven-memory", list, config.clone());
+    assert!(tools.has("mcp__proven-memory__note"));
+    for other in ["note", "mcp__proven-memory__other", "mcp__proven-memory-2__note", "mcp__x__note"] {
+        assert!(!tools.has(other), "{other}");
+    }
+    let r = Run::with(Some(std::sync::Arc::new(tools)));
+    let serve = |message: &str| r.s.say(&format!("serve {message}"));
+    serve(r#"{"method":"initialize","params":{"protocolVersion":"2025-11-25"},"jsonrpc":"2.0","id":0}"#);
+    let answer = r.text();
+    assert!(answer.contains(r#""protocolVersion":"2025-11-25""#) && answer.contains(r#""id":0"#), "{answer}");
+    serve(r#"{"method":"tools/list","jsonrpc":"2.0","id":1}"#);
+    assert!(r.text().contains(r#""name":"note""#));
+    serve(r#"{"method":"notifications/initialized","jsonrpc":"2.0"}"#);
+    r.text();
+    serve(r#"{"method":"tools/call","params":{"name":"other"},"jsonrpc":"2.0","id":2}"#);
+    assert!(r.text().contains("no such tool"));
+    serve(r#"{"method":"brand/new","jsonrpc":"2.0","id":3}"#);
+    assert_eq!(r.next(), Update::Unknown("brand/new".into()));
+    assert!(r.text().contains("Method not found"));
+
+    serve(r#"{"method":"tools/call","params":{"name":"note","arguments":{"a":1}},"jsonrpc":"2.0","id":4}"#);
+    let Update::Asked { ask, tool: "note", input } = r.next() else { panic!("expected a call") };
+    assert_eq!(input, serde_json::json!({"a":1}));
+    assert!(!r.s.reply(ask + 1, "x", false));
+    assert!(r.s.reply(ask, "done", false) && !r.s.reply(ask, "again", false));
+    let answer = r.text();
+    assert!(answer.contains(r#""text":"done""#) && answer.contains(r#""id":4"#), "{answer}");
+    // None of this counts as being allowed to do anything.
+    assert_eq!(r.allowed(), "allowed []");
+    let _ = std::fs::remove_file(config);
+
+    // Without tools of our own, nothing is carried.
+    let r = Run::new();
+    r.s.say(r#"serve {"method":"tools/list","jsonrpc":"2.0","id":1}"#);
+    assert_eq!(r.next(), Update::Unknown("mcp_message".into()));
+    assert!(r.text().contains("does not support"));
 }
 
 #[test]
@@ -258,8 +304,17 @@ fn a_project_cannot_supply_what_claude_runs() {
     let old = std::env::var_os("PATH").unwrap();
     let path =
         std::env::join_paths(std::iter::once(PathBuf::from(".")).chain(std::env::split_paths(&old))).unwrap();
-    let o = Options { program, folder: project.clone(), path, resume: None, extra: vec![] };
-    let _s = Session::start(permit(), &o, tx).unwrap();
+    let o = Options { program, folder: project.clone(), path, resume: None, extra: vec![], tools: None };
+    // On Linux, a program that another test is just starting holds the new file open for a moment.
+    let until = Instant::now() + Duration::from_secs(10);
+    let _s = loop {
+        match Session::start(permit(), &o, tx.clone()) {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            s => break s.unwrap(),
+        }
+    };
     while !matches!(rx.recv_timeout(Duration::from_secs(20)).expect("no end"), Update::Ended { .. }) {}
     assert!(tools.join("started").exists());
     assert!(!project.join("ran").exists());

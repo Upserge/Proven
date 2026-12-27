@@ -86,8 +86,12 @@ fn run() -> Result<(), String> {
 
     let (tx, rx) = channel();
     let (updates, from_claude) = channel();
-    let session = Session::start(permit, &Options { program, folder, path, resume, extra: vec![] }, updates)
-        .map_err(|e| format!("claude did not start: {e}"))?;
+    let session = Session::start(
+        permit,
+        &Options { program, folder, path, resume, extra: vec![], tools: None },
+        updates,
+    )
+    .map_err(|e| format!("claude did not start: {e}"))?;
     let forward = tx.clone();
     std::thread::spawn(move || from_claude.into_iter().all(|u| forward.send(Input::Claude(u)).is_ok()));
     std::thread::spawn(move || {
@@ -162,6 +166,10 @@ fn run() -> Result<(), String> {
                     }
                     Update::Tool { tool, .. } => println!("[Claude is using {}]", text::short(&tool, 60)),
                     Update::ToolDone { .. } => {}
+                    // Only sent when there are tools of our own, and this program has none.
+                    Update::Asked { ask, .. } => {
+                        let _ = session.reply(ask, "This tool is not available.", true);
+                    }
                     Update::Compacted => println!("[claude shortened the conversation]"),
                     Update::TurnEnded { ok, reason, .. } => {
                         println!(

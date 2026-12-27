@@ -17,6 +17,13 @@ pub enum Incoming {
     RequestCancelled {
         request: String,
     },
+    /// `claude` is talking to a tool server that this app said it carries itself. The message inside is
+    /// JSON-RPC, as for any other tool server.
+    ServerMessage {
+        request: String,
+        server: String,
+        message: Value,
+    },
     /// `claude` asked for something we do not support.
     OtherRequest {
         request: String,
@@ -84,6 +91,11 @@ pub fn parse(line: &str) -> Incoming {
             let Some(request) = field(&v, "request_id") else { return Incoming::Garbage };
             let body = v.get("request").unwrap_or(&Value::Null);
             let kind = text(body, "subtype");
+            if let ("mcp_message", Some(server), Some(message)) =
+                (kind.as_str(), field(body, "server_name"), body.get("message").filter(|m| m.is_object()))
+            {
+                return Incoming::ServerMessage { request, server, message: message.clone() };
+            }
             // Anything incomplete is refused, never shown as a half-filled card.
             match (kind.as_str(), field(body, "tool_name"), body.get("input").and_then(Value::as_object)) {
                 ("can_use_tool", Some(tool), Some(input)) => {
@@ -170,8 +182,51 @@ pub fn interrupt(id: &str) -> Value {
     json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}})
 }
 
-pub fn user(text: &str) -> Value {
-    json!({"type":"user","message":{"role":"user","content":text},"parent_tool_use_id":null,"session_id":""})
+/// In the middle of the ID of every message from this app. `claude` writes the ID it is given into its
+/// transcript (seen with 2.1.128, 2.1.352 and 2.1.358), and those it makes up itself have a 4 where this
+/// has the first 8.
+const OURS: &str = "-8a99-8a99-";
+
+/// An ID for a message. No two may be the same.
+pub fn message_id(time: u64, count: u32) -> String {
+    let t = format!("{time:016x}");
+    format!("{}-{}{OURS}{}{count:08x}", &t[..8], &t[8..12], &t[12..])
+}
+
+/// Did this app send the message with this ID?
+pub fn is_ours(id: &str) -> bool {
+    id.get(13..24) == Some(OURS)
+}
+
+/// `before` goes in front as a part of its own, so it cannot be mistaken for the person's words.
+pub fn user(id: &str, before: Option<&str>, text: &str) -> Value {
+    let content = match before {
+        None => Value::from(text),
+        Some(b) => json!([{"type":"text","text":b},{"type":"text","text":text}]),
+    };
+    json!({"type":"user","uuid":id,"message":{"role":"user","content":content},
+        "parent_tool_use_id":null,"session_id":""})
+}
+
+/// Tells `claude` in a file that this app carries this tool server itself. Seen to work with claude
+/// 2.1.128, 2.1.352 and 2.1.358, and to win over a server of the same name in the project.
+pub fn server_config(server: &str) -> Value {
+    json!({"mcpServers":{server:{"type":"sdk","name":server}}})
+}
+
+/// Answers a message to our tool server. `id` is the one inside the message, `null` if it had none.
+pub fn server_result(request: &str, id: &Value, result: Value) -> Value {
+    response(request, json!({"mcp_response":{"jsonrpc":"2.0","id":id,"result":result}}))
+}
+
+pub fn server_error(request: &str, id: &Value) -> Value {
+    let error = json!({"code":-32601,"message":"Method not found"});
+    response(request, json!({"mcp_response":{"jsonrpc":"2.0","id":id,"error":error}}))
+}
+
+/// What one of our tools says.
+pub fn tool_result(text: &str, failed: bool) -> Value {
+    json!({"content":[{"type":"text","text":text}],"isError":failed})
 }
 
 fn response(request: &str, body: Value) -> Value {

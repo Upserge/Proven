@@ -17,6 +17,7 @@ proven-core = { path = "../core" }
 proven-harness = { path = "../harness" }
 proven-history = { path = "../history" }
 proven-link = { path = "../link" }
+proven-memory = { path = "../memory" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 

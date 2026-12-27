@@ -31,6 +31,12 @@ fn press(card: &str) -> String {
     }
 }
 
+/// A message to the tool server that the app carries.
+fn serve(message: Value) {
+    out(json!({"type":"control_request","request_id":"s1","request":{"subtype":"mcp_message",
+        "server_name":"proven-memory","message":message}}));
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -73,7 +79,10 @@ fn main() {
                 say(&format!("answer {} {}", r["request_id"].as_str().unwrap(), r));
             }
             Some("user") => {
-                let text = v["message"]["content"].as_str().unwrap();
+                let content = &v["message"]["content"];
+                // What this app puts in front of the person's words is a part of its own.
+                let before = content[0]["text"].as_str().unwrap_or_default();
+                let text = content.as_str().or(content[1]["text"].as_str()).unwrap();
                 let (what, rest) = text.split_once(' ').unwrap_or((text, ""));
                 match what {
                     "ask" => ask("r1", rest),
@@ -121,6 +130,23 @@ fn main() {
                             .spawn()
                             .unwrap();
                         say(&format!("child {}", c.id()));
+                    }
+                    "before" => say(&format!("before {before}")),
+                    // Calls a tool that the app carries itself.
+                    "call" => {
+                        let (tool, input) = rest.split_once(' ').unwrap();
+                        let input: Value = serde_json::from_str(input).unwrap();
+                        let name = format!("mcp__proven-memory__{tool}");
+                        out(json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[
+                            {"type":"tool_use","id":"m1","name":name,"input":input}]}}));
+                        serve(json!({"method":"tools/call","params":{"name":tool,"arguments":input},
+                            "jsonrpc":"2.0","id":2}));
+                    }
+                    "serve" => serve(serde_json::from_str(rest).unwrap()),
+                    "fetch" => {
+                        out(json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[
+                            {"type":"tool_use","id":"w1","name":"WebFetch","input":{"url":"http://x"}}]}}));
+                        say("fetched");
                     }
                     "args" => say(&format!("args {}", args.join(" "))),
                     "pid" => say(&format!("pid {}", std::process::id())),

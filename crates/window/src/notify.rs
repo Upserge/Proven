@@ -4,7 +4,7 @@
 /// Shows a notification that replaces the last one about the same chat. A press on it calls `pressed`.
 #[cfg(windows)]
 pub fn notify(
-    chat: u64,
+    chat: &str,
     title: &str,
     text: &str,
     pressed: impl Fn() + Send + 'static,
@@ -20,7 +20,7 @@ pub fn notify(
     let xml = XmlDocument::new()?;
     xml.LoadXml(&HSTRING::from(proven_window::toast::xml(title, text)))?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
-    toast.SetTag(&HSTRING::from(chat.to_string()))?;
+    toast.SetTag(&HSTRING::from(chat))?;
     toast.Activated(&TypedEventHandler::new(move |_, _| {
         pressed();
         Ok(())
@@ -30,7 +30,7 @@ pub fn notify(
 
 #[cfg(not(windows))]
 pub fn notify(
-    _chat: u64,
+    _chat: &str,
     _title: &str,
     _text: &str,
     _pressed: impl Fn() + Send + 'static,

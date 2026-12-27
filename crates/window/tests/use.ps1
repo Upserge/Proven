@@ -191,10 +191,12 @@ try {
   # Claude is done while another window is in front.
   Click 'Message'; Keys 'long{ENTER}'
   $other = Start-Process notepad -PassThru
-  Start-Sleep 12
-  Shot '25-notified'
+  $named = 'HKCU:\Software\Classes\AppUserModelId\Proven'
+  Remove-Item $named -ErrorAction Ignore
+  foreach ($i in 1..60) { if (Test-Path $named) { break }; Start-Sleep 1 }
+  Start-Sleep 1; Shot '25-notified'
   $other.Kill()
-  if (-not (Test-Path 'HKCU:\Software\Classes\AppUserModelId\Proven')) { throw 'No notification was made' }
+  if (-not (Test-Path $named)) { throw 'No notification was made' }
 
   $picture = Get-ChildItem "$here\home\pictures"
   if ($picture.Count -ne 1) { throw "There are $($picture.Count) pasted pictures" }

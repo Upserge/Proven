@@ -608,88 +608,99 @@ export component Main inherits Window {
                             Rectangle { width: 20px; }
                             Press { text: "Close"; clicked => { close-page(); } }
                         }
-                        if page == "settings": VerticalLayout {
-                            vertical-stretch: 0;
-                            max-height: self.preferred-height;
-                            spacing: 8px;
-                            Text { text: "Appearance"; font-weight: 600; color: Look.ink; }
-                            HorizontalLayout {
+                        ScrollView {
+                            vertical-stretch: 1;
+                            content-width: self.visible-width;
+                            content-height: max(self.visible-height, pages.preferred-height);
+                            pages := VerticalLayout {
+                                x: 0;
+                                y: 0;
+                                width: parent.width - 14px;
                                 alignment: LayoutAlignment.start;
-                                spacing: 6px;
-                                for a[i] in ["System", "Light", "Dark"]: LinePress { text: a; on: appearance == i; clicked => { root.set-appearance(i); } }
-                            }
-                            Rectangle { height: 8px; }
-                            Text { text: "Theme"; font-weight: 600; color: Look.ink; }
-                            HorizontalLayout {
-                                alignment: LayoutAlignment.start;
-                                spacing: 10px;
-                                for n[i] in Look.names: ThemePress {
-                                    width: min(116px, (min(640px, root.width - side - 40px) - 40px) / 5);
-                                    theme: i;
-                                    on: root.theme == i;
-                                    clicked => { root.set-theme(i); }
+                                padding-bottom: 16px;
+                                if page == "settings": VerticalLayout {
+                                    vertical-stretch: 0;
+                                    max-height: self.preferred-height;
+                                    spacing: 8px;
+                                    Text { text: "Appearance"; font-weight: 600; color: Look.ink; }
+                                    HorizontalLayout {
+                                        alignment: LayoutAlignment.start;
+                                        spacing: 6px;
+                                        for a[i] in ["System", "Light", "Dark"]: LinePress { text: a; on: appearance == i; clicked => { root.set-appearance(i); } }
+                                    }
+                                    Rectangle { height: 8px; }
+                                    Text { text: "Theme"; font-weight: 600; color: Look.ink; }
+                                    HorizontalLayout {
+                                        alignment: LayoutAlignment.start;
+                                        spacing: 10px;
+                                        for n[i] in Look.names: ThemePress {
+                                            width: min(116px, (min(640px, root.width - side - 40px) - 40px) / 5);
+                                            theme: i;
+                                            on: root.theme == i;
+                                            clicked => { root.set-theme(i); }
+                                        }
+                                    }
+                                    Rectangle { height: 8px; }
+                                    Text { text: "Chats in the sidebar"; font-weight: 600; color: Look.ink; }
+                                    HorizontalLayout {
+                                        alignment: LayoutAlignment.start;
+                                        spacing: 6px;
+                                        LinePress { text: "Newest first"; on: !by-folder; clicked => { root.set-by-folder(false); } }
+                                        LinePress { text: "Grouped by folder"; on: by-folder; clicked => { root.set-by-folder(true); } }
+                                    }
+                                    Rectangle { height: 8px; }
+                                    Text { text: "What Claude does on the way"; font-weight: 600; color: Look.ink; }
+                                    HorizontalLayout {
+                                        alignment: LayoutAlignment.start;
+                                        spacing: 6px;
+                                        for v[i] in ["A line for each step", "Everything", "Only file changes"]: LinePress { text: v; on: root.view == i; clicked => { root.set-view(i); } }
+                                    }
+                                    Rectangle { height: 8px; }
+                                    Text { text: "When Claude is done or needs you, and you are in another window"; font-weight: 600; color: Look.ink; wrap: word-wrap; }
+                                    HorizontalLayout {
+                                        alignment: LayoutAlignment.start;
+                                        spacing: 6px;
+                                        LinePress { text: "Tell me"; on: !quiet; clicked => { root.set-quiet(false); } }
+                                        LinePress { text: "Stay quiet"; on: quiet; clicked => { root.set-quiet(true); } }
+                                    }
+                                }
+                                if page == "shortcuts": VerticalLayout {
+                                    max-height: self.preferred-height;
+                                    for k in [
+                                        { does: "New chat", keys: "Ctrl+N" },
+                                        { does: "Search chats", keys: "Ctrl+K" },
+                                        { does: "Next or previous chat", keys: "Ctrl+Tab, Ctrl+Shift+Tab" },
+                                        { does: "Send", keys: "Enter" },
+                                        { does: "New line", keys: "Shift+Enter" },
+                                        { does: "Stop Claude's reply", keys: "Esc" },
+                                        { does: "Choose the model or the effort", keys: "Ctrl+Shift+I, Ctrl+Shift+E" },
+                                        { does: "Name a file in the folder", keys: "@" },
+                                        { does: "Add a copied picture or file", keys: "Ctrl+V" },
+                                        { does: "Permission mode", keys: "Ctrl+Shift+M" },
+                                        { does: "Show more or less of what Claude does", keys: "Ctrl+O" },
+                                        { does: "Settings", keys: "Ctrl+," },
+                                        { does: "Keyboard shortcuts", keys: "Ctrl+/" },
+                                    ]: HorizontalLayout {
+                                        height: 32px;
+                                        Text { text: k.does; color: Look.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: k.keys; color: Look.faint; vertical-alignment: center; }
+                                    }
+                                }
+                                if page == "about": VerticalLayout {
+                                    max-height: self.preferred-height;
+                                    spacing: 16px;
+                                    Text { text: "Proven"; font-size: 26px; font-weight: 600; color: Look.ink; }
+                                    Text { text: "An independent window for the Claude command line program. It is not made by Anthropic."; wrap: word-wrap; color: Look.ink; }
+                                    Rectangle {
+                                        // Its words follow the computer's colours, whatever was chosen here.
+                                        height: 180px;
+                                        border-radius: 12px;
+                                        background: Look.computer ? #1f1e1d : #ffffff;
+                                        AboutSlint { x: 10px; y: 10px; width: parent.width - 20px; height: 160px; }
+                                    }
                                 }
                             }
-                            Rectangle { height: 8px; }
-                            Text { text: "Chats in the sidebar"; font-weight: 600; color: Look.ink; }
-                            HorizontalLayout {
-                                alignment: LayoutAlignment.start;
-                                spacing: 6px;
-                                LinePress { text: "Newest first"; on: !by-folder; clicked => { root.set-by-folder(false); } }
-                                LinePress { text: "Grouped by folder"; on: by-folder; clicked => { root.set-by-folder(true); } }
-                            }
-                            Rectangle { height: 8px; }
-                            Text { text: "What Claude does on the way"; font-weight: 600; color: Look.ink; }
-                            HorizontalLayout {
-                                alignment: LayoutAlignment.start;
-                                spacing: 6px;
-                                for v[i] in ["A line for each step", "Everything", "Only file changes"]: LinePress { text: v; on: root.view == i; clicked => { root.set-view(i); } }
-                            }
-                            Rectangle { height: 8px; }
-                            Text { text: "When Claude is done or needs you, and you are in another window"; font-weight: 600; color: Look.ink; wrap: word-wrap; }
-                            HorizontalLayout {
-                                alignment: LayoutAlignment.start;
-                                spacing: 6px;
-                                LinePress { text: "Tell me"; on: !quiet; clicked => { root.set-quiet(false); } }
-                                LinePress { text: "Stay quiet"; on: quiet; clicked => { root.set-quiet(true); } }
-                            }
                         }
-                        if page == "shortcuts": VerticalLayout {
-                            max-height: self.preferred-height;
-                            for k in [
-                                { does: "New chat", keys: "Ctrl+N" },
-                                { does: "Search chats", keys: "Ctrl+K" },
-                                { does: "Next or previous chat", keys: "Ctrl+Tab, Ctrl+Shift+Tab" },
-                                { does: "Send", keys: "Enter" },
-                                { does: "New line", keys: "Shift+Enter" },
-                                { does: "Stop Claude's reply", keys: "Esc" },
-                                { does: "Choose the model or the effort", keys: "Ctrl+Shift+I, Ctrl+Shift+E" },
-                                { does: "Name a file in the folder", keys: "@" },
-                                { does: "Add a copied picture or file", keys: "Ctrl+V" },
-                                { does: "Permission mode", keys: "Ctrl+Shift+M" },
-                                { does: "Show more or less of what Claude does", keys: "Ctrl+O" },
-                                { does: "Settings", keys: "Ctrl+," },
-                                { does: "Keyboard shortcuts", keys: "Ctrl+/" },
-                            ]: HorizontalLayout {
-                                height: 32px;
-                                Text { text: k.does; color: Look.ink; vertical-alignment: center; horizontal-stretch: 1; }
-                                Text { text: k.keys; color: Look.faint; vertical-alignment: center; }
-                            }
-                        }
-                        if page == "about": VerticalLayout {
-                            max-height: self.preferred-height;
-                            spacing: 16px;
-                            Text { text: "Proven"; font-size: 26px; font-weight: 600; color: Look.ink; }
-                            Text { text: "An independent window for the Claude command line program. It is not made by Anthropic."; wrap: word-wrap; color: Look.ink; }
-                            Rectangle {
-                                // Its words follow the computer's colours, whatever was chosen here.
-                                height: 180px;
-                                border-radius: 12px;
-                                background: Look.computer ? #1f1e1d : #ffffff;
-                                AboutSlint { x: 10px; y: 10px; width: parent.width - 20px; height: 160px; }
-                            }
-                        }
-                        Rectangle { vertical-stretch: 1; }
                     }
                 }
                 if noting && page == "": SharedNotes {

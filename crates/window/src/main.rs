@@ -382,6 +382,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     let a = Rc::clone(app);
     w.on_set_view(move |i| {
         if let Some(view) = View::ALL.get(i as usize) {
+            a.model.borrow_mut().close_tools();
             a.prefer(|p| p.view = *view);
         }
     });
@@ -1071,8 +1072,10 @@ impl App {
                 Alert::NeedsYou => "Claude needs your answer.",
             };
             let id = c.id;
+            // Another window can have another number for the same chat.
+            let tag = c.saved.map_or_else(|| format!("new-{id}"), |s| s.to_string());
             // Windows may not allow notifications. The sidebar says the same.
-            let _ = notify::notify(id, &c.title(), text, move || {
+            let _ = notify::notify(&tag, &c.title(), text, move || {
                 let _ = slint::invoke_from_event_loop(move || {
                     HERE.with(|h| h.borrow().iter().for_each(|a| a.come_to(id)));
                 });
@@ -1290,9 +1293,13 @@ fn rows(i: usize, item: &Item, view: View) -> Vec<Row> {
                 Block::Code { language, text } => Row { label: language.into(), ..plain(Kind::Code, &text) },
             })
             .collect(),
-        // Something that went wrong or was refused can be the reason for what Claude says.
-        Item::Tool { change: None, allowed, done, open: false, .. }
-            if view == View::Answers && *allowed != Some(false) && !matches!(done, Some((false, _))) =>
+        // Something that went wrong or was refused can be the reason for what Claude says. What was changed is not
+        // always known.
+        Item::Tool { tool, change: None, allowed, done, open: false, .. }
+            if view == View::Answers
+                && !matches!(tool.as_str(), "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
+                && *allowed != Some(false)
+                && !matches!(done, Some((false, _))) =>
         {
             vec![]
         }

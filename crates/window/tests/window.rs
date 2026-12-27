@@ -1518,6 +1518,45 @@ fn several_chats_can_be_deleted_after_one_question() {
     assert_eq!((t.m.picked.take(), t.m.deleting(t.now)), (None, None));
 }
 
+/// The background process refuses more than a few slow requests at once.
+#[test]
+fn many_chats_are_deleted_a_few_at_a_time() {
+    let mut t = Test { m: Model::default(), now: Instant::now(), asked: 0, event: 0 };
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    let chat = |chat| proven_link::Chat { chat, title: "x".into(), folder: "/a".into(), changed: 0 };
+    t.answer(id, Ok(Reply::Chats((1..=20).rev().map(chat).collect())));
+    t.m.pick_some(true);
+    let all: Vec<u64> = t.m.chats.iter().filter(|c| c.saved.is_some()).map(|c| c.id).collect();
+    assert_eq!(all.len(), 20);
+    all.iter().for_each(|id| t.m.pick(*id));
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    let (mut asked, mut done) = (vec![], 0);
+    let send = |t: &mut Test, asked: &mut Vec<u64>| {
+        for (r, why) in std::mem::take(&mut t.m.out) {
+            assert!(matches!(r, Request::DeleteChat { .. }));
+            t.asked += 1;
+            t.m.sent(t.asked, why);
+            asked.push(t.asked);
+        }
+    };
+    send(&mut t, &mut asked);
+    while done < 15 {
+        assert!(asked.len() - done <= 4 && t.m.busy_deleting());
+        t.answer(asked[done], Ok(Reply::Deleted { left: vec![] }));
+        done += 1;
+        send(&mut t, &mut asked);
+    }
+    // The rest is not forgotten when the connection goes.
+    t.m.disconnect();
+    assert!(!t.m.busy_deleting());
+    let left: Vec<_> = t.m.chats.iter().filter(|c| c.saved.is_some()).collect();
+    assert_eq!(left.len(), 5);
+    assert!(left.iter().all(|c| matches!(c.items.last(), Some(Item::Note(_)))));
+}
+
 #[test]
 fn a_chat_in_which_claude_is_busy_is_not_put_away() {
     let mut t = Test::running();
@@ -1544,7 +1583,25 @@ fn the_person_is_told_when_claude_is_done_or_needs_them() {
     assert_eq!(t.m.alerts, []);
     t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
     t.event(7, Event::TurnEnded { ok: false, reason: "tired".into() });
+    assert_eq!(t.m.alerts, [], "what comes before the first state is old");
+    let idle = |status| Thread { status, ..thread(vec![]) };
+    t.state(vec![idle(Status::Idle)]);
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.event(7, Event::TurnEnded { ok: false, reason: "tired".into() });
     assert_eq!(std::mem::take(&mut t.m.alerts), [(id, Alert::Done), (id, Alert::Stopped)]);
+    // It ends by itself, first with nothing to do and then in the middle of something.
+    for (text, alerts) in [(None, vec![]), (Some("go on"), vec![(id, Alert::Stopped)])] {
+        t.state(vec![idle(Status::Idle)]);
+        if let Some(text) = text {
+            t.event(7, Event::Said { text: text.into() });
+        }
+        t.event(7, Event::Ended { code: Some(1) });
+        assert_eq!(std::mem::take(&mut t.m.alerts), alerts);
+    }
+    // The same, when its end was missed.
+    t.state(vec![idle(Status::Working)]);
+    t.state(vec![]);
+    assert_eq!(t.m.alerts, [(id, Alert::Stopped)]);
 }
 
 #[test]

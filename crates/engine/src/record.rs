@@ -2,7 +2,7 @@
 //! One file per thread, one JSON line per event, only ever added to.
 use crate::files::{private_file, private_folder};
 use proven_link::Event;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
@@ -36,21 +36,48 @@ fn folder(home: &Path) -> PathBuf {
     home.join("record")
 }
 
-/// Deletes the records of a chat, before and after the chat itself is deleted. The list is written down
+/// Deletes the records of a chat and the pictures pasted into it, before and after the chat itself is deleted. The list is written down
 /// first, so that a crash in between leaves nothing behind.
 pub struct Removal {
     list: PathBuf,
+    listed: Listed,
+}
+
+/// What the list says is to be removed.
+#[derive(Default, Serialize, Deserialize)]
+struct Listed {
     threads: Vec<u64>,
+    /// Pictures that the person pasted.
+    #[serde(default)]
+    pictures: Vec<PathBuf>,
+}
+
+impl Listed {
+    fn read(list: &[u8]) -> Self {
+        // It used to have only the threads.
+        let old = |_| serde_json::from_slice(list).map(|threads| Self { threads, ..Self::default() });
+        serde_json::from_slice(list).or_else(old).unwrap_or_default()
+    }
 }
 
 impl Removal {
     /// `ours` says whether the history agrees that a thread belongs to the chat. If the history was lost,
     /// its numbers start again, and an old record can name a chat that is not this one.
-    pub fn plan(home: &Path, chat: u64, ours: impl Fn(u64) -> Result<bool, String>) -> Result<Self, String> {
-        Self::write(home, chat, ours).map_err(|e| e.to_string())
+    pub fn plan(
+        home: &Path,
+        chat: u64,
+        pictures: Vec<PathBuf>,
+        ours: impl Fn(u64) -> Result<bool, String>,
+    ) -> Result<Self, String> {
+        Self::write(home, chat, pictures, ours).map_err(|e| e.to_string())
     }
 
-    fn write(home: &Path, chat: u64, ours: impl Fn(u64) -> Result<bool, String>) -> io::Result<Self> {
+    fn write(
+        home: &Path,
+        chat: u64,
+        mut pictures: Vec<PathBuf>,
+        ours: impl Fn(u64) -> Result<bool, String>,
+    ) -> io::Result<Self> {
         let mut threads = Vec::new();
         for f in list(home)? {
             let Some(thread) = named(&f, "jsonl") else { continue };
@@ -73,13 +100,14 @@ impl Removal {
         let list = folder(home).join(format!("{chat}.deleting"));
         private_folder(&folder(home))?;
         // An earlier try may have left some that the history has forgotten since.
-        let earlier: Vec<u64> =
-            std::fs::read(&list).ok().and_then(|l| serde_json::from_slice(&l).ok()).unwrap_or_default();
-        threads.extend(earlier.into_iter().filter(|t| !threads.contains(t)).collect::<Vec<_>>());
+        let earlier = std::fs::read(&list).map(|l| Listed::read(&l)).unwrap_or_default();
+        threads.extend(earlier.threads.into_iter().filter(|t| !threads.contains(t)).collect::<Vec<_>>());
+        pictures.extend(earlier.pictures);
+        let listed = Listed { threads, pictures };
         let mut f = private_file(OpenOptions::new().write(true).create(true).truncate(true), &list)?;
-        f.write_all(&serde_json::to_vec(&threads)?)?;
+        f.write_all(&serde_json::to_vec(&listed)?)?;
         f.sync_all()?;
-        Ok(Self { list, threads })
+        Ok(Self { list, listed })
     }
 
     /// Removals that a crash interrupted.
@@ -88,22 +116,22 @@ impl Removal {
         all.filter_map(|list| {
             named(&list, "deleting")?;
             // Not finished writing, so the chat was not touched yet.
-            let threads = serde_json::from_slice(&std::fs::read(&list).ok()?).unwrap_or_default();
-            Some(Self { list, threads })
+            let listed = Listed::read(&std::fs::read(&list).ok()?);
+            Some(Self { list, listed })
         })
         .collect()
     }
 
     /// One of the threads, to ask whether the chat is still there.
     pub fn thread(&self) -> Option<u64> {
-        self.threads.first().copied()
+        self.listed.threads.first().copied()
     }
 
     /// The chat is gone. Returns what could not be removed yet.
     pub fn carry_out(self, home: &Path) -> Vec<String> {
         let mut left = Vec::new();
-        for t in &self.threads {
-            let f = folder(home).join(format!("{t}.jsonl"));
+        let records = self.listed.threads.iter().map(|t| folder(home).join(format!("{t}.jsonl")));
+        for f in records.chain(self.listed.pictures.iter().cloned()) {
             match std::fs::remove_file(&f) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => left.push(format!("{}: {e}", f.display())),
                 _ => {}

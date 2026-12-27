@@ -642,10 +642,23 @@ impl Engine {
             all.open_chat(&chat_name(chat), holder).ok_or("A thread is running this chat. End it first.")?;
         drop(all);
         let ours = |thread| self.history.ask(move |h| h.chat_of(thread)).map(|c| c == Some(ChatId(chat)));
-        let removal = Removal::plan(&self.home, chat, ours);
+        let pictures = self.history.ask({
+            let folder = self.home.join(proven_link::PICTURES);
+            move |h| {
+                let (mut all, mut before) = (vec![], None);
+                loop {
+                    let some = h.entries(ChatId(chat), before, MOST)?;
+                    let Some(first) = some.first() else { return Ok(all) };
+                    before = Some(first.id);
+                    let said = some.iter().filter(|e| e.kind == proven_history::Kind::Said);
+                    all.extend(said.flat_map(|e| pictures(&e.text, &folder)));
+                }
+            }
+        });
+        let removal = pictures.and_then(|pictures| Removal::plan(&self.home, chat, pictures, ours));
         let answer = match removal {
             Err(e) => {
-                Err(format!("Nothing was deleted, because its activity record could not be found: {e}"))
+                Err(format!("Nothing was deleted, because not all that belongs to it could be found: {e}"))
             }
             Ok(removal) => match self.history.ask(move |h| h.delete(ChatId(chat))) {
                 Ok(deleted) => {
@@ -1045,6 +1058,15 @@ struct From {
     member: Option<proven_memory::Chat>,
     /// Why it has no part in them.
     alone: Option<String>,
+}
+
+/// The pasted pictures that this text names. They are directly in `folder`, and called by a number.
+fn pictures(text: &str, folder: &Path) -> Vec<PathBuf> {
+    let begins = format!("@\"{}", folder.join("").display());
+    let names =
+        text.split(begins.as_str()).skip(1).filter_map(|t| t.split_once(".png\"").map(|(name, _)| name));
+    let ours = names.filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    ours.map(|n| folder.join(format!("{n}.png"))).collect()
 }
 
 fn chat_name(chat: u64) -> String {

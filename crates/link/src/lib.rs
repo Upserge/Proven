@@ -22,6 +22,10 @@ use std::path::PathBuf;
 /// newer window in the same folder can ask an older background process to make way.
 pub const VERSION: u32 = 3;
 
+/// The folder in `home` for pictures that the person pasted. A message names each one as `@"path"`, and
+/// deleting its chat deletes it.
+pub const PICTURES: &str = "pictures";
+
 /// The person's private folder for this app. `PROVEN_HOME` replaces it.
 pub fn home() -> Option<PathBuf> {
     let set = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());

@@ -72,8 +72,9 @@ fn main() {
                     done(&session);
                     continue;
                 }
-                // Notes can stand above it.
-                let text = text.lines().last().unwrap_or_default();
+                // Notes can stand above it, and files below it.
+                let words = text.lines().rfind(|l| !l.is_empty() && !l.starts_with("@\""));
+                let text = words.unwrap_or_default();
                 // Notes: ones that can be shared at once, and ones from a chat that read the web.
                 if text.contains("remember") {
                     if text.contains("web") {

@@ -642,7 +642,6 @@ impl Engine {
             all.open_chat(&chat_name(chat), holder).ok_or("A thread is running this chat. End it first.")?;
         drop(all);
         let ours = |thread| self.history.ask(move |h| h.chat_of(thread)).map(|c| c == Some(ChatId(chat)));
-        let removal = Removal::plan(&self.home, chat, ours);
         let pictures = self.history.ask({
             let folder = self.home.join(proven_link::PICTURES);
             move |h| {
@@ -656,22 +655,15 @@ impl Engine {
                 }
             }
         });
+        let removal = pictures.and_then(|pictures| Removal::plan(&self.home, chat, pictures, ours));
         let answer = match removal {
             Err(e) => {
-                Err(format!("Nothing was deleted, because its activity record could not be found: {e}"))
+                Err(format!("Nothing was deleted, because not all that belongs to it could be found: {e}"))
             }
             Ok(removal) => match self.history.ask(move |h| h.delete(ChatId(chat))) {
                 Ok(deleted) => {
                     let mut left = deleted.left;
                     left.extend(removal.carry_out(&self.home));
-                    for f in pictures.unwrap_or_default() {
-                        match std::fs::remove_file(&f) {
-                            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                                left.push(format!("{}: {e}", f.display()));
-                            }
-                            _ => {}
-                        }
-                    }
                     // What was said in it may still be here, for windows that open later.
                     self.lock().log.clear();
                     Ok(Reply::Deleted { left })

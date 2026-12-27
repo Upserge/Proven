@@ -90,6 +90,12 @@ export component Main inherits Window {
     in property <bool> nothing-found;
     in property <[Entry]> results;
     property <int> result;
+    // The results belong to the words that are typed now.
+    in property <bool> results-ready;
+    // Enter was pressed before they did.
+    property <bool> hurry;
+    changed results-ready => { if (results-ready && hurry && searching) { hurry = false; go-first(); } }
+    function go-first() { if (result < results.length) { go(results[result].id); } }
 
     // "settings", "shortcuts", "about", or nothing.
     property <string> page;
@@ -100,8 +106,11 @@ export component Main inherits Window {
     property <bool> menu-above;
     property <string> menu-chat;
     property <bool> menu-saved;
+    property <bool> menu-field;
     property <bool> menu-pinned;
     // Something is in front of the window, so nothing behind it can be pressed.
+    // The second answer of the question has the keyboard.
+    property <bool> second;
     property <bool> front: menu != "" || searching || deleting;
 
     // The page with shared notes.
@@ -145,7 +154,7 @@ export component Main inherits Window {
     callback step(int);
     callback search(string);
     callback rename(string);
-    callback pin(string);
+    callback pin(string, bool);
     callback ask-delete();
     callback keep();
     callback delete();
@@ -193,11 +202,12 @@ export component Main inherits Window {
     // Opens the chat first, because closing the search forgets what was found.
     function go(id: string) { open-chat(id); close-search(); }
     function close-menu() { menu = ""; root.uncovered(); to-box(); }
-    function close-search() { searching = false; root.search(""); root.uncovered(); to-box(); }
-    function open-search() { menu = ""; result = 0; root.search(""); searching = true; }
+    function close-search() { searching = false; hurry = false; root.search(""); root.uncovered(); to-box(); }
+    function open-search() { menu = ""; result = 0; hurry = false; root.search(""); searching = true; }
     function open-page(p: string) { menu = ""; renamed = ""; page = p; to-box(); }
     // Below what was pressed, or above it.
     function open-menu(m: string, x: length, y: length, above: bool) {
+        menu-field = false;
         menu-x = x;
         menu-y = y;
         menu-above = above;
@@ -220,7 +230,7 @@ export component Main inherits Window {
         } else if (c == "by-time") {
             root.set-by-folder(false);
         } else if (c == "pin") {
-            root.pin(menu-chat);
+            root.pin(menu-chat, !menu-pinned);
         } else if (picked == "chat") {
             // The rest is done where the person can see which chat it is.
             if (menu-chat != chat || covered) { open-chat(menu-chat); }
@@ -246,6 +256,11 @@ export component Main inherits Window {
         width: 100%;
         height: 100%;
         capture-key-pressed(e) => {
+            if (front && !e.modifiers.control && (e.text == Key.Tab || e.text == Key.Backtab)) {
+                // Not to what is behind.
+                if (deleting) { second = !second; } else if (menu == "folder") { menu-field = !menu-field; }
+                return accept;
+            }
             if (deleting) {
                 if (e.text == Key.Escape) { root.keep(); root.uncovered(); to-box(); return accept; }
                 return reject;
@@ -357,6 +372,15 @@ export component Main inherits Window {
                     spacing: 8px;
                     if narrow: IconPress { name: "Show sidebar"; draws: Drawn.side; clicked => { root.set-narrow(false); } }
                     if narrow: IconPress { name: "New chat"; draws: Drawn.plus; clicked => { begin(); } }
+                    if narrow && active && !stopped: LinePress { height: 30px; max-width: self.preferred-width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
+                    if narrow && all-notes-waiting > 0 && !noting: LinePress {
+                        height: 30px;
+                        max-width: self.preferred-width;
+                        draws: Drawn.note;
+                        alert: true;
+                        text: all-notes-waiting == 1 ? "1 note to approve" : all-notes-waiting + " notes to approve";
+                        clicked => { renamed = ""; page = ""; root.open-waiting-notes(); }
+                    }
                     if renaming && saved && !covered: Field {
                         height: 30px;
                         width: min(420px, root.width * 0.4);
@@ -693,7 +717,7 @@ export component Main inherits Window {
                                 alignment: end;
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    if working: IconPress { size: 34px; name: "Stop"; draws: Drawn.stop; filled: true; strong: true; clicked => { root.interrupt(); } }
+                                    if working: IconPress { size: 34px; name: "Stop"; draws: Drawn.stop; filled: true; strong: box.text == ""; clicked => { root.interrupt(); } }
                                     if !working || box.text != "": IconPress { size: 34px; name: "Send"; draws: Drawn.up; strong: true; enabled: connected && box.text != ""; clicked => { say(); } }
                                 }
                             }
@@ -746,7 +770,7 @@ export component Main inherits Window {
                 inside := VerticalLayout {
                     padding: 5px;
                     spacing: 5px;
-                    Choices {
+                    list-of-choices := Choices {
                         items: menu == "folder" ? folders
                             : menu == "model" ? models
                             : menu == "mode" ? [{ id: "manual", text: "Manual", hint: "Claude asks before it changes files or runs commands", on: true }]
@@ -762,12 +786,14 @@ export component Main inherits Window {
                         chosen(c) => { root.chosen(c); }
                         escaped => { close-menu(); }
                     }
-                    if menu == "folder": Field {
+                    if menu == "folder": other := Field {
                         height: 32px;
-                        name: "Type or paste a folder";
-                        edited(t) => { root.set-folder(t); }
-                        accepted(t) => { close-menu(); }
+                        name: "Type or paste a folder and press Enter";
+                        accepted(t) => { close-menu(); if (t != "") { root.set-folder(t); } }
                         escaped => { close-menu(); }
+                        // The Tab key goes between the choices and this.
+                        property <bool> typing: menu-field;
+                        changed typing => { if (typing) { self.start(); } else { list-of-choices.take-keys(); } }
                     }
                     if menu == "model" && running: Text { text: "Claude restarts in this chat when you change it."; font-size: 11px; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
                 }
@@ -791,13 +817,18 @@ export component Main inherits Window {
                         height: 38px;
                         name: "Search chats";
                         init => { self.start(); }
-                        edited(t) => { result = 0; root.search(t); }
+                        edited(t) => { result = 0; hurry = false; found-list.content-y = 0; root.search(t); }
                         escaped => { close-search(); }
-                        moved(by) => { result = max(0, min(results.length - 1, result + by)); }
-                        accepted(t) => { if (result < results.length) { go(results[result].id); } }
+                        moved(by) => {
+                            result = max(0, min(results.length - 1, result + by));
+                            // It stays in view.
+                            found-list.content-y = min(-(result + 1) * 48px + found-list.visible-height, max(-result * 48px, found-list.content-y));
+                            if (found-list.content-y > 0) { found-list.content-y = 0; }
+                        }
+                        accepted(t) => { if (results-ready) { go-first(); } else { hurry = true; } }
                     }
                     if nothing-found: Text { text: "Nothing found."; color: Look.faint; font-size: 13px; horizontal-alignment: center; }
-                    ListView {
+                    found-list := ListView {
                         vertical-stretch: 1;
                         for c[i] in results: Rectangle {
                             height: 48px;
@@ -830,7 +861,9 @@ export component Main inherits Window {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 // The keyboard is here now, and not in the box behind.
-                hold := FocusScope { init => { self.focus(); } }
+                property <bool> on-second: second;
+                changed on-second => { if (second) { yes.take-keys(); } else { no.take-keys(); } }
+                init => { second = false; no.take-keys(); }
                 ask-again := VerticalLayout {
                     padding: 20px;
                     spacing: 12px;
@@ -840,8 +873,8 @@ export component Main inherits Window {
                     HorizontalLayout {
                         alignment: end;
                         spacing: 8px;
-                        Press { text: "Cancel"; clicked => { root.keep(); root.uncovered(); to-box(); } }
-                        Press { text: "Delete for good"; strong: true; enabled: may-delete; clicked => { root.delete(); root.uncovered(); to-box(); } }
+                        no := Press { text: "Cancel"; clicked => { root.keep(); root.uncovered(); to-box(); } }
+                        yes := Press { text: "Delete for good"; strong: true; enabled: may-delete; clicked => { root.delete(); root.uncovered(); to-box(); } }
                     }
                 }
             }

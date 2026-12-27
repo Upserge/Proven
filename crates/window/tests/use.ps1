@@ -69,7 +69,7 @@ function Keys($text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-S
 
 try {
   Open-Window
-  Click 'Folder: *'; Click 'Type or paste a folder'; Keys "$project{ENTER}"
+  Click 'Folder: *'; Click 'Type or paste a folder*'; Keys "$project{ENTER}"
   Click 'Message'; Keys 'Why does export fail?'; Shot '1-new'
   Keys '{ENTER}'
   Find '*echo from the project*' | Out-Null; Shot '2-trust'

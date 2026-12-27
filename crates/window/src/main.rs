@@ -277,11 +277,11 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         a.refresh();
     });
     let a = Rc::clone(app);
-    w.on_pin(move |id| {
+    w.on_pin(move |id, on| {
         let saved =
             a.model.borrow().chats.iter().find(|c| c.id.to_string() == id.as_str()).and_then(|c| c.saved);
         if let Some(saved) = saved {
-            a.prefer(|p| p.pin(saved));
+            a.prefer(|p| p.pin(saved, on));
         }
     });
     let a = Rc::clone(app);
@@ -509,6 +509,7 @@ impl App {
         let newest = m.chats.iter().rev().filter(|c| !c.fresh()).take(30).map(entry);
         let results = if m.words.is_empty() { newest.collect() } else { found.collect() };
         same_or_set(&w.get_results(), results, |v| w.set_results(v));
+        w.set_results_ready(m.words.is_empty() || m.searched);
         let entries = list.iter().map(|l| match l {
             Line::Heading(h) => Entry { title: (*h).into(), heading: true, ..Entry::default() },
             Line::Chat(c) => entry(c),

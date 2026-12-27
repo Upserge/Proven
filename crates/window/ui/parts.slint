@@ -159,6 +159,7 @@ export component Choices inherits Rectangle {
     in property <[Choice]> items;
     callback chosen(string);
     callback escaped();
+    public function take-keys() { keys.focus(); }
     property <int> at: -1;
     function step(by: int) {
         if (items.length > 0) { at = mod(at + by + (at < 0 && by < 0 ? 1 : 0) + items.length, items.length); }
@@ -211,6 +212,7 @@ export component Press inherits Rectangle {
     in property <bool> quiet;
     in property <bool> enabled: true;
     callback clicked();
+    public function take-keys() { scope.focus(); }
     accessible-role: button;
     accessible-label: text;
     accessible-enabled: enabled;
@@ -230,15 +232,15 @@ export component Press inherits Rectangle {
         font-weight: strong ? 600 : 400;
     }
     scope := FocusScope {
-        enabled: root.enabled;
+        // It can be reached while it waits a moment, but not pressed.
         // Only the space bar. Enter is what sends a message, so it is easily pressed at the wrong time.
         key-pressed(e) => {
-            if (e.text == " " && !e.repeat) { root.clicked(); return accept; }
+            if (e.text == " " && !e.repeat) { if (root.enabled) { root.clicked(); } return accept; }
             return reject;
         }
     }
     touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
-    if scope.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
+    if scope.has-focus: Rectangle { border-width: 2px; border-color: strong ? Look.ink : Look.accent; border-radius: 8px; }
 }
 
 export component Words inherits StyledText {

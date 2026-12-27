@@ -16,6 +16,7 @@ const EARLIER: &str = "The earlier part of this chat is not shown yet.";
 const RUNNING: &str = "This chat was already running. What came before is not shown.";
 const MISSED: &str = "Some of what happened here is not shown, because this window fell behind.";
 const UNSURE: &str = "It is not known whether this chat was deleted, because the connection was lost.";
+const RESTARTED: &str = "Claude goes on here with the model you chose.";
 const LOST: &str = "Part of this chat is missing here. The chat no longer exists, so it cannot be shown.";
 /// More chats than this are only found by searching.
 const LISTED: u32 = 2000;
@@ -88,6 +89,8 @@ pub struct Chat {
     pub model: Option<String>,
     /// It began here without one, so `claude` chose.
     pub usual: bool,
+    /// It is ending to go on with another model. What the person says until then waits in `first`.
+    restarting: bool,
     /// The last reply is finished, so the next text begins a new one.
     over: bool,
     /// Claude is told about shared notes with the next message.
@@ -128,6 +131,10 @@ impl Chat {
     /// A thread that another window started runs it.
     fn join(&mut self, thread: u64) {
         (self.thread, self.latest, self.status) = (Some(thread), Some(thread), Status::Starting);
+        if !self.starting {
+            // The other window chose the model, and does not say which.
+            (self.model, self.usual) = (None, false);
+        }
         if self.loaded != Loaded::Yes && self.items.is_empty() {
             self.note(EARLIER);
         }
@@ -186,6 +193,8 @@ pub enum Why {
     Delete(u64),
     /// Ending a thread to delete its chat.
     End(u64),
+    /// Ending a thread so that its chat goes on with another model.
+    Restart(u64),
     /// Something on the page with shared notes.
     Notes(notes::Why),
     Other,
@@ -365,6 +374,7 @@ impl Model {
             given_back: 0,
             model: None,
             usual: false,
+            restarting: false,
             over: false,
             told: false,
             first: None,
@@ -596,11 +606,16 @@ impl Model {
             return;
         }
         c.model.clone_from(&model);
-        if c.fresh() {
-            self.model = model;
-        } else {
-            // It goes on with the new model at the next message.
-            self.end();
+        let id = c.id;
+        match c.thread {
+            // Its thread is ended already.
+            Some(_) if c.restarting => {}
+            Some(thread) => {
+                c.restarting = true;
+                self.out.push((Request::End { thread }, Why::Restart(id)));
+            }
+            None if c.fresh() => self.model = model,
+            None => {}
         }
     }
 
@@ -613,7 +628,13 @@ impl Model {
         }
         let Some(c) = self.selected.and_then(|id| self.get(id)) else { return false };
         let id = c.id;
-        if let Some(thread) = c.thread.filter(|_| !c.doomed) {
+        if c.restarting && !c.starting && !c.doomed {
+            c.first = Some(text.to_owned());
+            c.draft.clear();
+            c.starting = true;
+            return true;
+        }
+        if let Some(thread) = c.thread.filter(|_| !c.doomed && !c.restarting) {
             c.draft.clear();
             let request = Request::Say { thread, text: text.to_owned() };
             self.out.push((request, Why::Say(id, text.to_owned())));
@@ -633,11 +654,17 @@ impl Model {
         }
         c.first = Some(text.to_owned());
         c.draft.clear();
+        self.go_on(id);
+        true
+    }
+
+    /// Starts the chat, if the person has said something for it.
+    fn go_on(&mut self, id: u64) {
+        let Some(c) = self.get(id).filter(|c| c.first.is_some() && !c.doomed) else { return };
         c.starting = true;
         c.look = None;
         let folder = c.folder.trim().to_owned();
         self.out.push((Request::Look { folder, program: None }, Why::Look(id)));
-        true
     }
 
     /// Has the question about trust been on the screen long enough to be meant?
@@ -1021,7 +1048,14 @@ impl Model {
         }
         match why {
             // It has already ended by itself, and the deletion goes on.
-            Why::End(id) if self.get(id).is_none_or(|c| c.thread.is_none()) => return,
+            Why::End(id) | Why::Restart(id) if self.get(id).is_none_or(|c| c.thread.is_none()) => return,
+            Why::Restart(id) => {
+                if let Some(c) = self.get(id) {
+                    // It may go on as it was.
+                    (c.restarting, c.model, c.usual) = (false, None, false);
+                }
+                self.give_back(id);
+            }
             Why::Look(id) | Why::Trust(id) | Why::Start(id) => self.give_back(id),
             Why::Say(id, text) => {
                 if let Some(c) = self.get(id) {
@@ -1159,7 +1193,9 @@ impl Model {
             Event::Notes { .. } => c.told = true,
             Event::Ended { code } => {
                 c.stopped();
+                let again = std::mem::take(&mut c.restarting);
                 match code {
+                    _ if again => c.note(RESTARTED),
                     Some(0) => c.note("Claude has ended. Say something to continue."),
                     Some(code) => {
                         c.note(format!("Claude ended with code {code}. Say something to continue."))
@@ -1168,6 +1204,8 @@ impl Model {
                 }
                 if c.doomed {
                     self.delete_now(id);
+                } else if again {
+                    self.go_on(id);
                 }
             }
         }
@@ -1221,7 +1259,7 @@ impl Model {
         self.trouble = s.trouble;
         self.notes_waiting = s.notes_waiting;
         self.on_notes(Notes::news);
-        let mut ended = Vec::new();
+        let (mut ended, mut again) = (Vec::new(), Vec::new());
         for c in &mut self.chats {
             if c.thread.is_some_and(|t| !s.threads.iter().any(|x| x.thread == t)) {
                 c.version += 1;
@@ -1229,7 +1267,12 @@ impl Model {
                 if c.doomed {
                     ended.push(c.id);
                 }
-                c.note("Claude is no longer running here. Say something to continue.");
+                if std::mem::take(&mut c.restarting) {
+                    again.push(c.id);
+                    c.note(RESTARTED);
+                } else {
+                    c.note("Claude is no longer running here. Say something to continue.");
+                }
             }
         }
         for t in s.threads {
@@ -1274,6 +1317,7 @@ impl Model {
             self.selected = self.chats.last().map(|c| c.id);
         }
         ended.into_iter().for_each(|id| self.delete_now(id));
+        again.into_iter().for_each(|id| self.go_on(id));
         self.load();
     }
 }

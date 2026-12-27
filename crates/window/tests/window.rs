@@ -1422,11 +1422,11 @@ fn the_list_has_pinned_chats_first_and_parts_for_folders() {
     let t = some_chats();
     let mut p = Prefs::default();
     assert_eq!(shown(&t, &p), ["# Recents", "c", "b", "a"], "the empty chat is not in it");
-    p.pin(1);
+    p.pin(1, true);
     assert_eq!(shown(&t, &p), ["# Pinned", "a", "# Recents", "c", "b"]);
     p.by_folder = true;
     assert_eq!(shown(&t, &p), ["# Pinned", "a", "# site", "c", "# app", "b"]);
-    p.pin(1);
+    p.pin(1, false);
     assert_eq!(shown(&t, &p), ["# site", "c", "a", "# app", "b"]);
     assert!(lines(&[], &p).is_empty());
 }
@@ -1435,7 +1435,7 @@ fn the_list_has_pinned_chats_first_and_parts_for_folders() {
 fn the_next_chat_is_the_one_below_in_the_list() {
     let mut t = some_chats();
     let mut p = Prefs::default();
-    p.pin(1);
+    p.pin(1, true);
     let list = order(&t.m.chats, &p);
     let mut seen = vec![];
     for by in [1, 1, 1, 1, -1] {
@@ -1548,6 +1548,61 @@ fn another_model_waits_for_claude_and_then_restarts_the_chat() {
 }
 
 #[test]
+fn what_is_said_while_the_model_changes_waits_for_it() {
+    let begin = || {
+        let mut t = Test::running();
+        t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+        t.m.choose_model("opus");
+        t.m.choose_model("haiku");
+        let (id, r) = t.asks();
+        assert_eq!(r, Request::End { thread: 7 }, "it ends only once");
+        assert!(t.m.say("go on"));
+        assert!(t.m.out.is_empty() && !t.m.say("more"));
+        (t, id)
+    };
+    let goes_on = |t: &mut Test| {
+        let (id, r) = t.asks();
+        assert!(matches!(r, Request::Look { .. }));
+        t.answer(id, Ok(Reply::Look(look(true))));
+        assert!(matches!(t.asks().1, Request::Start { model: Some(m), .. } if m == "haiku"));
+    };
+    let (mut t, id) = begin();
+    t.answer(id, Ok(Reply::Done {}));
+    t.event(7, Event::Ended { code: None });
+    goes_on(&mut t);
+    // The end was not heard of, but it is not there any more.
+    let (mut t, id) = begin();
+    t.answer(id, Ok(Reply::Done {}));
+    t.state(vec![]);
+    goes_on(&mut t);
+    // It could not end, so the words go back and nobody knows the model.
+    let (mut t, id) = begin();
+    t.answer(id, Err("no"));
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.draft.as_str(), c.starting, &c.model), ("go on", false, &None));
+}
+
+#[test]
+fn another_window_can_choose_the_model() {
+    let mut t = Test::running();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.choose_model("haiku");
+    t.asks();
+    t.event(7, Event::Ended { code: None });
+    let started = Event::Started {
+        folder: "/work/app".into(),
+        program: String::new(),
+        chat: Some(70),
+        resume: None,
+        findings: vec![],
+        notes: false,
+    };
+    t.event(9, started);
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.thread, &c.model, c.usual), (Some(9), &None, false));
+}
+
+#[test]
 fn choices_about_the_window_are_kept() {
     let home = std::env::temp_dir().join(format!("proven-prefs-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
@@ -1558,17 +1613,19 @@ fn choices_about_the_window_are_kept() {
     Prefs::change(&home, |k| *k = p.clone()).unwrap();
     assert_eq!(load(), p);
     // Another window made that change, and this one only pins.
-    let both = Prefs::change(&home, |k| k.pin(2)).unwrap();
+    let both = Prefs::change(&home, |k| k.pin(2, true)).unwrap();
     assert_eq!((both.pins.as_slice(), both.theme), ([4, 2].as_slice(), Theme::Slate));
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "nothing else is left there");
     // A file from another version, or a broken one, is no reason not to open.
     std::fs::write(home.join("window.json"), r#"{"pins":[1],"new":3}"#).unwrap();
     assert_eq!(load().pins, [1]);
+    std::fs::write(home.join("window.json"), r#"{"pins":[1],"theme":"ocean","look":"dark"}"#).unwrap();
+    assert_eq!((load().pins.len(), load().theme, load().look), (1, Theme::Sand, Appearance::Dark));
     std::fs::write(home.join("window.json"), "{").unwrap();
     assert_eq!(load(), Prefs::default());
     // One that cannot be read now is not replaced.
     std::fs::remove_file(home.join("window.json")).unwrap();
     std::fs::create_dir(home.join("window.json")).unwrap();
-    assert!(Prefs::change(&home, |k| k.pin(2)).is_err());
+    assert!(Prefs::change(&home, |k| k.pin(2, true)).is_err());
     std::fs::remove_dir_all(&home).unwrap();
 }

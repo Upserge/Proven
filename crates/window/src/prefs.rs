@@ -1,5 +1,5 @@
 //! What the person chose about the window itself, kept between uses. Nothing here is about what Claude may do.
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use std::io;
 use std::path::Path;
 
@@ -12,7 +12,9 @@ pub struct Prefs {
     pub by_folder: bool,
     /// The sidebar is hidden.
     pub narrow: bool,
+    #[serde(deserialize_with = "known")]
     pub look: Appearance,
+    #[serde(deserialize_with = "known")]
     pub theme: Theme,
 }
 
@@ -24,6 +26,12 @@ pub enum Appearance {
     System,
     Light,
     Dark,
+}
+
+/// A name from another version stands for the usual one, and the rest of the file still counts.
+fn known<'de, D: Deserializer<'de>, T: Default + DeserializeOwned>(from: D) -> Result<T, D::Error> {
+    let name = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(name).unwrap_or_default())
 }
 
 /// In the order of the window's own list, which has their colours.
@@ -69,10 +77,9 @@ impl Prefs {
         std::fs::rename(&new, home.join(FILE))
     }
 
-    pub fn pin(&mut self, chat: u64) {
-        let before = self.pins.len();
+    pub fn pin(&mut self, chat: u64, on: bool) {
         self.pins.retain(|p| *p != chat);
-        if self.pins.len() == before {
+        if on {
             self.pins.push(chat);
         }
     }

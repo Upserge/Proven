@@ -548,6 +548,7 @@ impl Engine {
         if !all.decisions.trusted.contains_key(folder) {
             return Err("You have not trusted this folder.".into());
         }
+        self.may_accept_edits(folder, mode)?;
         let thread = all.next_thread;
         all.next_thread += 1;
         // Held from here on, so that nothing else can run, reopen or delete this chat meanwhile.
@@ -845,9 +846,27 @@ impl Engine {
         Ok(())
     }
 
+    /// Without being asked, Claude must not change what this app knows about the person's decisions.
+    fn may_accept_edits(&self, folder: &str, mode: Mode) -> Result<(), String> {
+        if mode != Mode::Edits {
+            return Ok(());
+        }
+        let apart = |a: &Path, b: &Path| !a.starts_with(b) && !b.starts_with(a);
+        match (&self.home.canonicalize(), &Path::new(folder).canonicalize()) {
+            (Ok(home), Ok(folder)) if apart(home, folder) => Ok(()),
+            (Ok(_), Ok(_)) => {
+                Err("Claude cannot accept edits by itself in this folder, because this app keeps \
+                its own files there. Choose another mode."
+                    .into())
+            }
+            (Err(e), _) | (_, Err(e)) => Err(format!("This folder cannot be checked: {e}")),
+        }
+    }
+
     fn set_mode(&self, thread: u64, mode: Mode) -> Result<(), String> {
         let mut all = self.lock();
         let t = all.running(thread)?;
+        self.may_accept_edits(&t.folder, mode)?;
         let written = t.record.add_for_sure(Entry::PersonChose { mode });
         // Being asked more always works.
         if mode == Mode::Edits || mode > t.mode {
@@ -866,6 +885,7 @@ impl Engine {
         if then.is_some() && !t.cards[at].plan {
             return Err("That card is not about a plan.".into());
         }
+        self.may_accept_edits(&t.folder, then.unwrap_or_default())?;
         let written = t.record.add_for_sure(Entry::PersonPressed { card, allow: answer.is_ok(), then });
         let allowed = match answer {
             Ok(then) => {

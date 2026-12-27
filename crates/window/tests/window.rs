@@ -1723,3 +1723,51 @@ fn a_plan_is_begun_in_the_way_the_person_picks() {
     t.m.begin_plan(7, 1, Mode::Edits, t.now);
     assert_eq!(t.asks().1, Request::Allow { thread: 7, card: 1, then: None });
 }
+
+#[test]
+fn a_chat_goes_on_in_the_mode_that_the_person_chose_last() {
+    let goes_on = |t: &mut Test| {
+        t.event(7, Event::Ended { code: None });
+        assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Ask, "what is shown is what it will be");
+        assert!(t.m.say("go on"));
+        let (id, _) = t.asks();
+        t.answer(id, Ok(Reply::Look(look(true))));
+        assert!(matches!(t.asks().1, Request::Start { chat: Some(70), mode: Mode::Ask, .. }));
+    };
+    let mut t = Test::running();
+    t.event(7, Event::Mode { mode: Mode::Edits });
+    t.m.choose_mode(Mode::Ask);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Done {}));
+    // Claude never got there, and only repeats the old one.
+    t.event(7, Event::Mode { mode: Mode::Edits });
+    assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Edits, "it is still in it");
+    goes_on(&mut t);
+
+    // What Claude has confirmed is done with, so what comes later counts.
+    let mut t = Test::running();
+    t.m.choose_mode(Mode::Edits);
+    t.asks();
+    t.event(7, Event::Mode { mode: Mode::Edits });
+    t.event(7, Event::Mode { mode: Mode::Ask });
+    goes_on(&mut t);
+}
+
+#[test]
+fn the_mode_of_one_folder_is_not_used_in_another() {
+    let mut t = Test::new();
+    let id = t.m.selected.unwrap();
+    t.m.modes.insert("/work/app".into(), Mode::Edits);
+    assert!(t.m.say("hello"));
+    let (ask, _) = t.asks();
+    t.m.modes.insert("/work/app".into(), Mode::Plan);
+    assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Edits, "as it was when the person sent it");
+    t.answer(ask, Ok(Reply::Look(look(false))));
+    t.m.do_not_trust();
+    t.m.folder(id, "/other");
+    assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Ask);
+    assert!(t.m.say("hello"));
+    let (ask, _) = t.asks();
+    t.answer(ask, Ok(Reply::Look(look(true))));
+    assert!(matches!(t.asks().1, Request::Start { mode: Mode::Ask, .. }));
+}

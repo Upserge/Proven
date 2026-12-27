@@ -312,6 +312,29 @@ fn the_person_chooses_the_mode() {
     assert!(w.ask(Request::SetMode { thread: t, mode: Mode::Ask }).is_err());
 }
 
+/// What the person decided is kept in the app's own folder, which Claude must not change unseen.
+#[test]
+fn edits_are_not_accepted_where_this_app_keeps_its_files() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    for folder in [&p.root, &p.home, &p.home.join("record")] {
+        let look = Request::Look { folder: folder.to_str().unwrap().into(), program: Some(CLAUDE.into()) };
+        let Ok(Reply::Look(l)) = w.ask(look) else { panic!("no look at {folder:?}") };
+        w.ask(Request::Trust { folder: l.folder.clone(), seen: l.seen }).unwrap();
+        let start = Request::Start { folder: l.folder.clone(), chat: None, model: None, mode: Mode::Edits };
+        assert!(w.ask(start).unwrap_err().contains("own files"));
+        let t = w.try_start(&l.folder, None).unwrap();
+        assert!(w.ask(Request::SetMode { thread: t, mode: Mode::Edits }).unwrap_err().contains("own files"));
+        w.say(t, "plan 1. do it");
+        let card = w.card(t).card;
+        let begin = |then| Request::Allow { thread: t, card, then: Some(then) };
+        assert!(w.ask(begin(Mode::Edits)).unwrap_err().contains("own files"));
+        w.ask(begin(Mode::Ask)).unwrap();
+        w.close(t);
+    }
+}
+
 #[test]
 fn threads_survive_a_killed_window() {
     let p = Place::new();

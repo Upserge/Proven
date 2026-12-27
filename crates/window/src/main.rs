@@ -36,7 +36,7 @@ const MODELS: [(&str, &str, &str); 5] = [
 /// The modes in the order of the menu, what the person sees, and what each does.
 const MODES: [(Mode, &str, &str, &str); 3] = [
     (Mode::Ask, "ask", "Manual", "Asks before it changes files or runs commands"),
-    (Mode::Edits, "edits", "Accept edits", "Changes and deletes files in the folder without asking"),
+    (Mode::Edits, "edits", "Accept edits", "Changes and deletes files without asking"),
     (Mode::Plan, "plan", "Plan", "Looks around and makes a plan first"),
 ];
 

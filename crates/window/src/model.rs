@@ -93,6 +93,10 @@ pub struct Chat {
     /// How much Claude may do in it without asking, as the person chose or as Claude says. `None` until
     /// either did, and then it is what the person chose last in this folder.
     pub mode: Option<Mode>,
+    /// What the person chose while it ran and Claude has not confirmed. It counts if the chat goes on later.
+    wanted: Option<Mode>,
+    /// What it is starting in, from the moment the person sends their words until it runs.
+    going: Option<Mode>,
     /// The person chose the mode before the chat began.
     picked_mode: bool,
     /// It is ending to go on with another model. What the person says until then waits in `first`.
@@ -161,6 +165,12 @@ impl Chat {
             None if self.folder.is_empty() => "New chat".into(),
             None => short_folder(&self.folder).into(),
         }
+    }
+
+    /// Claude says which mode it is in. A looser one than the person chose is news from before that.
+    fn is_in(&mut self, mode: Mode) {
+        self.mode = Some(mode);
+        self.wanted = self.wanted.filter(|w| mode > *w);
     }
 
     fn note(&mut self, text: impl Into<String>) {
@@ -385,6 +395,8 @@ impl Model {
             model: None,
             usual: false,
             mode: None,
+            wanted: None,
+            going: None,
             picked_mode: false,
             restarting: false,
             over: false,
@@ -633,7 +645,9 @@ impl Model {
 
     /// The mode that Claude is in, or will start in.
     pub fn mode_of(&self, c: &Chat) -> Mode {
-        c.mode.or(self.modes.get(c.folder.trim()).copied()).unwrap_or_default()
+        let wanted = c.wanted.filter(|_| c.thread.is_none());
+        let folder = || self.modes.get(c.folder.trim()).copied();
+        c.going.or(wanted).or(c.mode).or_else(folder).unwrap_or_default()
     }
 
     /// Can the mode of the selected chat be chosen now? Also while Claude is busy in it.
@@ -649,9 +663,10 @@ impl Model {
         let Some(c) = self.selected.and_then(|id| self.get(id)) else { return };
         let folder = c.folder.trim().to_owned();
         if let Some(thread) = c.thread {
+            c.wanted = Some(mode);
             self.out.push((Request::SetMode { thread, mode }, Why::Other));
         } else {
-            (c.mode, c.picked_mode) = (Some(mode), true);
+            (c.mode, c.wanted, c.picked_mode) = (Some(mode), None, true);
         }
         self.keep_mode(folder, mode);
     }
@@ -706,7 +721,7 @@ impl Model {
         // From here on it is what the person saw when they pressed, whatever the folder turns out to be.
         let mode = self.chats.iter().find(|c| c.id == id).map(|c| self.mode_of(c));
         let Some(c) = self.get(id).filter(|c| c.first.is_some() && !c.doomed) else { return };
-        c.mode = mode;
+        c.going = mode;
         c.starting = true;
         c.look = None;
         let folder = c.folder.trim().to_owned();
@@ -741,6 +756,7 @@ impl Model {
     fn give_back(&mut self, id: u64) {
         if let Some(c) = self.get(id) {
             c.starting = false;
+            c.going = None;
             c.look = None;
             if let Some(first) = c.first.take() {
                 c.given_back += 1;
@@ -779,6 +795,11 @@ impl Model {
         let shown = |c: &&Chat| c.thread == Some(thread) && c.cards.first().is_some_and(|f| f.card == card);
         let Some(c) = self.chat().filter(shown) else { return };
         let (id, plan) = (c.id, c.cards.first().is_some_and(|c| c.plan));
+        if allow && plan {
+            if let Some(c) = self.get(id) {
+                c.wanted = then;
+            }
+        }
         let request = if allow {
             Request::Allow { thread, card, then: then.filter(|_| plan) }
         } else {
@@ -1054,9 +1075,10 @@ impl Model {
     }
 
     fn start(&mut self, id: u64) {
+        let Some(mode) = self.chats.iter().find(|c| c.id == id).map(|c| self.mode_of(c)) else { return };
         let Some(c) = self.get(id) else { return };
         let (folder, chat, model) = (c.folder.clone(), c.saved, c.model.clone());
-        let (mode, picked) = (c.mode.unwrap_or_default(), std::mem::take(&mut c.picked_mode));
+        let picked = std::mem::take(&mut c.picked_mode);
         c.usual |= chat.is_none() && model.is_none();
         if chat.is_none() && !c.items.is_empty() {
             c.note("This chat is not saved, so Claude does not know what is above.");
@@ -1077,13 +1099,16 @@ impl Model {
         }
         let Some(c) = self.get(id) else { return };
         c.starting = false;
+        let going = c.going.take();
         if let Some(e) = early {
+            c.mode = e.mode.or(going);
             c.items.extend(e.items);
             (c.cards, c.since, c.status, c.over) = (e.cards, now, e.status, e.over);
             (c.thread, c.latest) = (e.thread, e.latest);
             c.saved = e.saved.or(c.saved);
         } else if c.latest != Some(thread) {
             (c.thread, c.latest) = (Some(thread), Some(thread));
+            c.mode = going;
             c.status = Status::Starting;
         }
         if c.thread.is_none() {
@@ -1179,10 +1204,10 @@ impl Model {
         let Some(c) = self.get(id) else { return };
         c.live += 1;
         match e {
-            Event::Mode { mode } => c.mode = Some(mode),
+            Event::Mode { mode } => c.is_in(mode),
             Event::Started { folder, chat, mode, .. } => {
                 c.folder = folder;
-                c.mode = Some(mode);
+                c.is_in(mode);
                 c.saved = chat.or(c.saved);
                 self.only(id);
             }
@@ -1359,7 +1384,8 @@ impl Model {
                 }
             };
             let Some(c) = self.get(id) else { continue };
-            (c.folder, c.status, c.mode) = (t.folder, t.status, Some(t.mode));
+            (c.folder, c.status) = (t.folder, t.status);
+            c.is_in(t.mode);
             c.saved = t.chat.or(c.saved);
             self.only(id);
             let Some(c) = self.get(id) else { continue };

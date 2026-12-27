@@ -652,7 +652,7 @@ export component Main inherits Window {
                 }
                 HorizontalLayout {
                     visible: cards > 0 && !covered;
-                    height: self.visible ? min(self.preferred-height, root.height * 0.55) : 0px;
+                    height: self.visible ? min(self.preferred-height, root.height * 0.7) : 0px;
                     alignment: center;
                     Panel {
                         width: wide;
@@ -668,8 +668,10 @@ export component Main inherits Window {
                                 of: card;
                                 text: card-details;
                             }
-                            HorizontalLayout {
+                            // On a narrow window they go below each other, so that each can be read.
+                            FlexboxLayout {
                                 spacing: 8px;
+                                alignment: LayoutAlignment.end;
                                 Unread { visible: !request.read; }
                                 Press { text: card-plan ? "Keep planning" : "Deny"; clicked => { root.answer(card, false); to-box(); } }
                                 if card-plan: Press { text: "Begin, accept edits"; enabled: may-allow && request.read && !front; clicked => { root.begin-plan(card, true); to-box(); } }

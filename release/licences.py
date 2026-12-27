@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Writes the licence files that go into the Windows download, into the folder given.
 
-Looks up every library that ends up in the programs, whatever system this runs on. Stops if one
-comes without its licence text: put the text from its repository in release/licences/ and name it
+Looks up every library that ends up in the programs, whatever system this runs on, and takes its
+licence files and the copyright notices in its source. Stops if one comes without its licence text: put the text from its repository in release/licences/ and name it
 in MISSING.
 """
 import json
@@ -27,11 +27,14 @@ MISSING = {
     "lyon_path": "lyon",
     "taffy": "taffy",
 }
+# Contain ported code whose licence is only named in the source, not included.
+EXTRA = {"i-slint-core": "flutter"}
 # Only used while building, but its buttons and pictures end up in the window.
 ALSO = {"i-slint-compiler"}
 # Slint lets you choose a licence. Proven uses the royalty-free one, not these.
 NOT_CHOSEN = {"GPL-3.0-only.txt", "LicenseRef-Slint-Software-3.0.md"}
 TEXT = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense)", re.I)
+NOTICE = re.compile(r"copyright\W+(\(c\)|©|\d{4})|\(c\)\s*\d{4}", re.I)
 SKIP = {"tests", "examples", "benches"}
 
 
@@ -46,6 +49,30 @@ def shipped():
     return {(name, version[1:]) for name, version in (line.split()[:2] for line in tree.splitlines() if line)}
 
 
+def notices(code):
+    """The comments in a source file that carry a copyright notice. Some licences are only there."""
+    comments, marker = [], None
+    for line in code.splitlines():
+        line = line.strip()
+        if marker == "/*":
+            comments[-1].append(line)
+            marker = None if "*/" in line else marker
+            continue
+        if not line:
+            continue  # a licence can have empty lines between its parts
+        now = next((m for m in ("///", "//!", "//", "/*") if line.startswith(m)), None)
+        if now and now != marker:
+            comments.append([])
+        if now:
+            comments[-1].append(line)
+        marker = None if now == "/*" and "*/" in line else now
+    return ["\n".join(comment) for comment in comments if NOTICE.search("\n".join(comment))]
+
+
+def own(name):
+    return (HERE / "licences" / (name + ".txt")).read_text(encoding="utf-8").strip()
+
+
 def texts(package):
     folder = Path(package["manifest_path"]).parent
     found = [
@@ -56,9 +83,17 @@ def texts(package):
         and (TEXT.match(path.name) or path.parent.name == "LICENSES")
         and not (package["name"].startswith(("slint", "i-slint")) and path.name in NOT_CHOSEN)
     ]
+    result = [path.read_text(encoding="utf-8").strip() for path in found]
     if not found and package["name"] in MISSING:
-        found = [HERE / "licences" / (MISSING[package["name"]] + ".txt")]
-    return [path.read_text(encoding="utf-8").strip() for path in found]
+        result.append(own(MISSING[package["name"]]))
+    if not result:
+        return []
+    if package["name"] in EXTRA:
+        result.append(own(EXTRA[package["name"]]))
+    for path in sorted(folder.rglob("*.rs")):
+        if not SKIP & set(path.relative_to(folder).parts):
+            result += notices(path.read_text(encoding="utf-8"))
+    return result
 
 
 def main():

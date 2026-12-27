@@ -1,0 +1,12 @@
+//! Runs several `claude` sessions at once and keeps them going while windows come and go.
+//!
+//! Every start and every approval goes through the proven core. This crate reports events to it and
+//! uses up the permits it hands out.
+#![forbid(unsafe_code)]
+mod engine;
+mod files;
+mod log;
+mod record;
+mod serve;
+
+pub use serve::serve;

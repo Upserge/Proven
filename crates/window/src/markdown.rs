@@ -57,8 +57,7 @@ pub fn blocks(s: &str) -> Vec<Block> {
                 if fence(l).is_some_and(|(c2, n2, rest)| c2 == c && n2 >= n && rest.is_empty()) {
                     break;
                 }
-                let spaces = l.bytes().take_while(|b| *b == b' ').count();
-                code.push(&l[spaces.min(indent)..]);
+                code.push(&l[spaces(l).min(indent)..]);
             }
             let language = language.split_whitespace().next().unwrap_or_default().to_owned();
             out.push(Block::Code { language, text: code.join("\n") });
@@ -87,6 +86,19 @@ pub fn blocks(s: &str) -> Vec<Block> {
             // line of its own.
             if line.trim().is_empty() {
                 while lines.next_if(|l| l.trim().is_empty()).is_some() {}
+                // Four spaces more than the text of the item make it code, shown exactly as written.
+                let code = text.lines().rev().find(|l| item(l)).map(|l| inside(l) + 4);
+                let is_code = |l: &str| code.is_some_and(|n| spaces(l) >= n && !l.trim().is_empty());
+                if let (Some(n), true) = (code, lines.peek().is_some_and(|l| is_code(l))) {
+                    flush(&mut text, &mut out);
+                    let mut code = Vec::new();
+                    while let Some(l) = lines.next_if(|l| is_code(l) || l.trim().is_empty()) {
+                        code.push(l.get(n..).unwrap_or_default());
+                    }
+                    let text = code.join("\n").trim_end().to_owned();
+                    out.push(Block::Code { language: String::new(), text });
+                    continue;
+                }
                 if !(text.lines().any(item) && lines.peek().is_some_and(|l| l.starts_with("  ") || item(l))) {
                     flush(&mut text, &mut out);
                 }
@@ -106,6 +118,16 @@ fn item(line: &str) -> bool {
     let digits = t.bytes().take_while(u8::is_ascii_digit).count();
     ["- ", "* ", "+ "].iter().any(|m| t.starts_with(m))
         || (digits > 0 && [". ", ") "].iter().any(|m| t[digits..].starts_with(m)))
+}
+
+fn spaces(line: &str) -> usize {
+    line.bytes().take_while(|b| *b == b' ').count()
+}
+
+/// Where the text of a list item begins.
+fn inside(line: &str) -> usize {
+    let marker = line.trim_start().bytes().take_while(|b| *b != b' ').count();
+    spaces(line) + marker + 1
 }
 
 /// Lines up the columns of a table.

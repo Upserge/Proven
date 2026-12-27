@@ -319,6 +319,10 @@ fn markdown_is_split_into_parts() {
         blocks("Two:\n1. a\n\n\n   more\n\n2. b\n\nend"),
         [text("Two:\n1. a\n   more\n2. b"), text("end")]
     );
+    assert_eq!(
+        blocks("1. Run:\n\n       echo $((2*3*4))\n\n         _x_\n\n2. b"),
+        [text("1. Run:"), code("", "echo $((2*3*4))\n\n  _x_"), text("2. b")]
+    );
     // Anything at all can be cut anywhere, because replies arrive in pieces.
     let odd = "é```\n   ~~~ 日\n|\n||é|\n>\n>é\n######\n####### x\n1. é\n\n  - ``` a `\n```é";
     for i in (0..=odd.len()).filter(|i| odd.is_char_boundary(*i)) {

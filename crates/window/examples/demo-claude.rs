@@ -66,16 +66,8 @@ fn main() {
                 out(json!({"type":"system","subtype":"init","session_id":session,
                     "claude_code_version":"demo","permissionMode":"default"}));
                 let text = said(&v["message"]["content"]);
-                let text = text.rsplit("</project-memory>").next().unwrap_or_default();
-                if text.contains("long") {
-                    for i in 1..=60 {
-                        write(&format!(
-                            "Paragraph {i}. This goes on for a while, to see that the end stays in view.\n\n"
-                        ));
-                    }
-                    done(&session);
-                    continue;
-                }
+                // Notes and what was said before can stand above it.
+                let text = text.lines().last().unwrap_or_default();
                 // Notes: ones that can be shared at once, and ones from a chat that read the web.
                 if text.contains("remember") {
                     if text.contains("web") {
@@ -94,6 +86,15 @@ fn main() {
                         used(&call, false, "Saved.");
                     }
                     write("I saved that for the other chats.");
+                    done(&session);
+                    continue;
+                }
+                if text.contains("long") {
+                    for i in 1..=60 {
+                        write(&format!(
+                            "Paragraph {i}. This goes on for a while, to see that the end stays in view.\n\n"
+                        ));
+                    }
                     done(&session);
                     continue;
                 }

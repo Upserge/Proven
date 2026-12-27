@@ -205,6 +205,36 @@ component Unread inherits Text {
     horizontal-stretch: 1;
 }
 
+// One line to type in.
+component Field inherits Panel {
+    in-out property <string> text <=> line.text;
+    in property <string> name;
+    callback edited(string);
+    callback accepted(string);
+    callback escaped();
+    public function start() { line.focus(); line.select-all(); }
+    border-radius: 8px;
+    border-color: line.has-focus ? Look.accent : Look.line;
+    if line.text == "": Text { accessible-role: none; x: 10px; text: name; color: Look.faint; font-size: 13px; }
+    line := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        single-line: true;
+        font-size: 13px;
+        color: Look.ink;
+        accessible-role: text-input;
+        accessible-label: name;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.escaped(); return accept; }
+            return reject;
+        }
+    }
+}
+
 export component Main inherits Window {
     title: "Proven";
     preferred-width: 1100px;
@@ -246,12 +276,24 @@ export component Main inherits Window {
     in property <bool> may-allow;
     in property <bool> may-trust;
     in property <bool> may-resume;
+    // The chat is in the history. Deleting it is asked about first.
+    in property <bool> saved;
+    in property <bool> can-delete;
+    in property <bool> deleting;
+    in property <bool> may-delete;
+    property <bool> renaming;
 
     in-out property <string> draft;
     property <bool> about;
+    property <string> look;
 
     callback new-chat();
     callback pick(string);
+    callback search(string);
+    callback rename(string);
+    callback ask-delete();
+    callback keep();
+    callback delete();
     callback set-folder(string);
     callback browse();
     callback send(string) -> bool;
@@ -293,7 +335,14 @@ export component Main inherits Window {
             VerticalLayout {
                 padding: 10px;
                 spacing: 8px;
-                Press { text: "New chat"; clicked => { root.new-chat(); box.focus(); } }
+                Press { text: "New chat"; clicked => { renaming = false; root.new-chat(); box.focus(); } }
+                Field {
+                    height: 32px;
+                    name: "Search chats";
+                    edited(t) => { root.search(t); }
+                    text <=> look;
+                }
+                if look != "" && chats.length == 0: Text { text: "Nothing found."; color: Look.faint; font-size: 12px; }
                 ListView {
                     for c in chats: Rectangle {
                         height: 46px;
@@ -301,8 +350,8 @@ export component Main inherits Window {
                         background: c.current || t.has-hover ? Look.hover : transparent;
                         accessible-role: button;
                         accessible-label: c.title + ", " + c.folder + (c.status == "" ? "" : ", " + c.status);
-                        accessible-action-default => { root.pick(c.id); }
-                        t := TouchArea { clicked => { root.pick(c.id); } }
+                        accessible-action-default => { renaming = false; root.pick(c.id); }
+                        t := TouchArea { clicked => { renaming = false; root.pick(c.id); } }
                         VerticalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
@@ -329,6 +378,34 @@ export component Main inherits Window {
                 spacing: 12px;
                 Text { text: heading; color: Look.ink; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                 Text { text: status; color: Look.faint; font-size: 12px; vertical-alignment: center; }
+                if saved && !asking && !about: Press { height: 26px; text: "Rename"; quiet: true; enabled: connected; clicked => { renaming = !renaming; } }
+                if saved && !asking && !about: Press { height: 26px; text: "Delete"; quiet: true; enabled: can-delete; clicked => { root.ask-delete(); } }
+            }
+            if renaming && saved: HorizontalLayout {
+                padding: 8px;
+                padding-left: 20px;
+                spacing: 10px;
+                Field {
+                    height: 32px;
+                    horizontal-stretch: 1;
+                    name: "New name";
+                    text: heading;
+                    init => { self.start(); }
+                    accepted(t) => { root.rename(t); renaming = false; box.focus(); }
+                    escaped => { renaming = false; box.focus(); }
+                }
+                Press { text: "Cancel"; quiet: true; clicked => { renaming = false; } }
+            }
+            if deleting: Rectangle {
+                background: Look.mine;
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-left: 20px;
+                    spacing: 10px;
+                    Text { text: "Delete this chat and everything saved about it? This cannot be undone."; color: Look.ink; font-size: 13px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                    Press { text: "Keep it"; clicked => { root.keep(); } }
+                    Press { text: "Delete for good"; strong: true; enabled: may-delete; clicked => { root.delete(); } }
+                }
             }
             for bar[i] in [
                 { text: root.stopped ? "Everything is stopped. No chat can start until you press Resume." : "", close: false, open: false },

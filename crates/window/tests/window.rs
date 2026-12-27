@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 use proven_link::{Card, Event, Look, Message, Reply, Request, State, Status, Thread};
 use proven_window::markdown::{blocks, web, Block};
-use proven_window::model::{summary, Item, Model, GONE, SETTLE};
+use proven_window::model::{summary, Item, Loaded, Model, GONE, PAGE, SETTLE};
 use std::time::Instant;
 
 struct Test {
@@ -19,6 +19,8 @@ impl Test {
         let mut m = Model::default();
         m.new_chat(now);
         m.connect(1);
+        // Nothing is saved yet.
+        assert!(matches!(m.out.remove(0).0, Request::Chats { skip: 0, .. }));
         let id = m.selected.unwrap();
         m.folder(id, " /work/app ");
         assert_eq!(m.chat().unwrap().folder, " /work/app ", "kept as typed");
@@ -209,7 +211,8 @@ fn a_new_connection_forgets_presses_and_repeats_nothing() {
     t.m.disconnect();
     assert!(t.m.out.is_empty() && !t.m.may_allow(t.now));
     t.m.connect(1);
-    assert!(t.m.out.is_empty());
+    // Only the list of saved chats is asked for again, which changes nothing.
+    assert!(t.m.out.iter().all(|(r, _)| matches!(r, Request::Chats { .. })));
     let before = t.items().to_vec();
     for number in 1..=t.event {
         let event = Event::Text { text: "again".into() };
@@ -597,4 +600,153 @@ fn the_history_says_that_a_chat_is_gone_in_these_words() {
     }
     drop(h);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+fn saved(chat: u64, title: &str) -> proven_link::Chat {
+    proven_link::Chat { chat, title: title.into(), folder: "/work/app".into(), changed: 0 }
+}
+
+/// Connected, with two saved chats, of which 5 was used last.
+fn with_saved() -> Test {
+    let now = Instant::now();
+    let mut t = Test { m: Model::default(), now, asked: 0, event: 0 };
+    t.m.new_chat(now);
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Chats(vec![saved(5, "five"), saved(3, "three")])));
+    t
+}
+
+#[test]
+fn a_saved_chat_is_listed_opened_and_continued() {
+    use proven_link::{Entry, Kind};
+    let mut t = with_saved();
+    assert!(t.m.out.is_empty(), "what is in them is not asked for yet");
+    let titles = |t: &Test| t.m.chats.iter().rev().map(|c| c.title()).collect::<Vec<_>>();
+    assert_eq!(titles(&t), ["New chat", "five", "three"]);
+    t.m.open(3, t.now);
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::Entries { chat: 3, before: None, most: PAGE });
+    assert!(!t.m.say("too early"));
+    let entry = |entry, kind, text: &str| Entry { entry, kind, at: 0, text: text.into() };
+    let page = (100..100 + u64::from(PAGE)).map(|n| entry(n, Kind::Said, "hi")).collect();
+    t.answer(id, Ok(Reply::Entries(page)));
+    assert_eq!((t.items().len(), &t.items()[0]), (PAGE as usize + 1, &Item::Earlier(100)));
+    t.m.open_tool(0);
+    t.m.open_tool(0);
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::Entries { chat: 3, before: Some(100), most: PAGE });
+    t.answer(id, Ok(Reply::Entries(vec![entry(1, Kind::Said, "first"), entry(2, Kind::Denied, "Bash\n{}")])));
+    assert_eq!((t.items().len(), &t.items()[0]), (PAGE as usize + 2, &Item::Said("first".into())));
+    assert!(
+        matches!(&t.items()[1], Item::Tool { tool, details, allowed: Some(false), .. } if tool == "Bash" && details == "{}")
+    );
+    // Saying something goes on with it, and moves it up.
+    assert!(t.m.say("more"));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    assert!(matches!(t.asks().1, Request::Start { chat: Some(3), .. }));
+    let started = Event::Started {
+        folder: "/work/app".into(),
+        program: String::new(),
+        chat: Some(3),
+        resume: None,
+        findings: vec![],
+    };
+    t.event(9, started);
+    t.event(9, Event::Said { text: "more".into() });
+    assert_eq!(titles(&t), ["three", "New chat", "five"]);
+    // A press on "New chat" never opens a saved one.
+    t.m.new_chat(t.now);
+    assert!(t.m.chat().unwrap().saved.is_none());
+}
+
+#[test]
+fn what_cannot_be_loaded_can_be_tried_again() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Err("The disk is slow."));
+    assert_eq!(t.m.chat().unwrap().loaded, Loaded::No);
+    t.m.open(5, t.now);
+    t.asks();
+    t.m.disconnect();
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Chats(vec![saved(5, "five")])));
+    assert!(matches!(t.asks().1, Request::Entries { chat: 5, .. }));
+}
+
+#[test]
+fn a_saved_chat_that_runs_elsewhere_is_shown_once() {
+    let mut t = with_saved();
+    let mut now = thread(vec![card(1)]);
+    now.chat = Some(5);
+    t.state(vec![now]);
+    let same: Vec<_> = t.m.chats.iter().filter(|c| c.saved == Some(5)).collect();
+    assert_eq!((same.len(), same[0].thread, same[0].cards.len()), (1, Some(7), 1));
+    assert!(matches!(same[0].items[0], Item::Note(_)));
+}
+
+#[test]
+fn only_the_newest_words_are_looked_for() {
+    let mut t = with_saved();
+    t.m.search("f");
+    let (id, _) = t.asks();
+    t.m.search("fo");
+    t.m.search("four");
+    assert!(t.m.out.is_empty());
+    let four = proven_link::Found { chat: saved(4, "four"), entry: Some((8, "number four".into())) };
+    t.answer(id, Ok(Reply::Found(vec![])));
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::Search { words: "four".into(), most: 50 });
+    t.answer(id, Ok(Reply::Found(vec![four])));
+    // It was not in the list.
+    t.m.open(4, t.now);
+    assert!(matches!(t.asks().1, Request::Entries { chat: 4, .. }));
+    t.m.search("");
+    assert!(t.m.found.is_empty());
+}
+
+#[test]
+fn a_chat_is_deleted_only_when_the_person_means_it() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    t.asks();
+    t.m.delete(t.now);
+    t.m.ask_delete(t.now);
+    // The second half of a double click.
+    t.m.delete(t.now);
+    assert!(t.m.out.is_empty());
+    t.now += SETTLE;
+    t.m.open(3, t.now);
+    t.asks();
+    t.m.delete(t.now);
+    assert!(t.m.out.is_empty(), "the question was about another chat");
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::DeleteChat { chat: 3 });
+    t.answer(id, Ok(Reply::Deleted { left: vec!["a file".into()] }));
+    assert!(t.m.chats.iter().all(|c| c.saved != Some(3)) && t.m.chat().is_some());
+    assert!(t.m.problem.as_deref().unwrap().contains("a file"));
+    // Not while it runs.
+    let mut t = Test::running();
+    t.m.ask_delete(t.now);
+    assert_eq!(t.m.deleting(t.now), None);
+}
+
+#[test]
+fn a_new_name_shows_once_it_is_saved() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    t.asks();
+    t.m.rename("  ");
+    t.m.rename(" better ");
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::RenameChat { chat: 5, title: "better".into() });
+    assert_eq!(t.m.chat().unwrap().title(), "five");
+    t.answer(id, Ok(Reply::Done {}));
+    assert_eq!(t.m.chat().unwrap().title(), "better");
 }

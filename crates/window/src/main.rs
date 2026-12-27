@@ -177,11 +177,32 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_uncovered(on(app, |m| m.uncovered(Instant::now())));
     w.on_trust(on(app, |m| m.trust(Instant::now())));
     w.on_do_not_trust(on(app, Model::do_not_trust));
+    w.on_ask_delete(on(app, |m| m.ask_delete(Instant::now())));
+    w.on_keep(on(app, Model::keep));
+    w.on_delete(on(app, |m| m.delete(Instant::now())));
+    let a = Rc::clone(app);
+    w.on_rename(move |t| {
+        a.model.borrow_mut().rename(&t);
+        a.refresh();
+    });
+    let a = Rc::clone(app);
+    w.on_search(move |t| {
+        a.model.borrow_mut().search(&t);
+        a.refresh();
+    });
     w.on_close_problem(on(app, |m| m.problem = None));
     let a = Rc::clone(app);
     w.on_pick(move |id| {
-        if let Ok(id) = id.parse() {
-            a.model.borrow_mut().select(id, Instant::now());
+        let now = Instant::now();
+        // One that was found goes by its number in the chat history.
+        match id.strip_prefix("saved/").map(str::parse) {
+            Some(Ok(saved)) => a.model.borrow_mut().open(saved, now),
+            Some(Err(_)) => {}
+            None => {
+                if let Ok(id) = id.parse() {
+                    a.model.borrow_mut().select(id, now);
+                }
+            }
         }
         a.follow.set(true);
         a.refresh();
@@ -342,7 +363,18 @@ impl App {
             waiting: c.status == Status::Waiting && c.thread.is_some(),
             current: Some(c.id) == m.selected,
         });
-        same_or_set(&w.get_chats(), entries.collect(), |v| w.set_chats(v));
+        let found = m.found.iter().map(|f| Entry {
+            id: format!("saved/{}", f.chat.chat).into(),
+            title: f.chat.title.as_str().into(),
+            folder: match &f.entry {
+                Some((_, around)) => around.split_whitespace().collect::<Vec<_>>().join(" ").into(),
+                None => short_folder(&f.chat.folder).into(),
+            },
+            current: m.chat().is_some_and(|c| c.saved == Some(f.chat.chat)),
+            ..Entry::default()
+        });
+        let entries = if m.words.is_empty() { entries.collect() } else { found.collect() };
+        same_or_set(&w.get_chats(), entries, |v| w.set_chats(v));
         w.set_connected(m.connected);
         w.set_stopped(m.stopped);
         let trouble = [&m.problem, &m.trouble].into_iter().flatten().cloned().collect::<Vec<_>>().join("\n");
@@ -354,7 +386,9 @@ impl App {
         w.set_status(if m.connected { status(c) } else { "Connecting" }.into());
         w.set_working(matches!(c.status, Status::Working | Status::Waiting) && c.thread.is_some());
         w.set_running(c.thread.is_some());
-        w.set_choosing(c.items.is_empty() && c.thread.is_none() && !c.starting);
+        w.set_choosing(c.fresh());
+        w.set_saved(c.saved.is_some());
+        w.set_can_delete(m.connected && c.saved.is_some() && c.thread.is_none() && !c.starting);
         if w.get_folder() != c.folder.as_str() {
             w.set_folder(c.folder.as_str().into());
         }
@@ -378,9 +412,13 @@ impl App {
         w.set_may_allow(may);
         w.set_may_trust(may_trust);
         let may_resume = m.may_resume(now);
+        let deleting = m.deleting(now);
+        w.set_deleting(deleting.is_some());
+        w.set_may_delete(deleting == Some(true));
         w.set_may_resume(may_resume);
         if m.connected
             && ((m.stopped && !may_resume)
+                || deleting == Some(false)
                 || (c.look.is_some() && !may_trust)
                 || (!c.cards.is_empty() && !may))
         {
@@ -513,6 +551,7 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
     match item {
         Item::Said(s) => vec![plain(Kind::Said, s)],
         Item::Note(s) => vec![plain(Kind::Note, s)],
+        Item::Earlier(_) => vec![Row { label: "Show what was said earlier".into(), ..plain(Kind::Tool, "") }],
         Item::Reply { text, .. } => blocks(text)
             .into_iter()
             .map(|b| match b {
@@ -526,7 +565,8 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
         Item::Tool { tool, details, allowed, done, open, .. } => {
             let outcome = match (allowed, done) {
                 (Some(false), _) => "You said no",
-                (_, None) => "",
+                (Some(true), None) => "You allowed it",
+                (None, None) => "",
                 (_, Some((true, _))) => "Done",
                 (_, Some((false, _))) => "Failed",
             };

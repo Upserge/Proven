@@ -31,7 +31,7 @@ The program is not signed yet, so Windows may warn you. If Smart App Control blo
 | Ask for the story again, close the window while it writes, and open it again | The chat is still there, and Claude kept writing |
 | Press **Stop everything** in the sidebar, then **Resume**, and ask `What file did you make?` | Claude remembers `hello.txt` |
 
-Then look around: pin or rename a chat with the **⋯** next to it, search with Ctrl+K, choose another model under the message box, and try **Dark** in **Settings**. Ctrl+/ lists the shortcuts.
+Then look around: pin or rename a chat with the **⋯** next to it, search with Ctrl+K, choose another model under the message box, and try **Dark** and the themes in **Settings**. Ctrl+/ lists the shortcuts.
 
 ## Tell us
 

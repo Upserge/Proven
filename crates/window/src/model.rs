@@ -20,6 +20,9 @@ const LOST: &str = "Part of this chat is missing here. The chat no longer exists
 /// More chats than this are only found by searching.
 const LISTED: u32 = 2000;
 
+/// What `claude` calls the model that it chooses by itself.
+pub const USUAL: &str = "default";
+
 /// What the chat history says about a chat that it does not have.
 pub const GONE: &str = "This chat no longer exists.";
 
@@ -54,6 +57,8 @@ pub struct Chat {
     /// The thread it runs in or last ran in.
     latest: Option<u64>,
     pub folder: String,
+    /// The person chose the folder.
+    chosen: bool,
     /// Its number in the chat history, by which it can go on after it ended.
     pub saved: Option<u64>,
     /// What the chat history calls it.
@@ -342,6 +347,7 @@ impl Model {
             thread,
             latest: thread,
             folder,
+            chosen: false,
             saved: None,
             name: String::new(),
             loaded: Loaded::Yes,
@@ -371,14 +377,24 @@ impl Model {
 
     // What the person does.
 
-    /// Opens an empty chat, or the one that is already there.
+    /// Opens an empty chat, or the one that is already there. It begins in the folder that was used last,
+    /// unless the person chose one.
     pub fn new_chat(&mut self, now: Instant) {
-        let empty = self.chats.iter().find(|c| c.fresh());
         self.notes.close();
-        self.selected = Some(match empty.map(|c| c.id) {
-            Some(id) => id,
+        self.deleting = None;
+        if self.chat().is_some_and(Chat::fresh) {
+            return;
+        }
+        let last = self.chat().or_else(|| self.chats.iter().rev().find(|c| !c.fresh()));
+        let folder = last.map(|c| c.folder.clone()).unwrap_or_default();
+        let id = match self.chats.iter_mut().find(|c| c.fresh()) {
+            Some(c) => {
+                if !c.chosen {
+                    c.folder = folder;
+                }
+                c.id
+            }
             None => {
-                let folder = self.chat().map(|c| c.folder.clone()).unwrap_or_default();
                 let id = self.add(folder, None, now);
                 let model = self.model.clone();
                 if let Some(c) = self.get(id) {
@@ -386,7 +402,8 @@ impl Model {
                 }
                 id
             }
-        });
+        };
+        self.selected = Some(id);
     }
 
     /// Goes to the chat that many places further in this list, and around at its ends.
@@ -554,6 +571,7 @@ impl Model {
     pub fn folder(&mut self, id: u64, folder: &str) {
         if let Some(c) = self.get(id).filter(|c| c.fresh()) {
             folder.clone_into(&mut c.folder);
+            c.chosen = !folder.trim().is_empty();
         }
     }
 
@@ -566,13 +584,15 @@ impl Model {
         })
     }
 
-    /// Chooses the model of the selected chat. Without one, `claude` decides.
-    pub fn choose_model(&mut self, model: Option<String>) {
+    /// Chooses the model of the selected chat.
+    pub fn choose_model(&mut self, name: &str) {
         if !self.may_choose_model() {
             return;
         }
         let Some(c) = self.selected.and_then(|id| self.get(id)) else { return };
-        if c.model == model {
+        // Without a model, the person's own settings count too. A chat that goes on would keep its old one.
+        let model = Some(name.to_owned()).filter(|n| n != USUAL || !c.fresh());
+        if c.model == model || (name == USUAL && c.usual && c.model.is_none()) {
             return;
         }
         c.model.clone_from(&model);
@@ -814,8 +834,9 @@ impl Model {
                 let more = chats.len() as u32 >= PAGE && skip + PAGE < LISTED;
                 // A new chat begins in the folder that was used last, unless the person chose one.
                 let last = chats.first().filter(|_| skip == 0).map(|c| c.folder.clone());
-                if let Some(c) = self.chats.iter_mut().find(|c| c.fresh() && c.folder.is_empty()) {
-                    c.folder = last.unwrap_or_default();
+                let empty = self.chats.iter_mut().find(|c| c.fresh() && c.folder.is_empty());
+                if let (Some(c), Some(last)) = (empty, last) {
+                    c.folder = last;
                 }
                 for c in chats {
                     self.list(c, now);

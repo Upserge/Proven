@@ -1,21 +1,42 @@
 import { ScrollView, Palette } from "std-widgets.slint";
 
+struct Colours { page: color, side: color, raised: color, mine: color, code: color, line: color, hover: color, press: color, ink: color, faint: color, accent: color, words: color }
+
 export global Look {
     // 0: as the computer, 1: light, 2: dark.
     in property <int> wanted;
     out property <bool> computer: Palette.color-scheme == ColorScheme.dark;
     out property <bool> dark: wanted == 0 ? computer : wanted == 2;
-    out property <color> page: dark ? #262624 : #faf9f5;
-    out property <color> side: dark ? #1f1e1d : #f3f1ea;
-    out property <color> raised: dark ? #30302e : #ffffff;
-    out property <color> mine: dark ? #141413 : #ece8dd;
-    out property <color> code: dark ? #1c1b1a : #f3f0e8;
-    out property <color> line: dark ? #45443f : #dcd8cc;
-    out property <color> hover: dark ? #3a3936 : #e8e4d8;
-    out property <color> press: dark ? #4a4945 : #dcd7c9;
-    out property <color> ink: dark ? #f0eee6 : #1f1e1d;
-    out property <color> faint: dark ? #b4b1a7 : #69665d;
-    out property <color> accent: dark ? #d97757 : #b8532f;
+    // Which of the themes is in use.
+    in property <int> theme;
+    out property <[string]> names: ["Sand", "Slate", "Forest", "Plum", "High contrast"];
+    // For each theme: its light and its dark colours. "faint" and "accent" can be read on all of the
+    // backgrounds, and "words" on "accent".
+    out property <[Colours]> all: [
+        { page: #faf9f5, side: #f3f1ea, raised: #ffffff, mine: #ece8dd, code: #f3f0e8, line: #dcd8cc, hover: #e8e4d8, press: #dcd7c9, ink: #1f1e1d, faint: #69665d, accent: #a04623, words: #ffffff },
+        { page: #262624, side: #1f1e1d, raised: #30302e, mine: #141413, code: #1c1b1a, line: #45443f, hover: #3a3936, press: #4a4945, ink: #f0eee6, faint: #b4b1a7, accent: #e59676, words: #1f1e1d },
+        { page: #f8fafc, side: #eff3f7, raised: #ffffff, mine: #e2e8f0, code: #eef2f7, line: #d3dbe5, hover: #e1e8f0, press: #d1dae5, ink: #18212d, faint: #586577, accent: #2563b8, words: #ffffff },
+        { page: #1c2128, side: #161a20, raised: #272e37, mine: #11151a, code: #14181e, line: #3b4450, hover: #2f3742, press: #3e4855, ink: #e6ebf1, faint: #a5b0be, accent: #78aef0, words: #11151a },
+        { page: #f7faf6, side: #ecf3eb, raised: #ffffff, mine: #dfeadd, code: #edf3eb, line: #cfdccc, hover: #dde8da, press: #cbdac8, ink: #1a231b, faint: #56665a, accent: #2c7044, words: #ffffff },
+        { page: #1e2520, side: #181e1a, raised: #29322b, mine: #121713, code: #161b17, line: #3d4940, hover: #313b34, press: #404c43, ink: #e6eee7, faint: #a6b5a9, accent: #74c08c, words: #121713 },
+        { page: #fbf8fb, side: #f4eef4, raised: #ffffff, mine: #ebe1ec, code: #f3edf4, line: #dfd3e0, hover: #eadfeb, press: #dccedd, ink: #251c27, faint: #6b5d6e, accent: #8a3f93, words: #ffffff },
+        { page: #262028, side: #1f1a21, raised: #312a34, mine: #161218, code: #1b161d, line: #483e4c, hover: #3b323f, press: #4c4150, ink: #f0e8f1, faint: #b8aabb, accent: #d394dc, words: #1b161d },
+        { page: #ffffff, side: #ffffff, raised: #ffffff, mine: #e6e6e6, code: #f2f2f2, line: #5a5a5a, hover: #dadada, press: #c4c4c4, ink: #000000, faint: #333333, accent: #0037b3, words: #ffffff },
+        { page: #000000, side: #000000, raised: #0c0c0c, mine: #262626, code: #101010, line: #a6a6a6, hover: #303030, press: #454545, ink: #ffffff, faint: #dcdcdc, accent: #ffd400, words: #000000 },
+    ];
+    property <Colours> now: all[theme * 2 + (dark ? 1 : 0)];
+    out property <color> page: now.page;
+    out property <color> side: now.side;
+    out property <color> raised: now.raised;
+    out property <color> mine: now.mine;
+    out property <color> code: now.code;
+    out property <color> line: now.line;
+    out property <color> hover: now.hover;
+    out property <color> press: now.press;
+    out property <color> ink: now.ink;
+    out property <color> faint: now.faint;
+    out property <color> accent: now.accent;
+    out property <color> words: now.words;
     in property <string> mono: "Consolas";
 }
 
@@ -79,7 +100,7 @@ export component IconPress inherits Rectangle {
     border-radius: strong ? size / 2 : 7px;
     opacity: enabled ? 1 : 0.4;
     background: strong ? Look.accent : touch.has-hover && enabled ? Look.press : transparent;
-    Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; draws: root.draws; filled: root.filled; ink: strong ? white : touch.has-hover ? Look.ink : Look.faint; }
+    Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; draws: root.draws; filled: root.filled; ink: strong ? Look.words : touch.has-hover ? Look.ink : Look.faint; }
     scope := FocusScope {
         enabled: root.enabled;
         key-pressed(e) => {
@@ -204,7 +225,7 @@ export component Press inherits Rectangle {
     label := Text {
         accessible-role: none; // The button says it.
         text: root.text;
-        color: strong ? white : Look.ink;
+        color: strong ? Look.words : Look.ink;
         font-size: 13px;
         font-weight: strong ? 600 : 400;
     }
@@ -331,4 +352,42 @@ export component Field inherits Panel {
             return reject;
         }
     }
+}
+
+// Shows a theme in its own colours.
+export component ThemePress inherits Rectangle {
+    in property <int> theme;
+    in property <bool> on;
+    property <Colours> looks: Look.all[theme * 2 + (Look.dark ? 1 : 0)];
+    callback clicked();
+    accessible-role: button;
+    accessible-label: "Theme: " + Look.names[theme];
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-action-default => { clicked(); }
+    width: 116px;
+    height: 92px;
+    Rectangle {
+        y: 0;
+        height: 64px;
+        border-radius: 10px;
+        clip: true;
+        background: looks.page;
+        Rectangle { x: 0; width: 34px; background: looks.side; }
+        Rectangle { x: 6px; y: 10px; width: 22px; height: 4px; border-radius: 2px; background: looks.faint; }
+        Rectangle { x: 6px; y: 20px; width: 16px; height: 4px; border-radius: 2px; background: looks.faint; }
+        Rectangle { x: 74px; y: 9px; width: 34px; height: 12px; border-radius: 6px; background: looks.mine; }
+        Rectangle { x: 42px; y: 28px; width: 50px; height: 4px; border-radius: 2px; background: looks.ink; }
+        Rectangle { x: 42px; y: 42px; width: 66px; height: 14px; border-radius: 7px; background: looks.raised; border-width: 1px; border-color: looks.line; }
+        Rectangle { x: 96px; y: 44px; width: 10px; height: 10px; border-radius: 5px; background: looks.accent; }
+    }
+    Rectangle { y: 0; height: 64px; border-radius: 10px; border-width: on || scope.has-focus ? 2px : 1px; border-color: on || scope.has-focus ? Look.accent : Look.line; }
+    Text { accessible-role: none; y: 70px; text: Look.names[theme]; font-size: 12px; font-weight: on ? 600 : 400; color: Look.ink; }
+    scope := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " && !e.repeat) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }

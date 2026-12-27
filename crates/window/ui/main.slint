@@ -1,5 +1,5 @@
 import { ListView, ScrollView, AboutSlint } from "std-widgets.slint";
-import { Look, Press, Words, Panel, Reader, Unread, Field, Icon, IconPress, LinePress, Choice, Choices, Drawn } from "parts.slint";
+import { Look, Press, Words, Panel, Reader, Unread, Field, Icon, IconPress, LinePress, ThemePress, Choice, Choices, Drawn } from "parts.slint";
 import { Kind, Row, RowView } from "rows.slint";
 import { Shared, SharedNotes } from "notes.slint";
 export { Look, Kind, Row, Shared, Choice }
@@ -83,6 +83,7 @@ export component Main inherits Window {
     in property <bool> by-folder;
     in property <bool> narrow;
     in property <int> appearance <=> Look.wanted;
+    in property <int> theme <=> Look.theme;
 
     // Looking for a chat.
     property <bool> searching;
@@ -153,6 +154,7 @@ export component Main inherits Window {
     callback set-by-folder(bool);
     callback set-narrow(bool);
     callback set-appearance(int);
+    callback set-theme(int);
     callback browse();
     callback send(string) -> bool;
     callback typed(string);
@@ -180,13 +182,20 @@ export component Main inherits Window {
             || list.content-y <= list.visible-height - list.content-height + 20px;
     }
     public function to-end() { list.content-y = min(0px, list.visible-height - list.content-height); }
-    public function focus-box() { box.focus(); }
+    public function focus-box() { to-box(); }
+    // To the message box, or if it is not there, to the window, which still takes shortcuts.
+    function to-box() { if (covered || asking) { all-keys.focus(); } else { box.focus(); } }
+    // The box comes and goes with what is shown.
+    property <bool> boxed: !covered && !asking;
+    changed boxed => { if (!front && !renaming && !note-writing) { to-box(); } }
 
-    function close-page() { page = ""; root.uncovered(); box.focus(); }
-    function close-menu() { menu = ""; root.uncovered(); box.focus(); }
-    function close-search() { searching = false; root.search(""); root.uncovered(); box.focus(); }
+    function close-page() { page = ""; root.uncovered(); to-box(); }
+    // Opens the chat first, because closing the search forgets what was found.
+    function go(id: string) { open-chat(id); close-search(); }
+    function close-menu() { menu = ""; root.uncovered(); to-box(); }
+    function close-search() { searching = false; root.search(""); root.uncovered(); to-box(); }
     function open-search() { menu = ""; result = 0; root.search(""); searching = true; }
-    function open-page(p: string) { menu = ""; renamed = ""; page = p; }
+    function open-page(p: string) { menu = ""; renamed = ""; page = p; to-box(); }
     // Below what was pressed, or above it.
     function open-menu(m: string, x: length, y: length, above: bool) {
         menu-x = x;
@@ -197,8 +206,8 @@ export component Main inherits Window {
     function open-folders() { open-menu("folder", folder-press.absolute-position.x, folder-press.absolute-position.y + (start ? folder-press.height + 4px : -6px), !start); }
     function open-models() { if (may-model) { open-menu("model", model-press.absolute-position.x + model-press.width - 300px, model-press.absolute-position.y + (start ? model-press.height + 4px : -6px), !start); } }
     function open-modes() { open-menu("mode", mode-press.absolute-position.x, mode-press.absolute-position.y + (start ? mode-press.height + 4px : -6px), !start); }
-    function open-chat(id: string) { renamed = ""; page = ""; root.pick(id); box.focus(); }
-    function begin() { renamed = ""; page = ""; menu = ""; if (searching) { searching = false; root.search(""); } root.new-chat(); box.focus(); }
+    function open-chat(id: string) { renamed = ""; page = ""; root.pick(id); to-box(); }
+    function begin() { renamed = ""; page = ""; menu = ""; if (searching) { searching = false; root.search(""); } root.new-chat(); to-box(); }
     function chosen(c: string) {
         picked = menu;
         close-menu();
@@ -224,18 +233,21 @@ export component Main inherits Window {
     function say() {
         if (choosing && folder == "") { open-folders(); return; }
         if (root.send(box.text)) { root.draft = ""; }
-        box.focus();
+        to-box();
     }
 
     // Puts words on the clipboard.
     copier := TextInput { x: -10px; width: 1px; height: 1px; visible: false; accessible-role: none; }
 
     all-keys := FocusScope {
+        // A press beside everything leaves the cursor where it is.
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
         width: 100%;
         height: 100%;
         capture-key-pressed(e) => {
             if (deleting) {
-                if (e.text == Key.Escape) { root.keep(); root.uncovered(); box.focus(); return accept; }
+                if (e.text == Key.Escape) { root.keep(); root.uncovered(); to-box(); return accept; }
                 return reject;
             }
             if (!e.modifiers.control || e.modifiers.alt || e.repeat) { return reject; }
@@ -244,7 +256,7 @@ export component Main inherits Window {
             if (e.text == "/") { if (page == "shortcuts") { close-page(); } else if (!searching) { open-page("shortcuts"); } return accept; }
             if (e.text == ",") { if (!searching) { open-page("settings"); } return accept; }
             if (front) { return reject; }
-            if (e.text == Key.Tab || e.text == Key.Backtab) { page = ""; renamed = ""; root.step(e.modifiers.shift || e.text == Key.Backtab ? -1 : 1); box.focus(); return accept; }
+            if (e.text == Key.Tab || e.text == Key.Backtab) { page = ""; renamed = ""; root.step(e.modifiers.shift || e.text == Key.Backtab ? -1 : 1); to-box(); return accept; }
             if (e.modifiers.shift && (e.text == "I" || e.text == "i") && !covered && !asking) { open-models(); return accept; }
             if (e.modifiers.shift && (e.text == "M" || e.text == "m") && !covered && !asking) { open-modes(); return accept; }
             return reject;
@@ -351,8 +363,8 @@ export component Main inherits Window {
                         name: "New name";
                         text: heading;
                         init => { self.start(); }
-                        accepted(t) => { root.rename(t); renamed = ""; box.focus(); }
-                        escaped => { renamed = ""; box.focus(); }
+                        accepted(t) => { root.rename(t); renamed = ""; to-box(); }
+                        escaped => { renamed = ""; to-box(); }
                     }
                     if page == "" && !(renaming && saved && !covered): title := LinePress {
                         max-width: self.preferred-width;
@@ -431,6 +443,18 @@ export component Main inherits Window {
                                 for a[i] in ["System", "Light", "Dark"]: LinePress { text: a; on: appearance == i; clicked => { root.set-appearance(i); } }
                             }
                             Rectangle { height: 8px; }
+                            Text { text: "Theme"; font-weight: 600; color: Look.ink; }
+                            HorizontalLayout {
+                                alignment: LayoutAlignment.start;
+                                spacing: 10px;
+                                for n[i] in Look.names: ThemePress {
+                                    width: min(116px, (min(640px, root.width - side - 40px) - 40px) / 5);
+                                    theme: i;
+                                    on: root.theme == i;
+                                    clicked => { root.set-theme(i); }
+                                }
+                            }
+                            Rectangle { height: 8px; }
                             Text { text: "Chats in the sidebar"; font-weight: 600; color: Look.ink; }
                             HorizontalLayout {
                                 alignment: LayoutAlignment.start;
@@ -467,7 +491,7 @@ export component Main inherits Window {
                                 // Its words follow the computer's colours, whatever was chosen here.
                                 height: 180px;
                                 border-radius: 12px;
-                                background: Look.computer ? #262624 : #faf9f5;
+                                background: Look.computer ? #1f1e1d : #ffffff;
                                 AboutSlint { x: 10px; y: 10px; width: parent.width - 20px; height: 160px; }
                             }
                         }
@@ -500,7 +524,7 @@ export component Main inherits Window {
                     typed(t) => { root.note-typed(t); }
                     cancel => { root.cancel-note(); }
                     save => { root.save-note(); }
-                    close => { root.close-notes(); box.focus(); }
+                    close => { root.close-notes(); to-box(); }
                 }
                 if !covered && asking: Rectangle {
                     vertical-stretch: 1;
@@ -533,8 +557,8 @@ export component Main inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             Unread { visible: !all.read; }
-                            Press { text: "Do not trust"; clicked => { root.do-not-trust(); box.focus(); } }
-                            Press { text: "Trust and start"; strong: true; enabled: may-trust && all.read && !front; clicked => { root.trust(); box.focus(); } }
+                            Press { text: "Do not trust"; clicked => { root.do-not-trust(); to-box(); } }
+                            Press { text: "Trust and start"; strong: true; enabled: may-trust && all.read && !front; clicked => { root.trust(); to-box(); } }
                         }
                         Rectangle { vertical-stretch: 0.01; }
                     }
@@ -612,8 +636,8 @@ export component Main inherits Window {
                             HorizontalLayout {
                                 spacing: 8px;
                                 Unread { visible: !request.read; }
-                                Press { text: "Deny"; clicked => { root.answer(card, false); box.focus(); } }
-                                Press { text: "Allow once"; strong: true; enabled: may-allow && request.read && !front; clicked => { root.answer(card, true); box.focus(); } }
+                                Press { text: "Deny"; clicked => { root.answer(card, false); to-box(); } }
+                                Press { text: "Allow once"; strong: true; enabled: may-allow && request.read && !front; clicked => { root.answer(card, true); to-box(); } }
                             }
                         }
                     }
@@ -770,7 +794,7 @@ export component Main inherits Window {
                         edited(t) => { result = 0; root.search(t); }
                         escaped => { close-search(); }
                         moved(by) => { result = max(0, min(results.length - 1, result + by)); }
-                        accepted(t) => { if (result < results.length) { picked = results[result].id; close-search(); open-chat(picked); } }
+                        accepted(t) => { if (result < results.length) { go(results[result].id); } }
                     }
                     if nothing-found: Text { text: "Nothing found."; color: Look.faint; font-size: 13px; horizontal-alignment: center; }
                     ListView {
@@ -781,8 +805,8 @@ export component Main inherits Window {
                             background: i == result || hit.has-hover ? Look.hover : transparent;
                             accessible-role: button;
                             accessible-label: c.title + ", " + c.folder;
-                            accessible-action-default => { close-search(); open-chat(c.id); }
-                            hit := TouchArea { clicked => { picked = c.id; close-search(); open-chat(picked); } }
+                            accessible-action-default => { go(c.id); }
+                            hit := TouchArea { clicked => { go(c.id); } }
                             VerticalLayout {
                                 padding-left: 12px;
                                 padding-right: 12px;
@@ -816,8 +840,8 @@ export component Main inherits Window {
                     HorizontalLayout {
                         alignment: end;
                         spacing: 8px;
-                        Press { text: "Cancel"; clicked => { root.keep(); root.uncovered(); box.focus(); } }
-                        Press { text: "Delete for good"; strong: true; enabled: may-delete; clicked => { root.delete(); root.uncovered(); box.focus(); } }
+                        Press { text: "Cancel"; clicked => { root.keep(); root.uncovered(); to-box(); } }
+                        Press { text: "Delete for good"; strong: true; enabled: may-delete; clicked => { root.delete(); root.uncovered(); to-box(); } }
                     }
                 }
             }

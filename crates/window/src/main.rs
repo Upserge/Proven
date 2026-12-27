@@ -7,9 +7,9 @@ mod ui {
 use proven_link::{open, Author, Message, Note, OpenError, Sender, Status};
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
-use proven_window::model::{short_folder, summary, Chat, Item, Model};
+use proven_window::model::{short_folder, summary, Chat, Item, Model, USUAL};
 use proven_window::notes::Notes;
-use proven_window::prefs::{Appearance, Prefs};
+use proven_window::prefs::{Appearance, Prefs, Theme};
 use slint::{ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -26,7 +26,7 @@ const FRAME: Duration = Duration::from_millis(33);
 
 /// The names that `claude` knows its models by, what the person sees, and what each is for.
 const MODELS: [(&str, &str, &str); 5] = [
-    ("default", "Default model", "What your account or settings choose"),
+    (USUAL, "Default model", "What your account or settings choose"),
     ("opus", "Opus", "For most coding and other work with many steps"),
     ("sonnet", "Sonnet", "For lighter tasks with a clear goal"),
     ("haiku", "Haiku", "Fast, for simple tasks"),
@@ -87,7 +87,9 @@ fn run() -> Result<(), String> {
     let app = Rc::new(App {
         window: window.as_weak(),
         model: RefCell::default(),
-        prefs: RefCell::new(proven_link::home().map(|h| Prefs::load(&h)).unwrap_or_default()),
+        prefs: RefCell::new(
+            proven_link::home().map(|h| Prefs::load(&h).unwrap_or_default()).unwrap_or_default(),
+        ),
         sender: RefCell::default(),
         news: incoming,
         told: Arc::clone(&told),
@@ -271,11 +273,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     });
     let a = Rc::clone(app);
     w.on_set_model(move |name| {
-        let mut m = a.model.borrow_mut();
-        // A new chat without a model also follows the person's settings. One that goes on would keep the old one.
-        let none = name == "default" && m.chat().is_some_and(Chat::fresh);
-        m.choose_model((!none).then(|| name.into()));
-        drop(m);
+        a.model.borrow_mut().choose_model(&name);
         a.refresh();
     });
     let a = Rc::clone(app);
@@ -290,6 +288,12 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_set_by_folder(move |yes| a.prefer(|p| p.by_folder = yes));
     let a = Rc::clone(app);
     w.on_set_narrow(move |yes| a.prefer(|p| p.narrow = yes));
+    let a = Rc::clone(app);
+    w.on_set_theme(move |i| {
+        if let Some(theme) = Theme::ALL.get(i as usize) {
+            a.prefer(|p| p.theme = *theme);
+        }
+    });
     let a = Rc::clone(app);
     w.on_set_appearance(move |i| {
         a.prefer(|p| {
@@ -389,12 +393,15 @@ impl App {
     fn browse(&self) {}
 
     /// Changes how the window is, and keeps that for the next time.
-    fn prefer(self: &Rc<Self>, f: impl FnOnce(&mut Prefs)) {
-        f(&mut self.prefs.borrow_mut());
+    fn prefer(self: &Rc<Self>, f: impl Fn(&mut Prefs)) {
         let home = proven_link::home().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
-        if let Err(e) = home.and_then(|h| self.prefs.borrow().save(&h)) {
-            self.model.borrow_mut().problem =
-                Some(format!("Your choice could not be saved for the next time: {e}"));
+        match home.and_then(|h| Prefs::change(&h, &f)) {
+            Ok(p) => *self.prefs.borrow_mut() = p,
+            Err(e) => {
+                f(&mut self.prefs.borrow_mut());
+                self.model.borrow_mut().problem =
+                    Some(format!("Your choice could not be saved for the next time: {e}"));
+            }
         }
         self.refresh();
     }
@@ -514,6 +521,7 @@ impl App {
             Appearance::Light => 1,
             Appearance::Dark => 2,
         });
+        w.set_theme(Theme::ALL.iter().position(|t| *t == prefs.theme).unwrap_or_default() as i32);
         w.set_active(m.chats.iter().any(|c| c.thread.is_some() || c.starting));
         w.set_connected(m.connected);
         w.set_stopped(m.stopped);
@@ -559,7 +567,7 @@ impl App {
         });
         same_or_set(&w.get_folders(), known.chain(browse).collect(), |v| w.set_folders(v));
         // What a chat from an earlier time runs with is not known here.
-        let model = c.model.as_deref().or((c.fresh() || c.usual).then_some("default"));
+        let model = c.model.as_deref().or((c.fresh() || c.usual).then_some(USUAL));
         let name = MODELS.iter().find(|(id, ..)| Some(*id) == model).map_or("Model", |(_, name, _)| name);
         w.set_model_name(name.into());
         w.set_may_model(m.may_choose_model());

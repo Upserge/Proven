@@ -6,7 +6,7 @@ use proven_link::{
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{summary, Item, Loaded, Model, GONE, PAGE, SETTLE};
-use proven_window::prefs::{Appearance, Prefs};
+use proven_window::prefs::{Appearance, Prefs, Theme};
 use std::time::Instant;
 
 struct Test {
@@ -1464,10 +1464,52 @@ fn a_new_chat_begins_in_the_folder_used_last() {
 }
 
 #[test]
+fn a_new_chat_follows_the_chat_that_was_open() {
+    let mut t = some_chats();
+    let go = |t: &mut Test, saved| {
+        t.m.open(saved, t.now);
+        t.m.out.clear();
+        t.m.new_chat(t.now);
+        t.m.chat().unwrap().folder.clone()
+    };
+    assert_eq!(go(&mut t, 2), "/work/app");
+    t.m.new_chat(t.now);
+    assert_eq!(t.m.chat().unwrap().folder, "/work/app", "a second press changes nothing");
+    assert_eq!(go(&mut t, 1), "/work/site");
+    let id = t.m.selected.unwrap();
+    t.m.folder(id, "/other");
+    assert_eq!(go(&mut t, 2), "/other", "the person chose it");
+}
+
+#[test]
+fn a_new_chat_after_a_deletion_has_a_folder() {
+    let mut t = some_chats();
+    // The empty chat is used, so there is none.
+    t.m.chats.retain(|c| !c.fresh());
+    t.m.selected = None;
+    t.m.new_chat(t.now);
+    assert_eq!(t.m.chat().unwrap().folder, "/work/site");
+}
+
+#[test]
+fn the_model_that_is_already_used_does_not_restart_a_chat() {
+    let mut t = Test::running();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.choose_model("default");
+    assert!(t.m.out.is_empty());
+    t.m.choose_model("opus");
+    assert!(matches!(t.asks().1, Request::End { thread: 7 }));
+    // Going back has to be said, or the chat would stay with the last one.
+    t.event(7, Event::Ended { code: None });
+    t.m.choose_model("default");
+    assert_eq!(t.m.chat().unwrap().model.as_deref(), Some("default"));
+}
+
+#[test]
 fn a_chat_starts_with_the_chosen_model() {
     let mut t = Test::new();
     assert!(t.m.may_choose_model());
-    t.m.choose_model(Some("opus".into()));
+    t.m.choose_model("opus");
     assert!(t.m.out.is_empty());
     assert!(t.m.say("hello"));
     let (id, _) = t.asks();
@@ -1483,20 +1525,20 @@ fn a_chat_starts_with_the_chosen_model() {
 #[test]
 fn another_model_waits_for_claude_and_then_restarts_the_chat() {
     let mut t = Test::running();
-    t.m.choose_model(Some("haiku".into()));
+    t.m.choose_model("haiku");
     assert!(t.m.out.is_empty() && t.m.chat().unwrap().model.is_none(), "Claude is busy");
     t.event(7, Event::Card(card(1)));
     t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
     assert!(!t.m.may_choose_model(), "a card is open");
     t.event(7, Event::CardGone { card: 1 });
     t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
-    t.m.choose_model(Some("haiku".into()));
+    t.m.choose_model("haiku");
     let (id, r) = t.asks();
     assert_eq!(r, Request::End { thread: 7 });
     t.answer(id, Ok(Reply::Done {}));
     t.event(7, Event::Ended { code: None });
     // The same one again does nothing.
-    t.m.choose_model(Some("haiku".into()));
+    t.m.choose_model("haiku");
     assert!(t.m.out.is_empty());
     assert!(t.m.say("go on"));
     let (id, _) = t.asks();
@@ -1509,16 +1551,24 @@ fn another_model_waits_for_claude_and_then_restarts_the_chat() {
 fn choices_about_the_window_are_kept() {
     let home = std::env::temp_dir().join(format!("proven-prefs-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
-    assert_eq!(Prefs::load(&home), Prefs::default());
-    let p = Prefs { pins: vec![4, 2], by_folder: true, narrow: true, look: Appearance::Dark };
-    p.save(&home).unwrap();
-    assert_eq!(Prefs::load(&home), p);
-    p.save(&home).unwrap();
+    let load = || Prefs::load(&home).unwrap();
+    assert_eq!(load(), Prefs::default());
+    let p =
+        Prefs { pins: vec![4], by_folder: true, narrow: true, look: Appearance::Dark, theme: Theme::Slate };
+    Prefs::change(&home, |k| *k = p.clone()).unwrap();
+    assert_eq!(load(), p);
+    // Another window made that change, and this one only pins.
+    let both = Prefs::change(&home, |k| k.pin(2)).unwrap();
+    assert_eq!((both.pins.as_slice(), both.theme), ([4, 2].as_slice(), Theme::Slate));
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "nothing else is left there");
     // A file from another version, or a broken one, is no reason not to open.
     std::fs::write(home.join("window.json"), r#"{"pins":[1],"new":3}"#).unwrap();
-    assert_eq!(Prefs::load(&home).pins, [1]);
+    assert_eq!(load().pins, [1]);
     std::fs::write(home.join("window.json"), "{").unwrap();
-    assert_eq!(Prefs::load(&home), Prefs::default());
+    assert_eq!(load(), Prefs::default());
+    // One that cannot be read now is not replaced.
+    std::fs::remove_file(home.join("window.json")).unwrap();
+    std::fs::create_dir(home.join("window.json")).unwrap();
+    assert!(Prefs::change(&home, |k| k.pin(2)).is_err());
     std::fs::remove_dir_all(&home).unwrap();
 }

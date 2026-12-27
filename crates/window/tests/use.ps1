@@ -123,9 +123,10 @@ try {
   Find 'Model: Haiku' | Out-Null
   Click 'Chat: *'; Click 'Pin'
   Find 'Pinned' | Out-Null; Shot '14-pinned'
-  Click 'Settings'; Click 'Dark'; Click 'Keyboard shortcuts'; Shot '15-dark'
+  Click 'Settings'; Click 'Dark'; Click 'Theme: Forest'; Shot '15-dark'; Click 'Keyboard shortcuts'
   Keys '^n'; Find 'Model: Default model' | Out-Null; Shot '16-dark-new'
-  if ((Get-Content "$here\home\window.json" -Raw | ConvertFrom-Json).look -ne 'dark') { throw 'The look is not kept' }
+  $kept = Get-Content "$here\home\window.json" -Raw | ConvertFrom-Json
+  if ($kept.look -ne 'dark' -or $kept.theme -ne 'forest') { throw 'The look is not kept' }
 
   Click 'A better name, project*'
   Click 'Chat: *'; Click 'Delete'

@@ -13,6 +13,7 @@ pub struct Prefs {
     /// The sidebar is hidden.
     pub narrow: bool,
     pub look: Appearance,
+    pub theme: Theme,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -25,17 +26,44 @@ pub enum Appearance {
     Dark,
 }
 
+/// In the order of the window's own list, which has their colours.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    Sand,
+    Slate,
+    Forest,
+    Plum,
+    HighContrast,
+}
+
+impl Theme {
+    pub const ALL: [Self; 5] = [Self::Sand, Self::Slate, Self::Forest, Self::Plum, Self::HighContrast];
+}
+
 const FILE: &str = "window.json";
 
 impl Prefs {
-    /// A file that cannot be read is the same as none. Nothing that matters is lost with it.
-    pub fn load(home: &Path) -> Self {
-        let file = std::fs::read(home.join(FILE)).unwrap_or_default();
-        serde_json::from_slice(&file).unwrap_or_default()
+    /// A file that nobody understands is the same as none. Nothing that matters is lost with it.
+    pub fn load(home: &Path) -> io::Result<Self> {
+        match std::fs::read(home.join(FILE)) {
+            Ok(file) => Ok(serde_json::from_slice(&file).unwrap_or_default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Makes one change to what is kept now, which another window may have changed too.
+    pub fn change(home: &Path, f: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        let mut prefs = Self::load(home)?;
+        f(&mut prefs);
+        prefs.save(home)?;
+        Ok(prefs)
     }
 
     /// Writes a new file and then puts it in place, so that a crash leaves the old or the new one.
-    pub fn save(&self, home: &Path) -> io::Result<()> {
+    fn save(&self, home: &Path) -> io::Result<()> {
         let new = home.join(format!("{FILE}.{}", std::process::id()));
         std::fs::write(&new, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(&new, home.join(FILE))

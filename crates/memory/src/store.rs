@@ -199,6 +199,11 @@ pub fn one(db: &Connection, id: u64) -> Result<Option<Fact>> {
     Ok(q.query_row([to(id)], fact).optional()?)
 }
 
+pub fn owner(db: &Connection, fact: u64) -> Result<u64> {
+    let mut q = db.prepare("SELECT project FROM facts WHERE id = ?")?;
+    Ok(from(q.query_row([to(fact)], |r| r.get(0))?))
+}
+
 /// Follows corrections from this fact to the one in use now.
 pub fn current(db: &Connection, id: u64) -> Result<Option<u64>> {
     let mut q = db.prepare(

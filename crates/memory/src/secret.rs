@@ -73,7 +73,10 @@ fn known_form(word: &str) -> bool {
     let key =
         PREFIXES.iter().any(|p| word.strip_prefix(p).is_some_and(|rest| rest.len() >= 12 && mixed(rest)));
     let signed_token = word.starts_with("eyJ") && word.matches('.').count() >= 2 && word.len() > 40;
-    key || signed_token
+    let amazon = |rest: &str| {
+        rest.len() == 16 && !rest.contains(|c: char| !c.is_ascii_uppercase() && !c.is_ascii_digit())
+    };
+    key || signed_token || ["AKIA", "ASIA"].iter().any(|p| word.strip_prefix(p).is_some_and(amazon))
 }
 
 /// A long run of capitals, small letters and digits with no pattern to it. Commit numbers have no
@@ -91,17 +94,17 @@ fn random(word: &str) -> bool {
 /// The same for a key with slashes, which looks more like a path: capitals, small letters and digits
 /// follow each other much more quickly than in names.
 fn random_with_slashes(word: &str) -> bool {
-    let kinds: Vec<u8> = word
-        .bytes()
-        .map(|b| match b {
-            b'0'..=b'9' => 1,
-            b'A'..=b'Z' => 2,
-            b'a'..=b'z' => 3,
-            _ => 4,
-        })
-        .collect();
-    let changes = kinds.windows(2).filter(|w| w[0] != w[1]).count();
-    word.len() >= 40 && (1..=3).all(|k| kinds.contains(&k)) && changes * 3 >= word.len()
+    let kind = |b: u8| match b {
+        b'0'..=b'9' => 1,
+        b'A'..=b'Z' => 2,
+        b'a'..=b'z' => 3,
+        _ => 4,
+    };
+    let changes = |part: &str| part.as_bytes().windows(2).filter(|w| kind(w[0]) != kind(w[1])).count();
+    word.contains('/')
+        && word.len() >= 40
+        && (1..=3).all(|k| word.bytes().any(|b| kind(b) == k))
+        && word.split('/').map(changes).sum::<usize>() * 4 >= word.len()
 }
 
 fn quote(c: char) -> bool {
@@ -127,17 +130,24 @@ fn placeholder(value: &str) -> bool {
 
 /// Does this start with a value of at least this length? It needs a digit or a symbol that passwords
 /// often have. A value of letters alone counts only if
-/// `letters` is set and nothing but the end of the line or sentence follows, so that `password: ask
-/// Ana` is not one.
+/// `letters` is set, it does not look like a file or a name in code, and nothing but the end of the line
+/// or sentence follows, so that `password: ask Ana` is not one. In `password=hunter host=db` the value
+/// ends at the space.
 fn value_at(rest: &str, least: usize, letters: bool) -> bool {
+    let close = letters && !rest.starts_with(char::is_whitespace);
     let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || quote(c));
     let end = rest.find(|c: char| c.is_whitespace() || quote(c)).unwrap_or(rest.len());
     let (value, after) = rest.split_at(end);
     let after = after.trim_start_matches(|c: char| c != '\n' && (c.is_whitespace() || quote(c)));
     let core = value.trim_end_matches(['.', ',', '!', '?', ';', ':', ')']);
     let unusual = core.contains(|c: char| c.is_ascii_digit() || "!@#$%^&*+=~".contains(c));
-    let alone = after.is_empty() || !after.starts_with(char::is_alphanumeric);
-    value.len() >= least && !placeholder(value) && (unusual || (letters && alone))
+    let name = core.contains(['.', '/', '\\', '_', '(']);
+    let alone =
+        close || value.ends_with([',', ';']) || after.is_empty() || !after.starts_with(char::is_alphanumeric);
+    value.len() >= least
+        && !placeholder(value)
+        && !core.eq_ignore_ascii_case("1password")
+        && (unusual || (letters && alone && !name))
 }
 
 /// `password: hunter2`, `DB_TOKEN="…"`, `the api key is …`, `--password hunter2`, `Bearer …`
@@ -224,6 +234,9 @@ mod tests {
             "DB_PASS=hunter22".into(),
             "aws key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1".into(),
             "postgres://admin:let/me1in@db/app".into(),
+            "password=letmein host=db".into(),
+            "password: hunter, user: bob".into(),
+            format!("AKIA{}", "IOSFODNNAEXAMPLE"),
             "API_KEYS=abc12345".into(),
             "PASSWORDS: HUNTER2".into(),
             "PASSWORD FOR ÜBUNG IS HUNTER2".into(),
@@ -248,6 +261,12 @@ mod tests {
             "The password for staging is in the vault. Port is 8080808",
             "Open https://localhost:8080/@vite/client or https://example.com/a:b@c",
             "Look in crates/memory/src/V2/ApiClient3/HttpServer.rs and src/components/V2/ApiClient3/HttpServer/Main",
+            "Credentials: .env.local",
+            "Secrets: config/secrets.yml",
+            "token = process.env.API_TOKEN",
+            "password = settings.DB_PASSWORD",
+            "Password: 1Password",
+            "Design tokens = tailwind.config.js",
             "Tokens expire after 15 minutes",
             "Fixed in 7fb2fda0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",
             "AbstractSingletonProxyFactoryBean2ConfigurationForTests is generated",

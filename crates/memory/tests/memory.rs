@@ -235,6 +235,9 @@ fn a_chat_can_rewrite_its_own_waiting_fact() {
     assert_eq!(m.save(B, "Host is c", Some(7)), Err(Error::NoSuchFact));
     m.approve(10, 7, None).unwrap();
     assert!(hear(&mut m, B).contains("Host is a"));
+    // A new fact is not taken for another chat's correction that says the same.
+    assert_eq!(m.save(A, "Host is d", Some(7)), Ok(Saved::Waits(9)));
+    assert_eq!(m.save(B, "Host is d", None), Ok(Saved::Waits(10)));
 }
 
 #[test]
@@ -329,11 +332,16 @@ fn other_projects_only_with_access() {
     access.step(access::Event::UserGrant { reader: 20, owner: 10 });
     assert!(update(&mut m, OTHER, &mut access).is_none(), "read when asked for, not pushed");
     let got = call(&mut m, OTHER, &mut access, "recall", ask.clone());
-    assert!(!got.failed && got.text.contains("\"Port is 80\""), "{}", got.text);
+    let line = "- Note 1, saved by chat 1, from project 10: \"Port is 80\"\n";
+    assert!(!got.failed && got.text.contains(line), "{}", got.text);
     m.delivered(got).unwrap();
     m.save(A, "Port is 81", Some(1)).unwrap();
     let corrected = update(&mut m, OTHER, &mut access).unwrap();
-    assert!(corrected.text.contains("replaces note 1: \"Port is 81\""), "{}", corrected.text);
+    assert!(
+        corrected.text.contains("from project 10, replaces note 1: \"Port is 81\""),
+        "{}",
+        corrected.text
+    );
 
     access.step(access::Event::UserRevoke { reader: 20, owner: 10 });
     let withdrawn = update(&mut m, OTHER, &mut access).unwrap();

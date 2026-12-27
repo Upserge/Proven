@@ -177,6 +177,7 @@ export component Main inherits Window {
     in property <string> card-tool;
     in property <string> card-details;
     in property <bool> may-allow;
+    in property <bool> may-trust;
 
     in-out property <string> draft;
     in-out property <bool> about;
@@ -196,13 +197,15 @@ export component Main inherits Window {
     callback open-tool(int);
     callback ask-link(string);
     callback follow-link();
+    // The person moved the conversation.
+    callback scrolled();
     callback close-problem();
     callback close-link();
 
     // Is the end of the conversation in view? Asked before new rows arrive.
     public pure function at-end() -> bool {
         return list.content-height <= list.visible-height
-            || list.content-y <= list.visible-height - list.content-height + 60px;
+            || list.content-y <= list.visible-height - list.content-height + 20px;
     }
     public function to-end() { list.content-y = min(0px, list.visible-height - list.content-height); }
     public function focus-box() { box.focus(); }
@@ -348,11 +351,12 @@ export component Main inherits Window {
                     spacing: 8px;
                     alignment: end;
                     Press { text: "Do not trust"; clicked => { root.do-not-trust(); box.focus(); } }
-                    Press { text: "Trust and start"; strong: true; clicked => { root.trust(); box.focus(); } }
+                    Press { text: "Trust and start"; strong: true; enabled: may-trust; clicked => { root.trust(); box.focus(); } }
                 }
             }
             if !about && !choosing && !asking: Rectangle { height: 0px; }
             list := ListView {
+                scrolled => { root.scrolled(); }
                 visible: !about && !choosing && !asking;
                 vertical-stretch: self.visible ? 1 : 0;
                 preferred-height: 0px;
@@ -382,6 +386,24 @@ export component Main inherits Window {
                             background: Look.code;
                             border-radius: 8px;
                             height: min(what.preferred-height + 20px, root.height * 0.3);
+                            // Everything can also be read with the keyboard, because "Allow" waits for that.
+                            keys := FocusScope {
+                                accessible-role: groupbox;
+                                accessible-label: "What Claude asks for";
+                                function by(d: length) {
+                                    details.content-y = min(0px, max(details.visible-height - details.content-height, details.content-y - d));
+                                }
+                                key-pressed(e) => {
+                                    if (e.text == Key.DownArrow) { by(40px); return accept; }
+                                    if (e.text == Key.UpArrow) { by(-40px); return accept; }
+                                    if (e.text == Key.PageDown || e.text == " ") { by(details.visible-height - 30px); return accept; }
+                                    if (e.text == Key.PageUp) { by(30px - details.visible-height); return accept; }
+                                    if (e.text == Key.End) { by(details.content-height); return accept; }
+                                    if (e.text == Key.Home) { by(-details.content-height); return accept; }
+                                    return reject;
+                                }
+                            }
+                            if keys.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
                             details := ScrollView {
                                 content-width: self.visible-width;
                                 content-height: what.preferred-height + 20px;

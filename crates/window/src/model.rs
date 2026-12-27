@@ -41,10 +41,15 @@ pub struct Chat {
     /// Open cards, oldest first, and when the first of them came up.
     pub cards: Vec<Card>,
     pub since: Instant,
-    /// What the person still has to agree to.
+    /// What the person still has to agree to, and since when they can see it.
     pub look: Option<Look>,
+    seen: Instant,
     /// Typed but not sent.
     pub draft: String,
+    /// Goes up when the draft changes in another way than by typing, so that the box takes it over.
+    pub given_back: u64,
+    /// The last reply is finished, so the next text begins a new one.
+    over: bool,
     /// To be said as soon as the thread runs.
     first: Option<String>,
     /// A start is on its way, so that a second press does nothing.
@@ -73,6 +78,7 @@ impl Chat {
     }
 
     fn stopped(&mut self) {
+        self.over = true;
         self.thread = None;
         self.cards.clear();
         self.starting = false;
@@ -131,10 +137,15 @@ impl Model {
 
     pub fn disconnect(&mut self) {
         self.connected = false;
-        self.out.clear();
-        for why in std::mem::take(&mut self.waiting).into_values() {
-            self.failed(why, "The background process stopped before it answered.".into());
+        let unsent = std::mem::take(&mut self.out).into_iter().map(|(_, why)| why);
+        for why in std::mem::take(&mut self.waiting).into_values().chain(unsent).collect::<Vec<_>>() {
+            self.unsent(why);
         }
+    }
+
+    /// A request got no answer and never will. Words go back to where they were typed.
+    pub fn unsent(&mut self, why: Why) {
+        self.failed(why, "The background process stopped before it answered.".into());
     }
 
     /// `why` was sent with this number.
@@ -164,7 +175,10 @@ impl Model {
             cards: vec![],
             since: now,
             look: None,
+            seen: now,
             draft: String::new(),
+            given_back: 0,
+            over: false,
             first: None,
             starting: false,
             version: 0,
@@ -188,9 +202,9 @@ impl Model {
 
     pub fn select(&mut self, id: u64, now: Instant) {
         self.selected = Some(id);
-        // A card seen for the first time has only just come up, however long it waited.
+        // What is asked here has only just come up, however long it waited.
         if let Some(c) = self.get(id) {
-            c.since = now;
+            (c.since, c.seen) = (now, now);
         }
     }
 
@@ -200,12 +214,11 @@ impl Model {
         }
     }
 
-    pub fn folder(&mut self, folder: &str) {
-        if let Some(c) =
-            self.selected.and_then(|id| self.get(id)).filter(|c| c.thread.is_none() && !c.starting)
-        {
-            folder.trim().clone_into(&mut c.folder);
-            c.look = None;
+    /// Chooses the folder of a chat that has not begun. Kept as typed, because the person may not be done.
+    pub fn folder(&mut self, id: u64, folder: &str) {
+        let empty = |c: &&mut Chat| c.thread.is_none() && !c.starting && c.items.is_empty();
+        if let Some(c) = self.get(id).filter(empty) {
+            folder.clone_into(&mut c.folder);
         }
     }
 
@@ -227,21 +240,35 @@ impl Model {
         if c.starting {
             return false;
         }
-        if c.folder.is_empty() {
-            self.problem = Some("Choose a folder first.".into());
+        if c.folder.trim().is_empty() {
+            let known = c.items.is_empty();
+            self.problem = Some(if known {
+                "Choose a folder first.".into()
+            } else {
+                "The folder of this chat is no longer known, so it cannot go on. Start a new chat.".into()
+            });
             return false;
         }
         c.first = Some(text.to_owned());
         c.draft.clear();
         c.starting = true;
         c.look = None;
-        let folder = c.folder.clone();
+        let folder = c.folder.trim().to_owned();
         self.out.push((Request::Look { folder, program: None }, Why::Look(id)));
         true
     }
 
+    /// Has the question about trust been on the screen long enough to be meant?
+    pub fn may_trust(&self, now: Instant) -> bool {
+        self.connected
+            && self.chat().is_some_and(|c| c.look.is_some() && now.duration_since(c.seen) >= SETTLE)
+    }
+
     /// The person agrees to exactly what `look` showed them.
-    pub fn trust(&mut self) {
+    pub fn trust(&mut self, now: Instant) {
+        if !self.may_trust(now) {
+            return;
+        }
         let Some(c) = self.selected.and_then(|id| self.get(id)) else { return };
         let id = c.id;
         if let Some(l) = c.look.take() {
@@ -261,6 +288,7 @@ impl Model {
             c.starting = false;
             c.look = None;
             if let Some(first) = c.first.take() {
+                c.given_back += 1;
                 c.draft = if c.draft.is_empty() { first } else { format!("{first}\n{}", c.draft) };
             }
         }
@@ -277,13 +305,14 @@ impl Model {
                 .any(|w| Some(w) == self.selected.map(Why::Answer).as_ref())
     }
 
-    /// The person answered the card with this number, which must be the one that is shown.
-    pub fn answer(&mut self, card: u64, allow: bool, now: Instant) {
+    /// The person answered this card, which must be the one that is shown. Every thread counts its cards
+    /// from 1.
+    pub fn answer(&mut self, thread: u64, card: u64, allow: bool, now: Instant) {
         if allow && !self.may_allow(now) {
             return;
         }
-        let Some(c) = self.chat().filter(|c| c.cards.first().is_some_and(|f| f.card == card)) else { return };
-        let (Some(thread), id) = (c.thread, c.id) else { return };
+        let shown = |c: &&Chat| c.thread == Some(thread) && c.cards.first().is_some_and(|f| f.card == card);
+        let Some(id) = self.chat().filter(shown).map(|c| c.id) else { return };
         let request = if allow {
             Request::Allow { thread, card }
         } else {
@@ -364,7 +393,7 @@ impl Model {
                 if l.trusted {
                     self.start(id);
                 } else {
-                    c.look = Some(l);
+                    (c.look, c.seen) = (Some(l), now);
                 }
             }
             (Why::Trust(id), _) => self.start(id),
@@ -384,9 +413,11 @@ impl Model {
         let early = self.chats.iter().position(|c| c.thread == Some(thread) && c.id != id);
         let early = early.map(|i| self.chats.remove(i));
         let Some(c) = self.get(id) else { return };
-        c.thread = Some(thread);
         c.starting = false;
-        c.status = Status::Starting;
+        if c.thread != Some(thread) {
+            c.thread = Some(thread);
+            c.status = Status::Starting;
+        }
         if let Some(e) = early {
             c.items.extend(e.items);
             (c.cards, c.since, c.status) = (e.cards, now, e.status);
@@ -417,13 +448,33 @@ impl Model {
     }
 
     fn event(&mut self, number: u64, thread: u64, e: Event, now: Instant) {
-        let id = match self.chats.iter().find(|c| c.thread == Some(thread)) {
-            Some(c) => c.id,
-            None => self.add(String::new(), Some(thread), now),
-        };
+        let known = self.chats.iter().find(|c| c.thread == Some(thread)).map(|c| c.id);
+        let id = known.unwrap_or_else(|| match &e {
+            // A chat that goes on after it ended stays one chat.
+            Event::Started { resume, .. } => {
+                let same = |c: &&mut Chat| c.thread.is_none() && resume.is_some() && c.session == *resume;
+                match self.chats.iter_mut().find(same) {
+                    Some(c) => {
+                        (c.thread, c.status) = (Some(thread), Status::Starting);
+                        c.id
+                    }
+                    None => self.add(String::new(), Some(thread), now),
+                }
+            }
+            _ => {
+                let id = self.add(String::new(), Some(thread), now);
+                if let Some(c) = self.get(id) {
+                    c.note("The earlier part of this chat is not shown.");
+                }
+                id
+            }
+        });
         let Some(c) = self.get(id) else { return };
         match e {
-            Event::Started { folder, .. } => c.folder = folder,
+            Event::Started { folder, resume, .. } => {
+                c.folder = folder;
+                c.session = resume.or(c.session.take());
+            }
             Event::Ready {} => {
                 if c.status == Status::Starting {
                     c.status = Status::Idle;
@@ -431,14 +482,18 @@ impl Model {
             }
             Event::Loaded { session, .. } => c.session = Some(session),
             Event::Said { text } => {
-                c.status = Status::Working;
+                c.working();
                 c.items.push(Item::Said(text));
             }
             Event::Text { text } => {
                 c.working();
-                match c.items.last_mut() {
-                    Some(Item::Reply { text: t, .. }) => t.push_str(&text),
-                    _ => c.items.push(Item::Reply { began: number, text }),
+                // A note in the middle of a reply does not split it.
+                match c.items.iter_mut().rev().find(|i| !matches!(i, Item::Note(_))) {
+                    Some(Item::Reply { text: t, .. }) if !c.over => t.push_str(&text),
+                    _ => {
+                        c.over = false;
+                        c.items.push(Item::Reply { began: number, text });
+                    }
                 }
             }
             Event::Tool { call, tool, details } => {
@@ -468,12 +523,14 @@ impl Model {
                 }
             }
             Event::TurnEnded { ok, reason } => {
+                c.over = true;
                 c.status = if c.cards.is_empty() { Status::Idle } else { Status::Waiting };
                 if !ok {
                     c.note(format!("Stopped: {reason}"));
                 }
             }
             Event::ContextLost {} => {
+                c.over = true;
                 c.note("Claude no longer has the full conversation above. It was cleared or summarised.");
             }
             Event::Unknown { what } => {
@@ -525,10 +582,20 @@ impl Model {
                 c.since = now;
             }
             c.cards = t.cards;
+            c.over = t.reply.is_none();
             if let Some(r) = t.reply {
-                match c.items.last_mut() {
-                    Some(Item::Reply { began, text }) if *began == r.began => *text = r.text,
-                    _ => c.items.push(Item::Reply { began: r.began, text: r.text }),
+                // Notes can stand between its pieces. The whole of it goes where it began.
+                match c.items.iter().position(|i| matches!(i, Item::Reply { began, .. } if *began == r.began))
+                {
+                    Some(at) => {
+                        let mut n = 0;
+                        c.items.retain(|i| {
+                            n += 1;
+                            n <= at + 1 || !matches!(i, Item::Reply { .. })
+                        });
+                        c.items[at] = Item::Reply { began: r.began, text: r.text };
+                    }
+                    None => c.items.push(Item::Reply { began: r.began, text: r.text }),
                 }
             }
         }
@@ -567,10 +634,10 @@ impl Chat {
 /// One line that says what a tool is doing: the first text in its request.
 pub fn summary(details: &str) -> String {
     let first = details.lines().find_map(|l| {
-        let (_, v) = l.trim().trim_end_matches(',').split_once(": \"")?;
-        Some(v.strip_suffix('"').unwrap_or(v).replace("\\n", " ").replace("\\\"", "\""))
+        let (_, v) = l.trim().trim_end_matches(',').split_once("\": ")?;
+        serde_json::from_str::<String>(v).ok()
     });
-    let s = first.unwrap_or_default();
+    let s = first.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() > 90 {
         s.chars().take(90).chain(['…']).collect()
     } else {

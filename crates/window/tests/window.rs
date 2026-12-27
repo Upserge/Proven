@@ -19,7 +19,9 @@ impl Test {
         let mut m = Model::default();
         m.new_chat(now);
         m.connect(1);
-        m.folder("/work/app");
+        let id = m.selected.unwrap();
+        m.folder(id, " /work/app ");
+        assert_eq!(m.chat().unwrap().folder, " /work/app ", "kept as typed");
         Self { m, now, asked: 0, event: 0 }
     }
     /// The one request that is waiting to be sent, which is then sent.
@@ -87,8 +89,12 @@ fn nothing_starts_in_a_folder_until_the_person_trusts_what_they_saw() {
     t.answer(id, Ok(Reply::Look(look(false))));
     assert!(t.m.out.is_empty());
     assert_eq!(t.m.chat().unwrap().look, Some(look(false)));
-    t.m.trust();
-    t.m.trust();
+    // The second half of a double click on "Send" lands on this button.
+    t.m.trust(t.now);
+    assert!(t.m.out.is_empty());
+    t.now += SETTLE;
+    t.m.trust(t.now);
+    t.m.trust(t.now);
     let (id, r) = t.asks();
     assert_eq!(r, Request::Trust { folder: "/work/app".into(), seen: 3 });
     t.answer(id, Ok(Reply::Done {}));
@@ -119,6 +125,28 @@ fn what_was_typed_is_never_lost() {
     t.asks();
     t.m.disconnect();
     assert_eq!(t.m.chat().unwrap().draft, "more");
+    // It goes in front of what was typed since, and the box is told.
+    let mut t = Test::running();
+    t.m.say("first");
+    let (id, _) = t.asks();
+    t.m.draft("second");
+    let before = t.m.chat().unwrap().given_back;
+    t.answer(id, Err("no"));
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.draft.as_str(), c.given_back), ("first\nsecond", before + 1));
+    // It was never sent.
+    t.m.say("third");
+    t.m.disconnect();
+    assert!(t.m.chat().unwrap().draft.starts_with("third"));
+    let mut t = Test::new();
+    t.m.say("hello");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(false))));
+    t.now += SETTLE;
+    t.m.trust(t.now);
+    t.m.disconnect();
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.draft.as_str(), c.starting), ("hello", false));
     assert!(!t.m.say("more"), "nothing is taken while there is no connection");
 }
 
@@ -127,27 +155,27 @@ fn allow_reaches_only_the_card_that_was_in_view_long_enough() {
     let mut t = Test::running();
     t.event(7, Event::Card(card(1)));
     t.event(7, Event::Card(card(2)));
-    t.m.answer(1, true, t.now);
+    t.m.answer(7, 1, true, t.now);
     assert!(t.m.out.is_empty(), "too soon");
     t.now += SETTLE;
-    t.m.answer(2, true, t.now);
+    t.m.answer(7, 2, true, t.now);
     assert!(t.m.out.is_empty(), "not the card that is shown");
-    t.m.answer(1, true, t.now);
-    t.m.answer(1, true, t.now);
+    t.m.answer(7, 1, true, t.now);
+    t.m.answer(7, 1, true, t.now);
     let (id, r) = t.asks();
     assert_eq!(r, Request::Allow { thread: 7, card: 1 });
     t.event(7, Event::Answered { card: 1, allowed: true });
     t.answer(id, Ok(Reply::Done {}));
     // The second one takes its place under the same button.
-    t.m.answer(2, true, t.now);
+    t.m.answer(7, 2, true, t.now);
     assert!(t.m.out.is_empty(), "the next card has only just come up");
     t.now += SETTLE;
     // A card that is replaced by a state counts as new as well.
     t.state(vec![thread(vec![card(3)])]);
-    t.m.answer(3, true, t.now);
+    t.m.answer(7, 3, true, t.now);
     assert!(t.m.out.is_empty());
     // Saying no is always possible.
-    t.m.answer(3, false, t.now);
+    t.m.answer(7, 3, false, t.now);
     assert!(matches!(t.asks().1, Request::Deny { card: 3, .. }));
 }
 
@@ -169,7 +197,7 @@ fn a_new_connection_forgets_presses_and_repeats_nothing() {
     t.event(7, Event::Card(card(1)));
     t.event(7, Event::Text { text: "one".into() });
     t.now += SETTLE;
-    t.m.answer(1, true, t.now);
+    t.m.answer(7, 1, true, t.now);
     t.m.disconnect();
     assert!(t.m.out.is_empty() && !t.m.may_allow(t.now));
     t.m.connect(1);
@@ -302,5 +330,75 @@ fn only_ordinary_web_addresses_are_opened() {
 #[test]
 fn a_tool_has_a_short_line() {
     assert_eq!(summary("{\n  \"command\": \"cargo \\\"x\\\"\",\n  \"b\": \"no\"\n}"), "cargo \"x\"");
+    assert_eq!(summary(r#"  "file_path": "C:\\Users\\nick\\notes.txt""#), r"C:\Users\nick\notes.txt");
+    assert_eq!(summary("  \"a\": \"one\\ntwo\""), "one two");
     assert_eq!(summary("{}"), "");
+}
+
+#[test]
+fn a_reply_with_notes_in_it_stays_one_reply() {
+    let mut t = Test::running();
+    t.event(7, Event::Text { text: "a".into() });
+    let began = t.event;
+    t.event(7, Event::Complaint { text: "slow".into() });
+    t.event(7, Event::Text { text: "b".into() });
+    let mut now = thread(vec![]);
+    now.reply = Some(proven_link::Reading { began, text: "abc".into() });
+    t.state(vec![now]);
+    let replies = |t: &Test| -> Vec<String> {
+        let text = |i: &Item| if let Item::Reply { text, .. } = i { Some(text.clone()) } else { None };
+        t.items().iter().filter_map(text).collect()
+    };
+    assert_eq!(replies(&t), ["abc"]);
+    t.event(7, Event::Text { text: "d".into() });
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.event(7, Event::Text { text: "e".into() });
+    assert_eq!(replies(&t), ["abcd", "e"]);
+}
+
+#[test]
+fn opening_the_window_again_shows_the_same_chats() {
+    let start = |resume: Option<&str>| Event::Started {
+        folder: "/work/app".into(),
+        program: String::new(),
+        resume: resume.map(Into::into),
+        findings: vec![],
+    };
+    let mut t = Test::new();
+    t.event(7, start(None));
+    t.event(7, Event::Loaded { session: "abc".into(), version: "1".into(), mode: "default".into() });
+    t.event(7, Event::Said { text: "one".into() });
+    t.event(7, Event::Ended { code: None });
+    t.event(8, start(Some("abc")));
+    t.event(8, Event::Said { text: "two".into() });
+    t.event(8, Event::Card(card(1)));
+    t.event(8, Event::Said { text: "three".into() });
+    let c: Vec<_> = t.m.chats.iter().filter(|c| !c.items.is_empty()).collect();
+    assert_eq!(
+        (c.len(), c[0].thread, c[0].title(), c[0].status),
+        (1, Some(8), "one".into(), Status::Waiting)
+    );
+    // One whose beginning is no longer there says so.
+    t.event(9, Event::Text { text: "rest".into() });
+    assert!(matches!(t.m.chats.last().unwrap().items[0], Item::Note(_)));
+}
+
+#[test]
+fn the_same_number_in_another_thread_is_another_card() {
+    let mut t = Test::running();
+    t.event(7, Event::Card(card(1)));
+    t.now += SETTLE;
+    t.m.answer(6, 1, true, t.now);
+    assert!(t.m.out.is_empty());
+    t.m.answer(7, 1, true, t.now);
+    assert!(matches!(t.asks().1, Request::Allow { thread: 7, card: 1 }));
+}
+
+#[test]
+fn a_folder_goes_only_to_a_chat_that_has_not_begun() {
+    let mut t = Test::running();
+    let id = t.m.selected.unwrap();
+    t.event(7, Event::Ended { code: Some(0) });
+    t.m.folder(id, "/other");
+    assert_eq!(t.m.chat().unwrap().folder, "/work/app");
 }

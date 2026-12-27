@@ -32,6 +32,7 @@ enum News {
 struct Shown {
     chat: Option<u64>,
     version: u64,
+    given_back: u64,
     /// For each item: a copy to compare with, and how many rows it has.
     items: Vec<(Item, usize)>,
 }
@@ -49,6 +50,8 @@ struct App {
     frame: Timer,
     settle: Timer,
     end: Timer,
+    /// The person is at the end of the conversation and wants to stay there.
+    follow: Cell<bool>,
     drawn: Cell<Instant>,
 }
 
@@ -78,6 +81,7 @@ fn run() -> Result<(), String> {
         frame: Timer::default(),
         settle: Timer::default(),
         end: Timer::default(),
+        follow: Cell::new(true),
         drawn: Cell::new(Instant::now()),
     });
     window.set_rows(ModelRc::from(app.rows.clone()));
@@ -170,7 +174,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_interrupt(on(app, Model::interrupt));
     w.on_stop_everything(on(app, Model::stop_everything));
     w.on_resume(on(app, Model::resume));
-    w.on_trust(on(app, Model::trust));
+    w.on_trust(on(app, |m| m.trust(Instant::now())));
     w.on_do_not_trust(on(app, Model::do_not_trust));
     w.on_close_problem(on(app, |m| m.problem = None));
     let a = Rc::clone(app);
@@ -178,16 +182,23 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         if let Ok(id) = id.parse() {
             a.model.borrow_mut().select(id, Instant::now());
         }
+        a.follow.set(true);
         a.refresh();
         a.to_end();
     });
     let a = Rc::clone(app);
-    w.on_set_folder(move |f| a.model.borrow_mut().folder(&f));
+    w.on_set_folder(move |f| {
+        let mut m = a.model.borrow_mut();
+        if let Some(id) = m.selected {
+            m.folder(id, &f);
+        }
+    });
     let a = Rc::clone(app);
     w.on_browse(move || a.browse());
     let a = Rc::clone(app);
     w.on_send(move |t| {
         let taken = a.model.borrow_mut().say(&t);
+        a.follow.set(true);
         a.refresh();
         a.to_end();
         taken
@@ -196,10 +207,15 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_typed(move |t| a.model.borrow_mut().draft(&t));
     let a = Rc::clone(app);
     w.on_answer(move |card, allow| {
-        if let Ok(card) = card.parse() {
-            a.model.borrow_mut().answer(card, allow, Instant::now());
+        if let Some((Ok(thread), Ok(card))) = card.split_once('/').map(|(t, c)| (t.parse(), c.parse())) {
+            a.model.borrow_mut().answer(thread, card, allow, Instant::now());
         }
         a.refresh();
+    });
+    let a = Rc::clone(app);
+    w.on_scrolled(move || {
+        a.end.stop();
+        a.follow.set(a.window.upgrade().is_some_and(|w| w.invoke_at_end()));
     });
     let a = Rc::clone(app);
     w.on_open_tool(move |i| {
@@ -246,10 +262,11 @@ impl App {
     #[cfg(windows)]
     fn browse(self: &Rc<Self>) {
         let app = Rc::clone(self);
-        let from = self.model.borrow().chat().map(|c| c.folder.clone()).unwrap_or_default();
+        // The person can go to another chat while the dialog is open.
+        let Some((id, from)) = self.model.borrow().chat().map(|c| (c.id, c.folder.clone())) else { return };
         let _ = slint::spawn_local(async move {
             if let Some(f) = rfd::AsyncFileDialog::new().set_directory(from).pick_folder().await {
-                app.model.borrow_mut().folder(&f.path().to_string_lossy());
+                app.model.borrow_mut().folder(id, &f.path().to_string_lossy());
                 app.refresh();
             }
         });
@@ -293,9 +310,11 @@ impl App {
         let out = std::mem::take(&mut self.model.borrow_mut().out);
         for (request, why) in out {
             let sent = self.sender.borrow().as_ref().map(|s| s.send(request));
-            // If sending failed, the connection is gone, and the reader notices that too.
-            if let Some(Ok(id)) = sent {
-                self.model.borrow_mut().sent(id, why);
+            let mut m = self.model.borrow_mut();
+            match sent {
+                Some(Ok(id)) => m.sent(id, why),
+                // The connection is gone. The reader notices that too.
+                _ => m.unsent(why),
             }
         }
     }
@@ -342,31 +361,32 @@ impl App {
             });
         }
 
-        let may = m.may_allow(Instant::now());
+        let now = Instant::now();
+        let (may, may_trust) = (m.may_allow(now), m.may_trust(now));
         w.set_may_allow(may);
+        w.set_may_trust(may_trust);
+        if m.connected && ((c.look.is_some() && !may_trust) || (!c.cards.is_empty() && !may)) {
+            let app = Rc::clone(self);
+            self.settle
+                .start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || app.refresh());
+        }
         w.set_cards(c.cards.len() as i32);
         if let Some(card) = c.cards.first() {
             w.set_card_tool(card.tool.as_str().into());
             w.set_card_details(card.details.as_str().into());
-            w.set_card(card.card.to_string().into());
-            if !may {
-                let app = Rc::clone(self);
-                self.settle
-                    .start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || app.refresh());
-            }
+            w.set_card(format!("{}/{}", c.thread.unwrap_or_default(), card.card).into());
         }
 
-        let other = self.shown.borrow().chat != Some(c.id);
-        let stay = !other && !w.invoke_at_end();
-        if other {
-            w.set_draft(c.draft.as_str().into());
-        }
+        let given_back = {
+            let s = self.shown.borrow();
+            s.chat != Some(c.id) || s.given_back != c.given_back
+        };
         let changed = self.show(c);
-        if w.get_draft().is_empty() && !c.draft.is_empty() {
+        if given_back {
             w.set_draft(c.draft.as_str().into());
         }
         drop(m);
-        if changed && !stay {
+        if changed && self.follow.get() {
             self.to_end();
         }
     }
@@ -396,10 +416,11 @@ impl App {
         if s.chat != Some(c.id) {
             *s = Shown { chat: Some(c.id), ..Shown::default() };
             self.rows.set_vec(Vec::new());
-        } else if s.version == c.version {
+        } else if s.version == c.version && s.given_back == c.given_back {
             return false;
         }
         s.version = c.version;
+        s.given_back = c.given_back;
         let mut at = 0;
         let mut changed = false;
         for (i, item) in c.items.iter().enumerate() {

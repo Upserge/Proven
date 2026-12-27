@@ -203,11 +203,13 @@ fn on_network(path: &str) -> bool {
 /// `\??\UNC\server\share` leads to the same place, and so does a folder that Git Bash adds.
 fn system_path(path: &str) -> bool {
     // `--file=/proc/x` and `-f/proc/x`
-    if let Some(option) = path.strip_prefix('-') {
-        let value = option.split_once('=').map(|(_, value)| value);
-        let attached = option.char_indices().nth(1).map(|(at, _)| &option[at..]);
-        return [value, attached].into_iter().flatten().any(system_path);
-    }
+    let option = path.strip_prefix('-').unwrap_or("");
+    let value = option.split_once('=').map(|(_, value)| value);
+    let attached = option.char_indices().nth(1).map(|(at, _)| &option[at..]);
+    [Some(path), value, attached].into_iter().flatten().any(is_system_path)
+}
+
+fn is_system_path(path: &str) -> bool {
     let folders = folders(path);
     let first = folders.first().copied().unwrap_or("");
     let from_top = path.starts_with(['/', '\\']);
@@ -479,6 +481,7 @@ mod tests {
             "grep -E '\\d+$' notes.txt | sort | uniq -c",
             "sed -n '10,40p' src/main.rs",
             "find . -name '*.rs'",
+            "echo '-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-='",
             "ls *.rs src/*/mod.rs */Cargo.toml",
             "cat src/proc/mod.rs /home/me/app/src/proc/mod.rs",
             "echo \"a b\" > out.txt",

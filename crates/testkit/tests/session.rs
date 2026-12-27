@@ -230,9 +230,22 @@ fn a_project_cannot_supply_what_claude_runs() {
     };
     let program = tools.join(name);
     for (file, text) in [(&program, claude), (&project.join(helper), bad)] {
+        #[cfg(windows)]
         std::fs::write(file, text).unwrap();
+        // Written by another program. Linux refuses to start a file that is still open for writing,
+        // and a program that another test starts at this moment would hold a file opened here.
         #[cfg(unix)]
-        std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        {
+            let write = "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\"";
+            assert!(std::process::Command::new("sh")
+                .arg("-c")
+                .arg(write)
+                .arg(file)
+                .arg(text)
+                .status()
+                .unwrap()
+                .success());
+        }
     }
     // Shows that the trap works: on Windows it does catch a program started the ordinary way.
     if cfg!(windows) {

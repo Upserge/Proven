@@ -53,6 +53,8 @@ const LABELS: &[&str] = &[
 ];
 
 pub fn looks_secret(text: &str) -> bool {
+    let text: String = text.chars().map(|c| if c.is_whitespace() && c != '\n' { ' ' } else { c }).collect();
+    let text = text.as_str();
     (text.contains("-----BEGIN") && text.contains("PRIVATE KEY"))
         || text
             .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.' | '+'))
@@ -251,8 +253,10 @@ fn labelled(text: &str) -> bool {
             (",", false),
         ]
         .iter()
-        .any(|(sep, letters)| small[at..].starts_with(sep) && value_at(&text[at + sep.len()..], 6, *letters))
-            || described(&small[at..], &text[at..])
+        .any(|(sep, letters)| {
+            small[at..].replacen('\n', " ", 1).starts_with(sep)
+                && value_at(&text[at + sep.len()..], 6, *letters)
+        }) || described(&small[at..], &text[at..])
     }) || short_label(&labels, text)
         || ends("bearer").any(|at| value_at(text[at..].trim_start_matches([':', '=']), 16, false))
         || ends("basic").any(|at| value_at(text[at..].trim_start_matches([':', '=']), 12, false))
@@ -365,6 +369,8 @@ mod tests {
             format!("Bearer: {run}"),
             "curl -u admin:letmein x".into(),
             "https://hooks.slack.com/services/T0A/B0A/x".into(),
+            "The password is\nhunter2".into(),
+            "The password is\u{A0}hunter2".into(),
             "API_KEYS=abc12345".into(),
             "PASSWORDS: HUNTER2".into(),
             "PASSWORD FOR ÜBUNG IS HUNTER2".into(),

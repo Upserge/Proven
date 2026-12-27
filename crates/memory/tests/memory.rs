@@ -246,6 +246,18 @@ fn a_chat_can_rewrite_its_own_waiting_fact() {
 }
 
 #[test]
+fn saying_no_keeps_the_past_of_other_facts() {
+    let f = Folder::new();
+    let mut m = f.open();
+    m.save(B, "Port is 80", None).unwrap();
+    m.save(B, "Port is 90", Some(1)).unwrap();
+    read_web(&mut m, A);
+    m.save(A, "Port is 80", Some(2)).unwrap();
+    m.remove(10, 3, Status::Waiting).unwrap();
+    assert_eq!(m.list(10).unwrap()[0].text.as_deref(), Some("Port is 80"));
+}
+
+#[test]
 fn a_shortened_chat_still_hears_corrections() {
     let f = Folder::new();
     let mut m = f.open();

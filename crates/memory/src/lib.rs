@@ -289,16 +289,21 @@ impl Memory {
             if found.status != shown {
                 return Err(Error::Changed);
             }
-            // The same text can also be in the past of another fact, or wait for the person again.
+            // The same text can also wait for the person again, or be in the past of another fact. Saying no
+            // to a waiting fact leaves that past alone.
             let copies: Vec<Fact> = {
                 let mut q = c.tx.prepare(&format!(
                     "WITH RECURSIVE old(id) AS (
                          VALUES (?1) UNION SELECT f.id FROM facts f JOIN old ON f.replaced_by = old.id)
                      {} WHERE project = ?2 AND status IN ('waiting', 'replaced') AND id <> ?1
-                     AND (id IN old OR text IN (SELECT text FROM facts WHERE id IN old))",
+                     AND (id IN old OR (text IN (SELECT text FROM facts WHERE id IN old)
+                                        AND (status = 'waiting' OR ?3)))",
                     store::FACT
                 ))?;
-                let rows = q.query_map([store::to(fact), store::to(project)], store::fact)?;
+                let rows = q.query_map(
+                    params![store::to(fact), store::to(project), shown != Status::Waiting],
+                    store::fact,
+                )?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             for gone in std::iter::once(found).chain(copies) {

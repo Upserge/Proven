@@ -861,6 +861,11 @@ impl Model {
             if let Some(c) = self.get(*id).filter(|c| c.saved.is_some()) {
                 // What is here is all there is, so nothing that is saved later may replace it.
                 (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
+                let before = c.items.len();
+                c.items.retain(|i| !is_ours(i));
+                if c.items.is_empty() && before > 0 {
+                    c.note(GONE);
+                }
                 return self.start(*id);
             }
         }

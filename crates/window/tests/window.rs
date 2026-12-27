@@ -1082,3 +1082,23 @@ fn what_is_here_of_a_deleted_chat_stays_when_the_person_goes_on() {
     assert!(t.m.out.is_empty(), "what is saved does not replace it");
     assert!(t.items().contains(&Item::Said("old".into())));
 }
+
+#[test]
+fn a_start_refused_because_the_chat_is_gone_settles_what_was_not_known() {
+    let (mut t, _) = deleting();
+    t.event(7, Event::Ended { code: Some(0) });
+    t.asks();
+    t.m.disconnect();
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Chats(vec![])));
+    let (entries, _) = t.asks();
+    assert!(t.m.say("go on"));
+    let (id, _) = t.asks();
+    t.answer(entries, Err(GONE));
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Err(GONE));
+    let notes = |w: &str| t.items().iter().any(|i| matches!(i, Item::Note(n) if n.contains(w)));
+    assert!(!notes("not known") && notes("does not know what is above"));
+}

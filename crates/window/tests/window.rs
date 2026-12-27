@@ -731,10 +731,22 @@ fn a_chat_is_deleted_only_when_the_person_means_it() {
     t.answer(id, Ok(Reply::Deleted { left: vec!["a file".into()] }));
     assert!(t.m.chats.iter().all(|c| c.saved != Some(3)) && t.m.chat().is_some());
     assert!(t.m.problem.as_deref().unwrap().contains("a file"));
-    // Not while it runs.
+    // Not while Claude works in it.
     let mut t = Test::running();
     t.m.ask_delete(t.now);
     assert_eq!(t.m.deleting(t.now), None);
+    // One that waits for the person ends first.
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    assert!(!t.m.say("wait"));
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::End { thread: 7 });
+    t.answer(id, Ok(Reply::Done {}));
+    assert!(t.m.out.is_empty());
+    t.event(7, Event::Ended { code: Some(0) });
+    assert_eq!(t.asks().1, Request::DeleteChat { chat: 70 });
 }
 
 #[test]

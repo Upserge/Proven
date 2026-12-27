@@ -71,6 +71,8 @@ pub struct Chat {
     first: Option<String>,
     /// A start is on its way, so that a second press does nothing.
     pub starting: bool,
+    /// To be deleted as soon as its thread has ended.
+    doomed: bool,
     /// Goes up when anything in it changes.
     pub version: u64,
 }
@@ -87,6 +89,11 @@ impl Chat {
     /// Nothing has happened in it, so its folder can still be chosen.
     pub fn fresh(&self) -> bool {
         self.items.is_empty() && self.thread.is_none() && !self.starting && self.saved.is_none()
+    }
+
+    /// Not while Claude is doing something in it.
+    pub fn may_delete(&self) -> bool {
+        self.saved.is_some() && !self.starting && (self.thread.is_none() || self.status == Status::Idle)
     }
 
     /// A thread that another window started runs it.
@@ -150,6 +157,8 @@ pub enum Why {
     Entries(u64, Option<u64>),
     Rename(u64, String),
     Delete(u64),
+    /// Ending a thread to delete its chat.
+    End(u64),
     Other,
 }
 
@@ -256,6 +265,7 @@ impl Model {
             over: false,
             first: None,
             starting: false,
+            doomed: false,
             version: 0,
         });
         self.next
@@ -350,10 +360,7 @@ impl Model {
 
     /// The person may want to delete the selected chat, and is asked first.
     pub fn ask_delete(&mut self, now: Instant) {
-        self.deleting = self
-            .chat()
-            .filter(|c| c.saved.is_some() && c.thread.is_none() && !c.starting)
-            .map(|c| (c.id, now));
+        self.deleting = self.chat().filter(|c| c.may_delete()).map(|c| (c.id, now));
     }
 
     pub fn keep(&mut self) {
@@ -371,7 +378,21 @@ impl Model {
             return;
         }
         self.deleting = None;
-        if let Some((id, chat)) = self.chat().and_then(|c| Some((c.id, c.saved?))) {
+        let Some(c) = self.selected.and_then(|id| self.get(id)).filter(|c| c.may_delete()) else { return };
+        let (id, thread) = (c.id, c.thread);
+        if let Some(thread) = thread {
+            // Claude waits for the next message in it, so it has to end first.
+            c.doomed = true;
+            self.out.push((Request::End { thread }, Why::End(id)));
+        } else {
+            self.delete_now(id);
+        }
+    }
+
+    fn delete_now(&mut self, id: u64) {
+        let Some(c) = self.get(id) else { return };
+        c.doomed = false;
+        if let Some(chat) = c.saved {
             self.out.push((Request::DeleteChat { chat }, Why::Delete(id)));
         }
     }
@@ -406,13 +427,13 @@ impl Model {
         }
         let Some(c) = self.selected.and_then(|id| self.get(id)) else { return false };
         let id = c.id;
-        if let Some(thread) = c.thread {
+        if let Some(thread) = c.thread.filter(|_| !c.doomed) {
             c.draft.clear();
             let request = Request::Say { thread, text: text.to_owned() };
             self.out.push((request, Why::Say(id, text.to_owned())));
             return true;
         }
-        if c.starting || c.loaded == Loaded::Soon {
+        if c.starting || c.doomed || c.loaded == Loaded::Soon {
             return false;
         }
         if c.folder.trim().is_empty() {
@@ -737,6 +758,11 @@ impl Model {
                     self.look_for();
                 }
             }
+            Why::End(id) => {
+                if let Some(c) = self.get(id) {
+                    c.doomed = false;
+                }
+            }
             Why::Answer(_) | Why::Other | Why::Chats(_) | Why::Rename(..) | Why::Delete(_) => {}
         }
         self.problem = Some(problem);
@@ -843,6 +869,9 @@ impl Model {
                     }
                     None => c.note("Claude was ended. Say something to continue."),
                 }
+                if c.doomed {
+                    self.delete_now(id);
+                }
             }
         }
     }
@@ -861,6 +890,8 @@ impl Model {
         for c in &mut self.chats {
             if c.thread.is_some_and(|t| !s.threads.iter().any(|x| x.thread == t)) {
                 c.version += 1;
+                // Its end was missed. The person can ask again.
+                c.doomed = false;
                 c.stopped();
                 c.note("Claude is no longer running here. Say something to continue.");
             }

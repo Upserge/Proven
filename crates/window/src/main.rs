@@ -388,7 +388,7 @@ impl App {
         w.set_running(c.thread.is_some());
         w.set_choosing(c.fresh());
         w.set_saved(c.saved.is_some());
-        w.set_can_delete(m.connected && c.saved.is_some() && c.thread.is_none() && !c.starting);
+        w.set_can_delete(m.connected && c.may_delete());
         if w.get_folder() != c.folder.as_str() {
             w.set_folder(c.folder.as_str().into());
         }

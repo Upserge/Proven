@@ -92,6 +92,18 @@ try {
   Find 'Resume' | Out-Null
   Find 'Everything is stopped*' | Out-Null; Shot '7-stopped'
   if (Get-Process claude -ErrorAction Ignore) { throw 'claude is still running after "Stop everything"' }
+
+  # Saved chats: found by a word in a reply, renamed and deleted.
+  Start-Sleep 1; Click 'Resume'
+  Click 'Search chats'; Keys 'safari'
+  Find '*Before*After*' | Out-Null; Shot '8-found'
+  Keys '^a{BACKSPACE}'
+  Click 'Rename'; Keys 'A better name{ENTER}'
+  Find 'A better name, project' | Out-Null
+  Click 'Delete'; Shot '9-delete'
+  Click 'Delete for good'
+  Start-Sleep 2
+  if (Everything | Where-Object { $_.Current.Name -like 'A better name*' }) { Shot 'missing'; throw 'The chat is still there' }
   'The window works.'
 } finally {
   if ($p -and -not $p.HasExited) { $p.Kill() }

@@ -1,4 +1,5 @@
 //! The whole harness against a program that behaves like `claude` and misbehaves on demand.
+use proven_core::modes::Mode;
 use proven_core::project::{self, Action, Event, StartPermit};
 use proven_harness::session::{Options, Session, Tool, Tools, Update};
 use std::path::PathBuf;
@@ -13,6 +14,10 @@ fn permit() -> StartPermit {
     }
 }
 
+fn settings() -> PathBuf {
+    std::env::temp_dir().join(format!("proven-settings-{}.json", std::process::id()))
+}
+
 struct Run {
     s: Session,
     rx: Receiver<Update>,
@@ -23,13 +28,19 @@ impl Run {
         Self::with(None)
     }
     fn with(tools: Option<std::sync::Arc<Tools>>) -> Self {
+        Self::start(tools, std::env::temp_dir(), Mode::Ask)
+    }
+    /// In this folder, `claude` misbehaves as the names of the files in it say.
+    fn start(tools: Option<std::sync::Arc<Tools>>, folder: PathBuf, mode: Mode) -> Self {
         let (tx, rx) = channel();
         let o = Options {
             program: PathBuf::from(env!("CARGO_BIN_EXE_fake-claude")),
-            folder: std::env::temp_dir(),
+            folder,
             path: std::env::var_os("PATH").unwrap(),
             resume: None,
             extra: vec![],
+            mode,
+            settings: settings(),
             tools,
         };
         let r = Self { s: Session::start(permit(), &o, tx).unwrap(), rx };
@@ -111,6 +122,104 @@ fn only_our_own_tools_are_carried() {
     r.s.say(r#"serve {"method":"tools/list","jsonrpc":"2.0","id":1}"#);
     assert_eq!(r.next(), Update::Unknown("mcp_message".into()));
     assert!(r.text().contains("does not support"));
+}
+
+/// A folder with one file of this name.
+fn folder(name: &str) -> PathBuf {
+    let at = std::env::temp_dir().join(format!("proven-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(at.join(name), "").unwrap();
+    at
+}
+
+#[test]
+fn claude_runs_in_the_mode_the_person_chose() {
+    for (mode, name) in [(Mode::Plan, "plan"), (Mode::Ask, "default"), (Mode::Edits, "acceptEdits")] {
+        let r = Run::start(None, folder("old-mode"), mode);
+        r.s.say("args");
+        let args = r.text();
+        assert!(
+            args.contains(&format!("--permission-mode={name}")) && args.contains("--settings="),
+            "{args}"
+        );
+        assert_eq!(std::fs::read_to_string(settings()).unwrap(), r#"{"useAutoModeDuringPlan":false}"#);
+        // What it said before it heard of the change does not count, even if that mode was a looser one.
+        for next in [Mode::Edits, Mode::Plan, Mode::Ask] {
+            assert!(r.s.set_mode(next));
+            while r.next() != Update::Mode(next) {}
+            assert_eq!(r.next(), Update::Mode(next));
+        }
+    }
+}
+
+#[test]
+fn a_looser_mode_than_chosen_ends_claude() {
+    let ends = |r: Run, what: &str| {
+        let wrong = loop {
+            match r.next() {
+                Update::WrongMode(m) => break m,
+                Update::Ended { .. } => panic!("ended without saying why"),
+                _ => {}
+            }
+        };
+        assert_eq!(wrong, what);
+        while !matches!(r.next(), Update::Ended { .. }) {}
+    };
+    for (chosen, own) in [
+        (Mode::Ask, "acceptEdits"),
+        (Mode::Plan, "default"),
+        (Mode::Plan, "acceptEdits"),
+        (Mode::Edits, "auto"),
+        (Mode::Edits, "bypassPermissions"),
+        (Mode::Edits, "dontAsk"),
+        (Mode::Edits, "new\u{202e}"),
+    ] {
+        let r = Run::start(None, std::env::temp_dir(), chosen);
+        r.s.say(&format!("mode {own}"));
+        ends(r, &own.replace('\u{202e}', "<U+202E>"));
+    }
+    // A stricter one is fine, and so is coming back from it.
+    let r = Run::start(None, std::env::temp_dir(), Mode::Edits);
+    for (own, mode) in [("plan", Mode::Plan), ("default", Mode::Ask), ("acceptEdits", Mode::Edits)] {
+        r.s.say(&format!("mode {own}"));
+        assert_eq!(r.next(), Update::Mode(mode));
+        r.text();
+    }
+    // One that will not change may still be in the looser mode.
+    let r = Run::start(None, folder("keep-mode"), Mode::Edits);
+    assert!(r.s.set_mode(Mode::Ask));
+    ends(r, "unknown");
+}
+
+#[test]
+fn a_plan_begins_in_the_mode_the_person_picks() {
+    for (then, name) in [(None, "default"), (Some(Mode::Edits), "acceptEdits"), (Some(Mode::Plan), "plan")] {
+        let r = Run::start(None, std::env::temp_dir(), Mode::Plan);
+        r.s.say("plan 1. a\u{202e}b\n2. c");
+        let Update::Card { card, details, plan: true, .. } = r.next() else { panic!("expected a plan") };
+        // What it asked for besides, and will not get, is not shown either.
+        assert_eq!(details, "1. a<U+202E>b\n2. c");
+        assert!(match then {
+            None => r.s.allow(card),
+            Some(m) => r.s.allow_plan(card, m),
+        });
+        // The mode first, so that nothing happens in the one from before the plan.
+        assert!(matches!(r.next(), Update::Mode(_)));
+        assert!(matches!(r.next(), Update::Mode(_)));
+        let answer = r.text();
+        assert!(answer.contains(r#""behavior":"allow""#) && !answer.contains("run anything"), "{answer}");
+        r.s.say("load s1");
+        let loaded = std::iter::repeat_with(|| r.next()).find(|u| matches!(u, Update::Loaded { .. }));
+        assert!(matches!(loaded, Some(Update::Loaded { mode, .. }) if mode == name));
+    }
+    // A plan that was refused changes nothing.
+    let r = Run::start(None, std::env::temp_dir(), Mode::Plan);
+    r.s.say("plan x");
+    let (card, _) = r.card();
+    assert!(r.s.deny(card, "no") && !r.s.allow_plan(card, Mode::Edits));
+    r.text();
+    r.s.say("load s1");
+    assert_eq!(r.next(), Update::Mode(Mode::Plan));
 }
 
 #[test]
@@ -304,7 +413,16 @@ fn a_project_cannot_supply_what_claude_runs() {
     let old = std::env::var_os("PATH").unwrap();
     let path =
         std::env::join_paths(std::iter::once(PathBuf::from(".")).chain(std::env::split_paths(&old))).unwrap();
-    let o = Options { program, folder: project.clone(), path, resume: None, extra: vec![], tools: None };
+    let o = Options {
+        program,
+        folder: project.clone(),
+        path,
+        resume: None,
+        extra: vec![],
+        tools: None,
+        mode: Mode::Ask,
+        settings: settings(),
+    };
     // On Linux, a program that another test is just starting holds the new file open for a moment.
     let until = Instant::now() + Duration::from_secs(10);
     let _s = loop {

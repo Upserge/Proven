@@ -1,6 +1,7 @@
 //! The JSON lines `claude` writes and reads. Written from observed traffic.
 use crate::change::change;
 use proven_core::approval::Approval;
+use proven_core::modes::{Mode, ModePermit};
 use serde_json::{json, Map, Value};
 
 /// One line from `claude`.
@@ -34,7 +35,11 @@ pub enum Incoming {
     Response {
         request: String,
         ok: bool,
+        /// The mode that `claude` says it is in now, after a change of mode.
+        mode: Option<String>,
     },
+    /// `claude` is in this mode now.
+    Mode(String),
     /// A session began or a turn began. Lists what was loaded.
     Init {
         session: String,
@@ -115,7 +120,11 @@ pub fn parse(line: &str) -> Incoming {
         "control_response" => {
             let r = v.get("response").unwrap_or(&Value::Null);
             match field(r, "request_id") {
-                Some(request) => Incoming::Response { request, ok: text(r, "subtype") == "success" },
+                Some(request) => Incoming::Response {
+                    request,
+                    ok: text(r, "subtype") == "success",
+                    mode: r.get("response").and_then(|r| field(r, "mode")),
+                },
                 None => Incoming::Garbage,
             }
         }
@@ -125,6 +134,10 @@ pub fn parse(line: &str) -> Incoming {
             mode: text(&v, "permissionMode"),
         },
         "system" if text(&v, "subtype") == "compact_boundary" => Incoming::Compacted,
+        "system" if text(&v, "subtype") == "status" => match field(&v, "permissionMode") {
+            Some(mode) => Incoming::Mode(mode),
+            None => Incoming::Other(kind),
+        },
         "assistant" => {
             let calls: Vec<_> = parts(&v, "tool_use")
                 .map(|p| Call {
@@ -188,6 +201,45 @@ pub fn hello(id: &str) -> Value {
 
 pub fn interrupt(id: &str) -> Value {
     json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}})
+}
+
+/// What `claude` calls this mode.
+fn mode_name(m: Mode) -> &'static str {
+    match m {
+        Mode::Plan => "plan",
+        Mode::Ask => "default",
+        Mode::Edits => "acceptEdits",
+    }
+}
+
+/// `None` for every mode that this app does not offer. `claude` also takes "manual" for "default".
+pub fn mode(name: &str) -> Option<Mode> {
+    match name {
+        "plan" => Some(Mode::Plan),
+        "default" | "manual" => Some(Mode::Ask),
+        "acceptEdits" => Some(Mode::Edits),
+        _ => None,
+    }
+}
+
+/// The only two places that tell `claude` which mode to be in: when it starts, and later. Each uses up a
+/// permit, which only the proven core can make.
+pub(crate) fn mode_argument(p: ModePermit) -> String {
+    format!("--permission-mode={}", mode_name(p.mode()))
+}
+
+pub(crate) fn set_mode(p: ModePermit, id: &str) -> Value {
+    json!({"type":"control_request","request_id":id,
+        "request":{"subtype":"set_permission_mode","mode":mode_name(p.mode())}})
+}
+
+/// The tool with which `claude` shows a finished plan and asks to leave plan mode.
+pub const PLAN: &str = "ExitPlanMode";
+
+/// Settings that this app always gives. Without this one, a check that runs at the model service answers
+/// in plan mode instead of the person (seen with 2.1.358).
+pub fn settings() -> Value {
+    json!({"useAutoModeDuringPlan":false})
 }
 
 /// In the middle of the ID of every message from this app. `claude` writes the ID it is given into its

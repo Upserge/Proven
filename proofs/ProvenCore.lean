@@ -524,6 +524,174 @@ def memory.step
       then ok (g, memory.Action.Read { owner })
       else ok (g, memory.Action.Refuse)
 
+/-- [proven_core::modes::Mode]
+    Source: 'crates/core/src/modes.rs', lines 4:0-11:1
+    Visibility: public -/
+@[discriminant isize]
+inductive modes.Mode where
+| Plan : modes.Mode
+| Ask : modes.Mode
+| Edits : modes.Mode
+
+/-- [proven_core::modes::{impl core::fmt::Debug for proven_core::modes::Mode}::fmt]:
+    Source: 'crates/core/src/modes.rs', lines 3:9-3:14
+    Visibility: public -/
+def modes.Mode.Insts.CoreFmtDebug.fmt
+  (self : modes.Mode) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | modes.Mode.Plan => core.fmt.Formatter.write_str f (toStr "Plan")
+  | modes.Mode.Ask => core.fmt.Formatter.write_str f (toStr "Ask")
+  | modes.Mode.Edits => core.fmt.Formatter.write_str f (toStr "Edits")
+
+/-- Trait implementation: [proven_core::modes::{impl core::fmt::Debug for proven_core::modes::Mode}]
+    Source: 'crates/core/src/modes.rs', lines 3:9-3:14 -/
+@[reducible]
+def modes.Mode.Insts.CoreFmtDebug : core.fmt.Debug modes.Mode := {
+  fmt := modes.Mode.Insts.CoreFmtDebug.fmt
+}
+
+/-- [proven_core::modes::{impl core::clone::Clone for proven_core::modes::Mode}::clone]:
+    Source: 'crates/core/src/modes.rs', lines 3:16-3:21
+    Visibility: public -/
+def modes.Mode.Insts.CoreCloneClone.clone
+  (self : modes.Mode) : Result modes.Mode := do
+  ok self
+
+/-- Trait implementation: [proven_core::modes::{impl core::clone::Clone for proven_core::modes::Mode}]
+    Source: 'crates/core/src/modes.rs', lines 3:16-3:21 -/
+@[reducible]
+def modes.Mode.Insts.CoreCloneClone : core.clone.Clone modes.Mode := {
+  clone := modes.Mode.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [proven_core::modes::{impl core::marker::Copy for proven_core::modes::Mode}]
+    Source: 'crates/core/src/modes.rs', lines 3:23-3:27 -/
+@[reducible]
+def modes.Mode.Insts.CoreMarkerCopy : core.marker.Copy modes.Mode := {
+  cloneInst := modes.Mode.Insts.CoreCloneClone
+}
+
+/-- [proven_core::modes::{impl core::cmp::PartialEq<proven_core::modes::Mode> for proven_core::modes::Mode}::eq]:
+    Source: 'crates/core/src/modes.rs', lines 3:29-3:38
+    Visibility: public -/
+def modes.Mode.Insts.CoreCmpPartialEqMode.eq
+  (self : modes.Mode) (other : modes.Mode) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [proven_core::modes::{impl core::cmp::PartialEq<proven_core::modes::Mode> for proven_core::modes::Mode}]
+    Source: 'crates/core/src/modes.rs', lines 3:29-3:38 -/
+@[reducible]
+def modes.Mode.Insts.CoreCmpPartialEqMode : core.cmp.PartialEq modes.Mode
+  modes.Mode := {
+  eq := modes.Mode.Insts.CoreCmpPartialEqMode.eq
+}
+
+/-- Trait implementation: [proven_core::modes::{impl core::marker::StructuralPartialEq for proven_core::modes::Mode}]
+    Source: 'crates/core/src/modes.rs', lines 3:29-3:38 -/
+@[reducible]
+def modes.Mode.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq modes.Mode := {
+}
+
+/-- Trait implementation: [proven_core::modes::{impl core::cmp::Eq for proven_core::modes::Mode}]
+    Source: 'crates/core/src/modes.rs', lines 3:40-3:42 -/
+@[reducible]
+def modes.Mode.Insts.CoreCmpEq : core.cmp.Eq modes.Mode := {
+  partialEqInst := modes.Mode.Insts.CoreCmpPartialEqMode
+}
+
+/-- [proven_core::modes::Modes]
+    Source: 'crates/core/src/modes.rs', lines 13:0-19:1
+    Visibility: public -/
+structure modes.Modes where
+  chosen : modes.Mode
+  change : Std.U64
+  waiting : Bool
+
+/-- [proven_core::modes::Event]
+    Source: 'crates/core/src/modes.rs', lines 21:0-28:1
+    Visibility: public -/
+@[discriminant isize]
+inductive modes.Event where
+| UserChose : modes.Mode → Std.U64 → modes.Event
+| Answered : Std.U64 → modes.Event
+| Reported : Option modes.Mode → modes.Event
+
+/-- [proven_core::modes::ModePermit]
+    Source: 'crates/core/src/modes.rs', lines 31:0-33:1
+    Visibility: public -/
+structure modes.ModePermit where
+  mode : modes.Mode
+
+/-- [proven_core::modes::{proven_core::modes::ModePermit}::mode]:
+    Source: 'crates/core/src/modes.rs', lines 36:4-38:5
+    Visibility: public -/
+def modes.ModePermit.impl.mode
+  (self : modes.ModePermit) : Result modes.Mode := do
+  ok self.mode
+
+/-- [proven_core::modes::Action]
+    Source: 'crates/core/src/modes.rs', lines 41:0-46:1
+    Visibility: public -/
+@[discriminant isize]
+inductive modes.Action where
+| Nothing : modes.Action
+| Use : modes.ModePermit → modes.Action
+| End : modes.Action
+
+/-- [proven_core::modes::within]:
+    Source: 'crates/core/src/modes.rs', lines 49:0-61:1 -/
+def modes.within (mode : modes.Mode) (most : modes.Mode) : Result Bool := do
+  match mode with
+  | modes.Mode.Plan => ok true
+  | modes.Mode.Ask =>
+    match most with
+    | modes.Mode.Plan => ok false
+    | modes.Mode.Ask => ok true
+    | modes.Mode.Edits => ok true
+  | modes.Mode.Edits =>
+    match most with
+    | modes.Mode.Plan => ok false
+    | modes.Mode.Ask => ok false
+    | modes.Mode.Edits => ok true
+
+/-- [proven_core::modes::new]:
+    Source: 'crates/core/src/modes.rs', lines 63:0-65:1
+    Visibility: public -/
+def modes.new : Result modes.Modes := do
+  ok { chosen := modes.Mode.Plan, change := 0#u64, waiting := false }
+
+/-- [proven_core::modes::step]:
+    Source: 'crates/core/src/modes.rs', lines 67:0-86:1
+    Visibility: public -/
+def modes.step
+  (m : modes.Modes) (e : modes.Event) :
+  Result (modes.Modes × modes.Action)
+  := do
+  match e with
+  | modes.Event.UserChose mode change =>
+    ok ({ chosen := mode, change, waiting := true }, modes.Action.Use { mode })
+  | modes.Event.Answered answered =>
+    if m.waiting
+    then
+      ok ({ m with waiting := (answered != m.change) }, modes.Action.Nothing)
+    else ok (m, modes.Action.Nothing)
+  | modes.Event.Reported mode =>
+    let good ←
+      match mode with
+      | none => ok false
+      | some mode1 => modes.within mode1 m.chosen
+    if good
+    then ok (m, modes.Action.Nothing)
+    else
+      if m.waiting
+      then ok (m, modes.Action.Nothing)
+      else ok (m, modes.Action.End)
+
 /-- [proven_core::project::Project]
     Source: 'crates/core/src/project.rs', lines 3:0-11:1
     Visibility: public -/

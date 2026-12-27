@@ -42,6 +42,8 @@ fn talk(
         path: std::env::var_os("PATH").unwrap(),
         resume,
         extra: vec![],
+        mode: proven_core::modes::Mode::Ask,
+        settings: std::env::temp_dir().join(format!("proven-settings-{}.json", std::process::id())),
         tools: None,
     };
     let chat = h.begin(thread, chat, &folder).unwrap();

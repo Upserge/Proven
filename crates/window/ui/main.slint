@@ -58,6 +58,9 @@ export component Main inherits Window {
     in property <string> model-name;
     in property <[Choice]> models;
     in property <bool> may-model;
+    in property <string> mode-name;
+    in property <[Choice]> modes;
+    in property <bool> may-mode;
 
     in property <bool> asking;
     in property <string> ask-folder;
@@ -71,6 +74,8 @@ export component Main inherits Window {
     in property <string> card;
     in property <string> card-tool;
     in property <string> card-details;
+    // It is a plan that Claude wants to begin with.
+    in property <bool> card-plan;
     in property <bool> may-allow;
     in property <bool> may-trust;
     in property <bool> may-resume;
@@ -177,6 +182,7 @@ export component Main inherits Window {
     callback delete();
     callback set-folder(string);
     callback set-model(string);
+    callback set-mode(string);
     callback set-by-folder(bool);
     callback set-narrow(bool);
     callback set-appearance(int);
@@ -199,6 +205,8 @@ export component Main inherits Window {
     callback trust();
     callback do-not-trust();
     callback answer(string, bool);
+    // Whether files may be changed without asking.
+    callback begin-plan(string, bool);
     callback open-tool(int);
     callback ask-link(string);
     callback follow-link();
@@ -239,7 +247,7 @@ export component Main inherits Window {
     }
     function open-folders() { open-menu("folder", folder-press.absolute-position.x, folder-press.absolute-position.y + (start ? folder-press.height + 4px : -6px), !start); }
     function open-models() { if (may-model) { open-menu("model", model-press.absolute-position.x + model-press.width - 300px, model-press.absolute-position.y + (start ? model-press.height + 4px : -6px), !start); } }
-    function open-modes() { open-menu("mode", mode-press.absolute-position.x, mode-press.absolute-position.y + (start ? mode-press.height + 4px : -6px), !start); }
+    function open-modes() { if (may-mode) { open-menu("mode", mode-press.absolute-position.x, mode-press.absolute-position.y + (start ? mode-press.height + 4px : -6px), !start); } }
     function open-chat(id: string) { renamed = ""; page = ""; root.pick(id); to-box(); }
     function begin() { renamed = ""; page = ""; menu = ""; if (searching) { searching = false; root.search(""); } root.new-chat(); to-box(); }
     function chosen(c: string) {
@@ -249,6 +257,8 @@ export component Main inherits Window {
             if (c == "browse") { root.browse(); } else { root.set-folder(c); }
         } else if (picked == "model") {
             root.set-model(c);
+        } else if (picked == "mode") {
+            root.set-mode(c);
         } else if (c == "by-folder") {
             root.set-by-folder(true);
         } else if (c == "by-time") {
@@ -649,7 +659,7 @@ export component Main inherits Window {
                 Rectangle {
                     visible: !covered && !choosing && !asking;
                     vertical-stretch: self.visible ? 1 : 0;
-                    min-height: self.visible ? 50px : 0px;
+                    min-height: self.visible && cards == 0 ? 50px : 0px;
                     preferred-height: 0px;
                     max-height: self.visible ? 100000px : 0px;
                     list := ListView {
@@ -689,7 +699,7 @@ export component Main inherits Window {
                 }
                 HorizontalLayout {
                     visible: cards > 0 && !covered;
-                    height: self.visible ? min(self.preferred-height, root.height * 0.55) : 0px;
+                    height: self.visible ? min(self.preferred-height, root.height * 0.7) : 0px;
                     alignment: center;
                     Panel {
                         width: wide;
@@ -697,18 +707,23 @@ export component Main inherits Window {
                         VerticalLayout {
                             padding: 14px;
                             spacing: 10px;
-                            Text { text: "Allow Claude to use " + card-tool + "?" + (cards > 1 ? "  (1 of " + cards + ")" : ""); font-weight: 600; color: Look.ink; wrap: char-wrap; }
+                            Text { text: (card-plan ? "Claude has a plan. Shall it begin?" : "Allow Claude to use " + card-tool + "?") + (cards > 1 ? "  (1 of " + cards + ")" : ""); font-weight: 600; color: Look.ink; wrap: char-wrap; }
                             request := Reader {
                                 height: min(self.wanted, root.height * 0.3);
-                                name: "What Claude asks for";
+                                name: card-plan ? "The plan" : "What Claude asks for";
+                                prose: card-plan;
                                 of: card;
                                 text: card-details;
                             }
-                            HorizontalLayout {
+                            // On a narrow window they go below each other, so that each can be read.
+                            FlexboxLayout {
                                 spacing: 8px;
+                                alignment: LayoutAlignment.end;
                                 Unread { visible: !request.read; }
-                                Press { text: "Deny"; clicked => { root.answer(card, false); to-box(); } }
-                                Press { text: "Allow once"; strong: true; enabled: may-allow && request.read && !front && names.length == 0; clicked => { root.answer(card, true); to-box(); } }
+                                Press { text: card-plan ? "Keep planning" : "Deny"; clicked => { root.answer(card, false); to-box(); } }
+                                if card-plan: Press { text: "Begin, accept edits"; enabled: may-allow && request.read && !front && names.length == 0; clicked => { root.begin-plan(card, true); to-box(); } }
+                                if card-plan: Press { text: "Begin, ask before edits"; strong: true; enabled: may-allow && request.read && !front && names.length == 0; clicked => { root.begin-plan(card, false); to-box(); } }
+                                if !card-plan: Press { text: "Allow once"; strong: true; enabled: may-allow && request.read && !front && names.length == 0; clicked => { root.answer(card, true); to-box(); } }
                             }
                         }
                     }
@@ -827,7 +842,7 @@ export component Main inherits Window {
                             enabled: choosing;
                             clicked => { open-folders(); }
                         }
-                        mode-press := LinePress { height: 30px; max-width: self.preferred-width; draws: Drawn.hand; text: "Manual"; name: "Permission mode: Manual"; opens: true; clicked => { open-modes(); } }
+                        mode-press := LinePress { height: 30px; max-width: self.preferred-width; draws: Drawn.hand; text: mode-name; name: "Permission mode: " + mode-name; opens: true; enabled: may-mode; clicked => { open-modes(); } }
                         Rectangle { horizontal-stretch: 1; }
                         model-press := LinePress { height: 30px; max-width: self.preferred-width; text: model-name; name: "Model: " + model-name; opens: true; enabled: may-model; clicked => { open-models(); } }
                     }
@@ -887,7 +902,7 @@ export component Main inherits Window {
                     list-of-choices := Choices {
                         items: menu == "folder" ? folders
                             : menu == "model" ? models
-                            : menu == "mode" ? [{ id: "manual", text: "Manual", hint: "Claude asks before it changes files or runs commands", on: true }]
+                            : menu == "mode" ? modes
                             : menu == "sort" ? [
                                 { id: "by-time", text: "Newest first", on: !by-folder },
                                 { id: "by-folder", text: "Group by folder", on: by-folder },

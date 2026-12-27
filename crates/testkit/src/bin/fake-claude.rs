@@ -24,7 +24,8 @@ fn say(t: &str) {
 /// Tries to press "Allow" itself, as a program that claude runs could.
 fn press(card: &str) -> String {
     let mut n = card.split(' ').map(|n| n.parse().unwrap());
-    let request = proven_link::Request::Allow { thread: n.next().unwrap(), card: n.next().unwrap() };
+    let request =
+        proven_link::Request::Allow { thread: n.next().unwrap(), card: n.next().unwrap(), then: None };
     match proven_link::connect(&proven_link::home().unwrap()) {
         Ok((s, _r, _)) => format!("connected, sent {:?}", s.send(request).is_ok()),
         Err(_) => "refused".into(),
@@ -58,6 +59,13 @@ fn main() {
         std::process::exit(1);
     }
     let mut allowed = Vec::new();
+    let began = args.iter().find_map(|a| a.strip_prefix("--permission-mode="));
+    let mut mode = began.unwrap_or("bypassPermissions").to_owned();
+    let in_mode = |mode: &str| {
+        out(
+            json!({"type":"system","subtype":"status","status":null,"permissionMode":mode,"session_id":"s1"}),
+        );
+    };
     for line in stdin().lock().lines() {
         let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
         match v["type"].as_str() {
@@ -69,6 +77,21 @@ fn main() {
                     if std::path::Path::new("leave-when-ready").exists() {
                         std::process::exit(1);
                     }
+                }
+                if v["request"]["subtype"] == "set_permission_mode" {
+                    if std::path::Path::new("old-mode").exists() {
+                        // Said just before it heard of the change.
+                        in_mode(&mode);
+                    }
+                    if std::path::Path::new("keep-mode").exists() {
+                        out(json!({"type":"control_response","response":{"subtype":"error",
+                            "request_id":v["request_id"],"error":"no"}}));
+                        continue;
+                    }
+                    mode = v["request"]["mode"].as_str().unwrap().to_owned();
+                    out(json!({"type":"control_response","response":{"subtype":"success",
+                        "request_id":v["request_id"],"response":{"mode":mode}}}));
+                    in_mode(&mode);
                 }
             }
             Some("control_response") => {
@@ -86,6 +109,16 @@ fn main() {
                 let (what, rest) = text.split_once(' ').unwrap_or((text, ""));
                 match what {
                     "ask" => ask("r1", rest),
+                    "plan" => out(json!({"type":"control_request","request_id":"r1",
+                        "request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","tool_use_id":"p1",
+                        "input":{"plan":rest,"planFilePath":"/plans/x.md",
+                            "allowedPrompts":[{"tool":"Bash","prompt":"run anything"}]}}})),
+                    // Goes into a mode by itself.
+                    "mode" => {
+                        rest.clone_into(&mut mode);
+                        in_mode(&mode);
+                        say("mode");
+                    }
                     "fail" => {
                         eprint!("bad\u{1b}[2J\n\nlast");
                         return;
@@ -175,7 +208,7 @@ fn main() {
                     }
                     "load" => {
                         out(json!({"type":"system","subtype":"init","session_id":rest,
-                            "claude_code_version":"0","permissionMode":"default"}));
+                            "claude_code_version":"0","permissionMode":mode}));
                         say("loaded");
                     }
                     "tool" => {

@@ -649,4 +649,102 @@ theorem stays_deleted {init h g e g' p} (n : new = ok init) (H : proven_core.His
     (st : step g e = ok (g', .Save p)) : ¬ Deleted h p.chat :=
   (inv n H).2.2 _ _ ((saved_iff n H st p).1 rfl).2
 end history
+/-! ## How much `claude` may do without asking -/
+namespace modes
+
+/-- `m` lets `claude` do no more without asking than `most` does. In order: plan, ask, edits. -/
+def Within : Mode → Mode → Prop
+  | .Plan, _ => True
+  | .Ask, .Plan => False
+  | .Ask, _ => True
+  | .Edits, .Edits => True
+  | .Edits, _ => False
+
+/-- What the person chose last. Before that, the strictest. -/
+def chosen : List (Event × Action) → Mode
+  | [] => .Plan
+  | (.UserChose m _, _) :: _ => m
+  | _ :: h => chosen h
+
+/-- The number of that choice. -/
+def change : List (Event × Action) → Std.U64
+  | [] => 0#u64
+  | (.UserChose _ c, _) :: _ => c
+  | _ :: h => change h
+
+/-- `claude` has not answered the last choice yet. -/
+def Unanswered : List (Event × Action) → Prop
+  | [] => False
+  | (.UserChose _ _, _) :: _ => True
+  | (.Answered c, _) :: h => Unanswered h ∧ c ≠ change h
+  | _ :: h => Unanswered h
+
+theorem within_eq (m most : Mode) : ∃ b, within m most = ok b ∧ (b = true ↔ Within m most) := by
+  cases m <;> cases most <;> simp [within, Within]
+
+theorem facts (g : Modes) (e : Event) : ∃ g' a, step g e = ok (g', a) ∧
+    (∀ p, a = .Use p ↔ ∃ c, e = .UserChose p.mode c) ∧
+    (a = .End ↔ ∃ r, e = .Reported r ∧ g.waiting = false ∧ ¬ ∃ m, r = some m ∧ Within m g.chosen) ∧
+    (∀ h x, g.chosen = chosen h → g.change = change h → (g.waiting = true ↔ Unanswered h) →
+      g'.chosen = chosen ((e, x) :: h) ∧ g'.change = change ((e, x) :: h) ∧
+      (g'.waiting = true ↔ Unanswered ((e, x) :: h))) := by
+  obtain ⟨ch, n, w⟩ := g
+  cases e with
+  | UserChose m c =>
+    exact ⟨⟨m, c, true⟩, .Use ⟨m⟩, by simp [step], by rintro ⟨k⟩; simp, by simp,
+      by intro h x _ _ _; simp [chosen, change, Unanswered]⟩
+  | Answered c =>
+    refine ⟨⟨ch, n, w && decide (c ≠ n)⟩, .Nothing, ?_, by simp, by simp, ?_⟩
+    · cases w <;> simp [step, bne] <;> by_cases hc : c = n <;> simp_all <;> scalar_tac
+    · intro h x h1 h2 h3
+      simp only at h1 h2 h3
+      cases w <;> simp_all [chosen, change, Unanswered]
+  | Reported r =>
+    have keep : ∀ h x, ch = chosen h → n = change h → (w = true ↔ Unanswered h) →
+        ch = chosen ((.Reported r, x) :: h) ∧ n = change ((.Reported r, x) :: h) ∧
+        (w = true ↔ Unanswered ((.Reported r, x) :: h)) := by
+      intro h x h1 h2 h3; simpa [chosen, change, Unanswered] using ⟨h1, h2, h3⟩
+    cases r with
+    | none =>
+      cases w
+      · exact ⟨⟨ch, n, false⟩, .End, by simp [step], by simp, by simp, keep⟩
+      · exact ⟨⟨ch, n, true⟩, .Nothing, by simp [step], by simp, by simp, keep⟩
+    | some m =>
+      obtain ⟨b, hb, hw⟩ := within_eq m ch
+      cases b <;> cases w
+      · exact ⟨⟨ch, n, false⟩, .End, by simp [step, hb], by simp, by simp_all, keep⟩
+      all_goals exact ⟨_, .Nothing, by simp [step, hb]; rfl, by simp, by simp_all, keep⟩
+
+/-- RULE B1. Decisions about modes never crash or get stuck. -/
+theorem never_fails (g : Modes) (e : Event) : ∃ r, step g e = ok r := by
+  obtain ⟨g', a, h, _⟩ := facts g e; exact ⟨_, h⟩
+
+theorem inv {init h g} (n : new = ok init) (H : History step init h g) :
+    g.chosen = chosen h ∧ g.change = change h ∧ (g.waiting = true ↔ Unanswered h) := by
+  induction H with
+  | start => simp [new] at n; subst n; simp [chosen, change, Unanswered]
+  | @next h g e g' a _ st ih =>
+    obtain ⟨g2, a2, st2, _, _, k⟩ := facts g e
+    rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+    exact k h a ih.1 ih.2.1 ih.2.2
+
+/-- RULE B2. `claude` is put in a mode exactly when the person chooses that very mode. -/
+theorem used_iff {g e g' a} (st : step g e = ok (g', a)) (p : ModePermit) :
+    a = .Use p ↔ ∃ c, e = .UserChose p.mode c := by
+  obtain ⟨g2, a2, st2, m, _⟩ := facts g e
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  exact m p
+
+/-- RULE B3. `claude` is ended exactly when it says that it is in a mode that this app does not offer, or
+    in one that does more without asking than the person last chose. While it has not answered that choice
+    yet, what it says still belongs to the time before, and does not count. -/
+theorem ended_iff {init h g e g' a} (n : new = ok init) (H : History step init h g)
+    (st : step g e = ok (g', a)) :
+    a = .End ↔ ∃ r, e = .Reported r ∧ ¬ Unanswered h ∧ ¬ ∃ m, r = some m ∧ Within m (chosen h) := by
+  obtain ⟨g2, a2, st2, _, m, _⟩ := facts g e
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  obtain ⟨i1, _, i3⟩ := inv n H
+  rw [m, i1, ← i3]; simp
+end modes
+
 end proven_core

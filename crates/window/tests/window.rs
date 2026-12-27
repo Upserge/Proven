@@ -1,12 +1,13 @@
 //! What the window shows and asks for, without opening one.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use proven_link::{
-    Author, Card, Event, Look, Message, Note, NoteStatus, Reply, Request, State, Status, Thread,
+    Author, Card, Event, Look, Message, Mode, Note, NoteStatus, Reply, Request, State, Status, Thread,
 };
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{summary, Item, Loaded, Model, GONE, PAGE, SETTLE};
 use proven_window::prefs::{Appearance, Prefs, Theme};
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 struct Test {
@@ -78,12 +79,13 @@ fn look(trusted: bool) -> Look {
     }
 }
 fn card(card: u64) -> Card {
-    Card { card, tool: "Bash".into(), details: "{}".into(), call: format!("c{card}") }
+    Card { card, tool: "Bash".into(), details: "{}".into(), call: format!("c{card}"), plan: false }
 }
 fn thread(cards: Vec<Card>) -> Thread {
     let status = if cards.is_empty() { Status::Idle } else { Status::Waiting };
     Thread {
         thread: 7,
+        mode: Mode::Ask,
         folder: "/work/app".into(),
         chat: Some(70),
         session: Some("s".into()),
@@ -177,7 +179,7 @@ fn allow_reaches_only_the_card_that_was_in_view_long_enough() {
     t.m.answer(7, 1, true, t.now);
     t.m.answer(7, 1, true, t.now);
     let (id, r) = t.asks();
-    assert_eq!(r, Request::Allow { thread: 7, card: 1 });
+    assert_eq!(r, Request::Allow { thread: 7, card: 1, then: None });
     t.event(7, Event::Answered { card: 1, allowed: true });
     t.answer(id, Ok(Reply::Done {}));
     // The second one takes its place under the same button.
@@ -246,7 +248,10 @@ fn a_chat_that_ended_continues_the_same_saved_chat() {
     let (id, _) = t.asks();
     t.answer(id, Ok(Reply::Look(look(true))));
     let (id, r) = t.asks();
-    assert_eq!(r, Request::Start { folder: "/work/app".into(), chat: Some(70), model: None });
+    assert_eq!(
+        r,
+        Request::Start { folder: "/work/app".into(), chat: Some(70), model: None, mode: Mode::Ask }
+    );
     // The first events come before the answer that says whose they are.
     t.event(
         8,
@@ -257,6 +262,7 @@ fn a_chat_that_ended_continues_the_same_saved_chat() {
             resume: None,
             findings: vec![],
             notes: false,
+            mode: Mode::Ask,
         },
     );
     t.event(8, Event::Complaint { text: "slow".into() });
@@ -396,6 +402,7 @@ fn opening_the_window_again_shows_the_same_chats() {
         resume: None,
         findings: vec![],
         notes: false,
+        mode: Mode::Ask,
     };
     let mut t = Test::new();
     t.event(7, start());
@@ -424,7 +431,7 @@ fn the_same_number_in_another_thread_is_another_card() {
     t.m.answer(6, 1, true, t.now);
     assert!(t.m.out.is_empty());
     t.m.answer(7, 1, true, t.now);
-    assert!(matches!(t.asks().1, Request::Allow { thread: 7, card: 1 }));
+    assert!(matches!(t.asks().1, Request::Allow { thread: 7, card: 1, then: None }));
 }
 
 #[test]
@@ -471,6 +478,7 @@ fn a_chat_that_ends_before_its_start_is_answered_can_go_on() {
         resume: None,
         findings: vec![],
         notes: false,
+        mode: Mode::Ask,
     };
     let mut t = Test::new();
     // Once, and once more after that.
@@ -660,6 +668,7 @@ fn a_saved_chat_is_listed_opened_and_continued() {
         resume: None,
         findings: vec![],
         notes: false,
+        mode: Mode::Ask,
     };
     t.event(9, started);
     t.event(9, Event::Said { text: "more".into() });
@@ -782,6 +791,7 @@ fn started(chat: u64) -> Event {
         resume: None,
         findings: vec![],
         notes: false,
+        mode: Mode::Ask,
     }
 }
 
@@ -1596,6 +1606,7 @@ fn another_window_can_choose_the_model() {
         resume: None,
         findings: vec![],
         notes: false,
+        mode: Mode::Ask,
     };
     t.event(9, started);
     let c = t.m.chat().unwrap();
@@ -1608,8 +1619,14 @@ fn choices_about_the_window_are_kept() {
     std::fs::create_dir_all(&home).unwrap();
     let load = || Prefs::load(&home).unwrap();
     assert_eq!(load(), Prefs::default());
-    let p =
-        Prefs { pins: vec![4], by_folder: true, narrow: true, look: Appearance::Dark, theme: Theme::Slate };
+    let p = Prefs {
+        pins: vec![4],
+        by_folder: true,
+        narrow: true,
+        look: Appearance::Dark,
+        theme: Theme::Slate,
+        modes: BTreeMap::from([("/a".into(), Mode::Edits)]),
+    };
     Prefs::change(&home, |k| *k = p.clone()).unwrap();
     assert_eq!(load(), p);
     // Another window made that change, and this one only pins.
@@ -1628,6 +1645,142 @@ fn choices_about_the_window_are_kept() {
     std::fs::create_dir(home.join("window.json")).unwrap();
     assert!(Prefs::change(&home, |k| k.pin(2, true)).is_err());
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn a_chat_begins_in_the_mode_that_was_chosen_last_in_its_folder() {
+    let mut t = Test::new();
+    let mode = |t: &Test| t.m.mode_of(t.m.chat().unwrap());
+    assert_eq!(mode(&t), Mode::Ask);
+    t.m.choose_mode(Mode::Edits);
+    assert_eq!(mode(&t), Mode::Edits);
+    assert_eq!(std::mem::take(&mut t.m.keep_modes), [("/work/app".to_owned(), Mode::Edits)]);
+
+    // Another folder has its own, unless the person chose one for this chat.
+    let mut t = Test::new();
+    t.m.modes = [("/work/app".to_owned(), Mode::Edits), ("/other".to_owned(), Mode::Plan)].into();
+    assert_eq!(mode(&t), Mode::Edits);
+    let id = t.m.selected.unwrap();
+    t.m.folder(id, "/other");
+    assert_eq!(mode(&t), Mode::Plan);
+
+    // What the person saw when they pressed counts, even if the folder turns out to be another one.
+    t.m.folder(id, "/new");
+    assert_eq!(mode(&t), Mode::Ask);
+    assert!(t.m.say("hello"));
+    let (n, _) = t.asks();
+    assert!(!t.m.may_choose_mode(), "it is starting");
+    t.answer(n, Ok(Reply::Look(look(true)))); // This is "/work/app".
+    let (_, r) = t.asks();
+    assert!(matches!(r, Request::Start { mode: Mode::Ask, .. }), "{r:?}");
+    assert!(t.m.keep_modes.is_empty());
+}
+
+#[test]
+fn the_mode_changes_when_claude_says_so() {
+    let mut t = Test::running();
+    let mode = |t: &Test| t.m.mode_of(t.m.chat().unwrap());
+    t.m.choose_mode(Mode::Edits);
+    assert_eq!(t.asks().1, Request::SetMode { thread: 7, mode: Mode::Edits });
+    assert_eq!(mode(&t), Mode::Ask, "not yet");
+    t.event(7, Event::Mode { mode: Mode::Edits });
+    assert_eq!(mode(&t), Mode::Edits);
+    // It goes on in the same mode after it ended.
+    t.event(7, Event::Mode { mode: Mode::Plan });
+    t.event(7, Event::Ended { code: Some(0) });
+    assert!(t.m.say("more"));
+    let (n, _) = t.asks();
+    t.answer(n, Ok(Reply::Look(look(true))));
+    assert!(matches!(t.asks().1, Request::Start { chat: Some(70), mode: Mode::Plan, .. }));
+
+    let mut t = Test::running();
+    t.m.disconnect();
+    t.m.choose_mode(Mode::Edits);
+    assert!(t.m.out.is_empty() && t.m.keep_modes.is_empty());
+}
+
+#[test]
+fn a_plan_is_begun_in_the_way_the_person_picks() {
+    let plan = Card { plan: true, ..card(1) };
+    for (then, asked) in [(Mode::Ask, Mode::Ask), (Mode::Edits, Mode::Edits)] {
+        let mut t = Test::running();
+        t.event(7, Event::Card(plan.clone()));
+        t.m.begin_plan(7, 1, then, t.now);
+        assert!(t.m.out.is_empty(), "it has only just come up");
+        t.now += SETTLE;
+        t.m.begin_plan(7, 1, then, t.now);
+        assert_eq!(t.asks().1, Request::Allow { thread: 7, card: 1, then: Some(asked) });
+    }
+    let mut t = Test::running();
+    t.event(7, Event::Card(plan));
+    t.m.answer(7, 1, false, t.now);
+    assert!(matches!(t.asks().1, Request::Deny { why, .. } if why.contains("go on planning")));
+
+    // A press meant for a plan cannot loosen anything else.
+    let mut t = Test::running();
+    t.event(7, Event::Card(card(1)));
+    t.now += SETTLE;
+    t.m.begin_plan(7, 1, Mode::Edits, t.now);
+    assert_eq!(t.asks().1, Request::Allow { thread: 7, card: 1, then: None });
+}
+
+#[test]
+fn a_chat_goes_on_in_the_mode_that_the_person_chose_last() {
+    let goes_on = |t: &mut Test| {
+        t.event(7, Event::Ended { code: None });
+        assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Ask, "what is shown is what it will be");
+        assert!(t.m.say("go on"));
+        let (id, _) = t.asks();
+        t.answer(id, Ok(Reply::Look(look(true))));
+        assert!(matches!(t.asks().1, Request::Start { chat: Some(70), mode: Mode::Ask, .. }));
+    };
+    let mut t = Test::running();
+    t.event(7, Event::Mode { mode: Mode::Edits });
+    t.m.choose_mode(Mode::Ask);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Done {}));
+    // Claude never got there, and only repeats the old one.
+    t.event(7, Event::Mode { mode: Mode::Edits });
+    assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Edits, "it is still in it");
+    goes_on(&mut t);
+
+    // What Claude has confirmed is done with, so what comes later counts.
+    let mut t = Test::running();
+    t.m.choose_mode(Mode::Edits);
+    t.asks();
+    t.event(7, Event::Mode { mode: Mode::Edits });
+    t.event(7, Event::Mode { mode: Mode::Ask });
+    goes_on(&mut t);
+}
+
+#[test]
+fn a_looser_mode_that_was_refused_does_not_count_later() {
+    let mut t = Test::running();
+    t.event(7, Event::Mode { mode: Mode::Ask });
+    t.m.choose_mode(Mode::Edits);
+    let (id, _) = t.asks();
+    t.answer(id, Err("Not changed"));
+    t.event(7, Event::Ended { code: None });
+    assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Ask);
+}
+
+#[test]
+fn the_mode_of_one_folder_is_not_used_in_another() {
+    let mut t = Test::new();
+    let id = t.m.selected.unwrap();
+    t.m.modes.insert("/work/app".into(), Mode::Edits);
+    assert!(t.m.say("hello"));
+    let (ask, _) = t.asks();
+    t.m.modes.insert("/work/app".into(), Mode::Plan);
+    assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Edits, "as it was when the person sent it");
+    t.answer(ask, Ok(Reply::Look(look(false))));
+    t.m.do_not_trust();
+    t.m.folder(id, "/other");
+    assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Ask);
+    assert!(t.m.say("hello"));
+    let (ask, _) = t.asks();
+    t.answer(ask, Ok(Reply::Look(look(true))));
+    assert!(matches!(t.asks().1, Request::Start { mode: Mode::Ask, .. }));
 }
 
 #[test]

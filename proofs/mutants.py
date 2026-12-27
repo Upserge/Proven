@@ -4,8 +4,8 @@ If a broken version is accepted, a rule is missing or too weak."""
 import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-A, P, M, F, C, H, S = (
-    f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "facts", "chats", "history", "pairs")
+A, P, M, F, C, H, S, B = (
+    f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "facts", "chats", "history", "pairs", "modes")
 )
 MUTANTS = [
     ("a click approves whatever is on screen now", A, "has(&waiting, id, card)", "crate::pairs::has_first(&waiting, id)"),
@@ -46,6 +46,14 @@ MUTANTS = [
     ("two threads can run one chat", H, "has_first(&deleted, chat) || has_first(&running, chat)", "has_first(&deleted, chat)"),
     ("some chats cannot be started", H, "has_first(&deleted, chat) || has_first(&running, chat)", "chat == 0 || has_first(&deleted, chat) || has_first(&running, chat)"),
     ("deleting is not remembered", H, "deleted: add(deleted, chat, chat)", "deleted"),
+    ("claude is put in another mode than the chosen one", B, "Action::Use(ModePermit { mode }))", "Action::Use(ModePermit { mode: Mode::Edits }))"),
+    ("the mode the person chose is forgotten", B, "Modes { chosen: mode, change, waiting: true }", "Modes { chosen, change, waiting: true }"),
+    ("claude can edit without asking when it should ask", B, "Mode::Plan | Mode::Ask => false,", "Mode::Plan => false,\n            Mode::Ask => true,"),
+    ("claude can leave plan mode by itself", B, "Mode::Plan => false,\n            Mode::Ask | Mode::Edits => true,", "Mode::Plan | Mode::Ask | Mode::Edits => true,"),
+    ("a mode this app does not offer is accepted", B, "None => false,", "None => true,"),
+    ("a late answer to an earlier choice counts", B, "waiting && answered != change", "false && answered != change"),
+    ("the answer of claude is never noticed", B, "waiting && answered != change", "waiting"),
+    ("claude is ended for what it said before the switch", B, "if good || waiting {", "if good {"),
     ("list lookup ignores the second number", S, "*x == a && *y == b", "*x == a"),
 ]
 

@@ -1,4 +1,5 @@
 //! A plain terminal front end, to try the engine before there is a window.
+use proven_core::modes::Mode;
 use proven_core::project::{self, Action, Event};
 use proven_harness::look::{look, Look};
 use proven_harness::session::{Options, Session, Update};
@@ -8,6 +9,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::channel;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const HELP: &str = "proven [--claude PROGRAM] [--resume SESSION] [FOLDER]
 
@@ -20,6 +22,14 @@ enum Input {
     Typed(String),
     TypingEnded,
     Claude(Update),
+}
+
+/// A folder of this program's own, for as long as it runs.
+struct Own(PathBuf);
+impl Drop for Own {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn ask(question: &str) -> Result<String, String> {
@@ -84,11 +94,16 @@ fn run() -> Result<(), String> {
         return Err("Nothing was started.".into());
     };
 
+    // A new folder that nobody else can have made, because `claude` takes orders from what is in it.
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let own = Own(std::env::temp_dir().join(format!("proven-{}-{time}", std::process::id())));
+    std::fs::create_dir(&own.0).map_err(|e| format!("{}: {e}", text::path(&own.0)))?;
+    let settings = own.0.join("settings.json");
     let (tx, rx) = channel();
     let (updates, from_claude) = channel();
     let session = Session::start(
         permit,
-        &Options { program, folder, path, resume, extra: vec![], tools: None },
+        &Options { program, folder, path, resume, extra: vec![], tools: None, mode: Mode::Ask, settings },
         updates,
     )
     .map_err(|e| format!("claude did not start: {e}"))?;
@@ -155,6 +170,11 @@ fn run() -> Result<(), String> {
                         );
                     }
                     Update::Text(t) => print!("{}", reply.add(&t)),
+                    Update::Mode(_) => {}
+                    Update::WrongMode(m) => println!(
+                        "claude went into a mode that you did not choose ({}), so it was ended.",
+                        text::short(&m, 60)
+                    ),
                     Update::Card { card, tool, details, .. } => {
                         open.insert(card);
                         println!("--- Card {card}: Claude wants to use ---\n{}{}--- y {card} to allow, n {card} to deny ---", text::block("  ", &tool), text::block("  ", &details));

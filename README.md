@@ -26,6 +26,8 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 
 The harness can only tell `claude` "allowed" by using up an `Approval`, and only the core can make one. The Rust compiler enforces that.
 
+You choose how much Claude may do without asking. **Manual** asks before it changes files or runs commands. **Accept edits** lets it change and delete files in the project folder, and asks for the rest. **Plan** lets it look around and write a plan, which you approve before it begins. `claude` itself decides what falls under each mode. The core decides which mode it is told to use, in the same way as above, and ends it if it says that it is in another one that asks less. The modes in which Claude or a check at the model service decides instead of you are not offered.
+
 The rules are in `proofs/Proofs.lean`; search for "RULE". **A change to a rule, or to the shared vocabulary above it, needs a person to agree with it.** Proofs show that the code follows the rules, not that the rules are the right ones.
 
 A window can only report what the person pressed. The background process refuses a connection from another person's programs, and from `claude` or anything `claude` started, so that Claude cannot press Allow. It also only accepts programs installed next to it.
@@ -45,7 +47,7 @@ Shared notes: Claude may save and read them without asking, through two tools th
 ```
 cargo test
 proofs/tools.sh && proofs/check.sh      # Linux
-python3 proofs/mutants.py               # breaks the core 39 ways; every one must be caught
+python3 proofs/mutants.py               # breaks the core 47 ways; every one must be caught
 CLAUDE_BIN=/path/to/claude cargo test -p testkit -p proven-history --test real -- --ignored
 ```
 

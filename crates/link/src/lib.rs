@@ -20,7 +20,7 @@ use std::path::PathBuf;
 /// Goes up with every change to the messages. A window only works with a background process of the same
 /// version. `Hello`, `Welcome`, `Request::Quit` and `Answer` must stay readable by every version, so that a
 /// newer window in the same folder can ask an older background process to make way.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// The folder in `home` for pictures that the person pasted. A message names each one as `@"path"`, and
 /// deleting its chat deletes it.
@@ -78,6 +78,13 @@ pub enum Request {
         /// A saved chat to continue. A new chat when left out.
         chat: Option<u64>,
         model: Option<String>,
+        mode: Mode,
+    },
+    /// The person chose how much Claude may do without asking in a running thread. A change of
+    /// `Thread::mode` follows.
+    SetMode {
+        thread: u64,
+        mode: Mode,
     },
     Say {
         thread: u64,
@@ -86,6 +93,8 @@ pub enum Request {
     Allow {
         thread: u64,
         card: u64,
+        /// How to go on after a plan. Refused for other cards.
+        then: Option<Mode>,
     },
     Deny {
         thread: u64,
@@ -166,6 +175,19 @@ pub enum Request {
     Quit {},
     /// This window is closing. Threads carry on.
     Bye {},
+}
+
+/// How much Claude may do without asking, from the least to the most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// It looks around and writes a plan. Changes wait until the person approves the plan.
+    Plan,
+    /// It asks before it changes or runs anything.
+    #[default]
+    Ask,
+    /// It changes and deletes files in the folder without asking, and asks for everything else.
+    Edits,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -317,6 +339,11 @@ pub enum Event {
         findings: Vec<String>,
         /// The chat shares notes with the others in this folder.
         notes: bool,
+        mode: Mode,
+    },
+    /// Claude is in this mode now, because the person chose it or because it began a plan by itself.
+    Mode {
+        mode: Mode,
     },
     Ready {},
     Loaded {
@@ -393,6 +420,8 @@ pub struct Card {
     pub details: String,
     /// The `Tool` event this belongs to. Empty if unknown.
     pub call: String,
+    /// `details` is a plan that Claude wants to begin with. Empty if it did not say what the plan is.
+    pub plan: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -417,6 +446,7 @@ pub struct Thread {
     pub chat: Option<u64>,
     pub session: Option<String>,
     pub status: Status,
+    pub mode: Mode,
     pub cards: Vec<Card>,
     pub reply: Option<Reading>,
 }

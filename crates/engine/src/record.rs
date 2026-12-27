@@ -1,7 +1,7 @@
 //! The activity record: for each thread, what it was given, what it ran and who approved it.
 //! One file per thread, one JSON line per event, only ever added to.
 use crate::files::{private_file, private_folder};
-use proven_link::Event;
+use proven_link::{Event, Mode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{File, OpenOptions};
@@ -14,7 +14,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub enum Entry<'a> {
     /// Written before `claude` is told, so there is never an approval without a record of it. The
     /// `Answered` event that follows says what came of it.
-    PersonPressed { card: u64, allow: bool },
+    PersonPressed {
+        card: u64,
+        allow: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        then: Option<Mode>,
+    },
+    /// Also written first.
+    PersonChose { mode: Mode },
     #[serde(untagged)]
     Event(&'a Event),
 }

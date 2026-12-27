@@ -197,6 +197,13 @@ try {
   Start-Sleep 1; Shot '25-notified'
   $other.Kill()
   if (-not (Test-Path $named)) { throw 'No notification was made' }
+  # Only the older PowerShell can ask Windows which notifications it keeps.
+  function Kept {
+    $ask = '[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime] | Out-Null; ' +
+      '@([Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory("Proven") | Where-Object { $_.Content.GetXml() -like "*A better name*" }).Count'
+    [int](powershell.exe -NoProfile -Command $ask)
+  }
+  if ((Kept) -ne 1) { throw "Windows keeps $(Kept) notifications, not 1" }
 
   $picture = Get-ChildItem "$here\home\pictures"
   if ($picture.Count -ne 1) { throw "There are $($picture.Count) pasted pictures" }
@@ -206,6 +213,7 @@ try {
   Start-Sleep 2
   if (Everything | Where-Object { $_.Current.Name -like 'A better name*' }) { Shot 'missing'; throw 'The chat is still there' }
   if (Get-ChildItem "$here\home\pictures") { throw 'The pasted picture is still there' }
+  if ((Kept) -ne 0) { throw 'The notification about the deleted chat is still there' }
   'The window works.'
 } finally {
   if ($p -and -not $p.HasExited) { $p.Kill() }

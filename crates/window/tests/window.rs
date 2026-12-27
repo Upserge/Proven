@@ -755,6 +755,7 @@ fn a_chat_is_deleted_only_when_the_person_means_it() {
     assert_eq!(r, Request::DeleteChat { chat: 3 });
     t.answer(id, Ok(Reply::Deleted { left: vec!["a file".into()] }));
     assert!(t.m.chats.iter().all(|c| c.saved != Some(3)) && t.m.chat().is_some());
+    assert!(matches!(t.m.deleted[..], [(_, Some(3))]), "its notification goes too");
     assert!(t.m.problem.as_deref().unwrap().contains("a file"));
     // Not while Claude works in it.
     let mut t = Test::running();

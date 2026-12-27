@@ -308,6 +308,9 @@ pub struct Model {
     pub picked: Option<BTreeSet<u64>>,
     /// What happened in which chat, to be shown outside the window.
     pub alerts: Vec<(u64, Alert)>,
+    /// Chats that were deleted, with their numbers here and in the history. Nothing outside the window may
+    /// show them any more.
+    pub deleted: Vec<(u64, Option<u64>)>,
     /// The background process has said how things are now. What it says before that is old.
     current: bool,
     /// Chats whose deletion has not been asked for yet, because the background process does only some at once.
@@ -393,6 +396,7 @@ impl Model {
     /// Another background process counts its events from 1 again.
     fn another(&mut self) {
         self.last = 0;
+        self.current = false;
         for i in self.chats.iter_mut().flat_map(|c| &mut c.items) {
             if let Item::Reply { began, .. } = i {
                 *began = 0;
@@ -740,9 +744,12 @@ impl Model {
 
     /// Closes every step that the person opened, because another view opens or hides them by itself.
     pub fn close_tools(&mut self) {
-        for i in self.chats.iter_mut().flat_map(|c| &mut c.items) {
-            if let Item::Tool { open, .. } = i {
-                *open = false;
+        for c in &mut self.chats {
+            c.version += 1;
+            for i in &mut c.items {
+                if let Item::Tool { open, .. } = i {
+                    *open = false;
+                }
             }
         }
     }
@@ -1222,6 +1229,7 @@ impl Model {
     fn remove(&mut self, id: u64, now: Instant) {
         let saved = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved);
         self.found.retain(|f| Some(f.chat.chat) != saved);
+        self.deleted.push((id, saved));
         if let Some(at) = self.chats.iter().position(|c| c.id == id) {
             let c = self.chats.remove(at);
             self.forgotten.extend(c.unsent());

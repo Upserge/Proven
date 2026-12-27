@@ -728,7 +728,7 @@ impl App {
         let m = self.model.borrow();
         m.chats.iter().flat_map(Chat::unsent).chain(m.forgotten.clone()).for_each(|f| forget_picture(&f));
         drop(m);
-        let until = Instant::now() + Duration::from_secs(10);
+        let mut until = Instant::now() + Duration::from_secs(10);
         self.post();
         while self.sender.borrow().is_some() && self.model.borrow().busy_deleting() {
             match self.news.recv_timeout(until.saturating_duration_since(Instant::now())) {
@@ -736,10 +736,23 @@ impl App {
                     let mut model = self.model.borrow_mut();
                     model.receive(m, Instant::now());
                     model.start_nothing();
+                    // It still answers.
+                    until = Instant::now() + Duration::from_secs(10);
                 }
                 _ => return,
             }
+            self.forget_notifications();
             self.post();
+        }
+    }
+
+    /// The title of a deleted chat may not stay in the notifications.
+    fn forget_notifications(&self) {
+        for (id, saved) in std::mem::take(&mut self.model.borrow_mut().deleted) {
+            // It can have been shown before the chat was saved.
+            for tag in [tag(id, None), tag(id, saved)] {
+                let _ = notify::forget(&tag);
+            }
         }
     }
 
@@ -1047,6 +1060,7 @@ impl App {
 
     /// Says outside the window what happened, if the person looks at something else.
     fn alert(&self, w: &Main) {
+        self.forget_notifications();
         let alerts = std::mem::take(&mut self.model.borrow_mut().alerts);
         if alerts.is_empty() || self.prefs.borrow().quiet {
             return;
@@ -1072,10 +1086,8 @@ impl App {
                 Alert::NeedsYou => "Claude needs your answer.",
             };
             let id = c.id;
-            // Another window can have another number for the same chat.
-            let tag = c.saved.map_or_else(|| format!("new-{id}"), |s| s.to_string());
             // Windows may not allow notifications. The sidebar says the same.
-            let _ = notify::notify(&tag, &c.title(), text, move || {
+            let _ = notify::notify(&tag(id, c.saved), &c.title(), text, move || {
                 let _ = slint::invoke_from_event_loop(move || {
                     HERE.with(|h| h.borrow().iter().for_each(|a| a.come_to(id)));
                 });
@@ -1270,6 +1282,11 @@ fn bold(s: &str) -> StyledText {
     } else {
         words(&format!("**{s}**"))
     }
+}
+
+/// The name of the notification about a chat. Another window can have another number for the same chat.
+fn tag(id: u64, saved: Option<u64>) -> String {
+    saved.map_or_else(|| format!("new-{}-{id}", std::process::id()), |s| s.to_string())
 }
 
 fn rows(i: usize, item: &Item, view: View) -> Vec<Row> {

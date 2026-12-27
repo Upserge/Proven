@@ -915,3 +915,87 @@ fn a_deletion_that_was_cut_short_is_known() {
     assert!(!t.m.busy_deleting());
     assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.starts_with("This chat was not deleted.")));
 }
+
+/// Chat 70, in which Claude waits, after "Delete for good".
+fn deleting() -> (Test, u64) {
+    let mut t = Test::running();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    let (id, _) = t.asks();
+    (t, id)
+}
+
+#[test]
+fn a_chat_that_ends_by_itself_is_still_deleted() {
+    let (mut t, end) = deleting();
+    t.event(7, Event::Ended { code: Some(1) });
+    let (delete, _) = t.asks();
+    t.answer(end, Err("That thread is no longer running."));
+    assert!(t.m.busy_deleting() && t.m.problem.is_none() && !t.m.say("wait"));
+    t.answer(delete, Ok(Reply::Deleted { left: vec![] }));
+    assert!(t.m.chats.iter().all(|c| c.saved != Some(70)));
+}
+
+#[test]
+fn a_deletion_without_an_answer_is_looked_up() {
+    for gone in [true, false] {
+        let (mut t, _) = deleting();
+        t.event(7, Event::Ended { code: Some(0) });
+        t.asks();
+        t.m.disconnect();
+        let unsure = |t: &Test| matches!(t.items().last(), Some(Item::Note(n)) if n.contains("not known"));
+        assert!(unsure(&t));
+        t.m.connect(1);
+        let (id, _) = t.asks();
+        t.answer(id, Ok(Reply::Chats(vec![])));
+        let (id, r) = t.asks();
+        assert!(matches!(r, Request::Entries { chat: 70, .. }));
+        t.answer(id, if gone { Err(GONE) } else { Ok(Reply::Entries(vec![said(1, "hello")])) });
+        assert_eq!(t.m.chats.iter().any(|c| c.saved == Some(70)), !gone);
+        assert!(!unsure(&t) && t.m.problem.is_none());
+    }
+}
+
+#[test]
+fn a_chat_deleted_elsewhere_goes_but_not_what_is_being_typed() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.m.draft("typed");
+    t.answer(id, Err(GONE));
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.saved, c.draft.as_str(), c.items.len()), (None, "typed", 1));
+    t.m.open(3, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Err(GONE));
+    assert!(t.m.chats.iter().all(|c| c.saved != Some(3)));
+}
+
+#[test]
+fn hidden_characters_do_not_hide_what_was_heard() {
+    let mut t = with_saved();
+    t.event(9, started(5));
+    t.event(9, Event::Said { text: "good \u{2764}\u{fe0f}\r\nyes".into() });
+    t.event(9, Event::Tool { call: "c".into(), tool: "Read".into(), details: String::new() });
+    t.m.open(5, t.now);
+    t.event(9, Event::TurnEnded { ok: true, reason: String::new() });
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "good \u{2764}<U+FE0F>\nyes")])));
+    assert_eq!(t.items().len(), 3);
+    assert!(matches!(t.items()[2], Item::Tool { .. }));
+}
+
+#[test]
+fn nothing_new_begins_while_the_window_closes() {
+    let mut t = with_saved();
+    t.m.new_chat(t.now);
+    let id = t.m.selected.unwrap();
+    t.m.folder(id, "/work/app");
+    t.m.say("hello");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    t.m.start_nothing();
+    assert!(t.m.out.is_empty());
+}

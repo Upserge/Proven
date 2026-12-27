@@ -304,7 +304,11 @@ impl App {
         self.post();
         while self.sender.borrow().is_some() && self.model.borrow().busy_deleting() {
             match self.news.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                Ok(News::Message(m)) => self.model.borrow_mut().receive(m, Instant::now()),
+                Ok(News::Message(m)) => {
+                    let mut model = self.model.borrow_mut();
+                    model.receive(m, Instant::now());
+                    model.start_nothing();
+                }
                 _ => return,
             }
             self.post();

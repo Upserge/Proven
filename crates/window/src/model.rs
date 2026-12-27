@@ -14,6 +14,7 @@ pub const PAGE: u32 = 200;
 const EARLIER: &str = "The earlier part of this chat is not shown yet.";
 const RUNNING: &str = "This chat was already running. What came before is not shown.";
 const MISSED: &str = "Some of what happened here is not shown, because this window fell behind.";
+const UNSURE: &str = "It is not known whether this chat was deleted, because the connection was lost.";
 /// More chats than this are only found by searching.
 const LISTED: u32 = 2000;
 
@@ -242,6 +243,14 @@ impl Model {
 
     /// A request got no answer and never will. Words go back to where they were typed.
     pub fn unsent(&mut self, why: Why) {
+        if let Why::Delete(id) = why {
+            // It may have been deleted all the same. Asking for what is in it tells.
+            if let Some(c) = self.get(id) {
+                (c.doomed, c.loaded, c.holes) = (false, Loaded::No, true);
+                c.note(UNSURE);
+            }
+            return;
+        }
         self.failed(why, "The background process stopped before it answered.".into());
     }
 
@@ -398,6 +407,11 @@ impl Model {
     /// Is a deletion that the person confirmed still under way?
     pub fn busy_deleting(&self) -> bool {
         self.chats.iter().any(|c| c.doomed)
+    }
+
+    /// The window is closing, so nothing new begins.
+    pub fn start_nothing(&mut self) {
+        self.out.retain(|(_, why)| !matches!(why, Why::Start(_)));
     }
 
     /// Is the person being asked, and for long enough to mean the answer?
@@ -611,7 +625,14 @@ impl Model {
                     Err(e) if e == GONE && matches!(why, Why::Delete(_)) => {
                         self.answered(why, Reply::Deleted { left: vec![] }, now);
                     }
-                    Err(e) => self.failed(why, e),
+                    Err(e) => match why {
+                        Why::Entries(id, _, request) if e == GONE => {
+                            if self.get(id).is_some_and(|c| c.request == request) {
+                                self.gone(id, now);
+                            }
+                        }
+                        why => self.failed(why, e),
+                    },
                 }
             }
             Message::Event { number, thread, event } => {
@@ -705,16 +726,38 @@ impl Model {
                         left.join("\n")
                     ));
                 }
-                let saved = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved);
-                self.found.retain(|f| Some(f.chat.chat) != saved);
-                self.chats.retain(|c| c.id != id);
-                if self.selected == Some(id) {
-                    self.selected = None;
-                    self.new_chat(now);
-                }
+                self.remove(id, now);
             }
             _ => {}
         }
+    }
+
+    /// The history no longer has this chat.
+    fn remove(&mut self, id: u64, now: Instant) {
+        let saved = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved);
+        self.found.retain(|f| Some(f.chat.chat) != saved);
+        self.chats.retain(|c| c.id != id);
+        if self.selected == Some(id) {
+            self.selected = None;
+            self.new_chat(now);
+        }
+    }
+
+    /// The same, found out by asking for what is in it.
+    fn gone(&mut self, id: u64, now: Instant) {
+        let Some(c) = self.get(id) else { return };
+        if c.thread.is_some() || c.starting {
+            // Nothing was said in it yet, or the answer to `Start` will tell.
+            (c.loaded, c.holes) = (Loaded::Yes, false);
+            return;
+        }
+        if c.draft.is_empty() {
+            return self.remove(id, now);
+        }
+        // What the person is typing stays, and starts a new chat when it is sent.
+        c.items.clear();
+        (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
+        c.note("This chat was deleted.");
     }
 
     /// Puts what was said earlier above what is here.
@@ -733,7 +776,9 @@ impl Model {
             (c.items, c.loaded) = (here, Loaded::No);
             return self.load();
         } else {
-            here.retain(|i| !matches!(i, Item::Note(n) if [EARLIER, RUNNING, MISSED].contains(&n.as_str())));
+            here.retain(
+                |i| !matches!(i, Item::Note(n) if [EARLIER, RUNNING, MISSED, UNSURE].contains(&n.as_str())),
+            );
             if let Some((saved, live)) = overlap(&entries, &here).filter(|_| !c.holes) {
                 // What happened while this window was looking says more than what is saved.
                 entries.truncate(saved);
@@ -807,6 +852,8 @@ impl Model {
             }
         }
         match why {
+            // It has already ended by itself, and the deletion goes on.
+            Why::End(id) if self.get(id).is_none_or(|c| c.thread.is_none()) => return,
             Why::Look(id) | Why::Trust(id) | Why::Start(id) => self.give_back(id),
             Why::Say(id, text) => {
                 if let Some(c) = self.get(id) {
@@ -1082,6 +1129,15 @@ impl Chat {
     }
 }
 
+/// The letters and digits of a text. Saved text has hidden characters replaced with their numbers, such
+/// as `<U+FE0F>`, so it is not the same as what was heard.
+fn letters(s: &str) -> String {
+    let mut parts = s.split("<U+");
+    let first = parts.next().unwrap_or_default().to_owned();
+    let shown = parts.fold(first, |all, p| all + p.split_once('>').map_or(p, |(_, rest)| rest));
+    shown.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
 /// Where the first thing the person said in `live` is in `saved`, and where in `live`. None unless both
 /// go on with the same words from there.
 fn overlap(saved: &[proven_link::Entry], live: &[Item]) -> Option<(usize, usize)> {
@@ -1089,7 +1145,7 @@ fn overlap(saved: &[proven_link::Entry], live: &[Item]) -> Option<(usize, usize)
     let words: Vec<_> = live.iter().filter_map(said).collect();
     let all: Vec<_> = saved.iter().enumerate().filter(|(_, e)| e.kind == proven_link::Kind::Said).collect();
     let same = all.get(all.len().checked_sub(words.len())?..)?;
-    let equal = same.iter().zip(&words).all(|((_, e), w)| e.text == *w);
+    let equal = same.iter().zip(&words).all(|((_, e), w)| letters(&e.text) == letters(w));
     let at = same.first().filter(|_| equal)?.0;
     Some((at, live.iter().position(|i| matches!(i, Item::Said(_)))?))
 }

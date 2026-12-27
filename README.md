@@ -26,7 +26,7 @@ The rules are in `proofs/Proofs.lean`; search for "RULE". **A change to a rule, 
 
 Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
 
-Shared notes: a note waits for you if its chat has read the web or a connected tool. Shell commands are judged by the words in them, so a disguised download is not noticed. Text that looks like a password or key is refused, but no such check finds every secret.
+Shared notes: a note waits for you if its chat has read the web or a connected tool. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. Text that looks like a password or key is refused, but no such check finds every secret.
 
 ## Checks
 

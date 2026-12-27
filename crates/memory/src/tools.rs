@@ -68,7 +68,7 @@ impl Memory {
                     }
                     Saved::Already(n) => format!("Note {n} already says this."),
                     Saved::Waits(n) => format!(
-                        "Saved as note {n}. This chat has read from the web or a connected tool, so other \
+                        "Saved as note {n}. This chat may have read from the web or a connected tool, so other \
                          chats receive the note only after the person approves it."
                     ),
                 };

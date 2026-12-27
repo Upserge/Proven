@@ -40,72 +40,110 @@ const LOCAL: &[&str] = &[
 /// Inputs that name a file or folder.
 const PATHS: &[&str] = &["file_path", "filePath", "notebook_path", "path"];
 
-/// Words in a shell command that mean it probably reads from another computer.
-const NETWORK: &[&str] = &[
-    "aws",
-    "az",
-    "brew",
-    "bunx",
-    "choco",
-    "curl",
-    "dig",
-    "docker",
-    "docker-compose",
-    "downloadstring",
-    "ftp",
-    "gcloud",
-    "gh",
-    "glab",
-    "httpclient",
-    "invoke-restmethod",
-    "invoke-webrequest",
-    "irm",
-    "iwr",
-    "kubectl",
-    "nc",
-    "ncat",
-    "npx",
-    "nslookup",
-    "pipx",
-    "podman",
-    "resolve-dnsname",
-    "rsync",
-    "scoop",
-    "scp",
-    "sftp",
-    "ssh",
-    "start-bitstransfer",
-    "uvx",
-    "webclient",
-    "wget",
-    "winget",
+/// Shell programs that only touch this computer, with any arguments that `safe_arguments` accepts.
+const PROGRAMS: &[&str] = &[
+    "basename",
+    "cat",
+    "cd",
+    "cmp",
+    "copy-item",
+    "cp",
+    "cut",
+    "date",
+    "diff",
+    "dir",
+    "dirname",
+    "echo",
+    "eslint",
+    "false",
+    "find",
+    "gc",
+    "gci",
+    "get-childitem",
+    "get-content",
+    "get-location",
+    "grep",
+    "head",
+    "jest",
+    "ls",
+    "make",
+    "measure-object",
+    "mkdir",
+    "move-item",
+    "mv",
+    "mypy",
+    "new-item",
+    "prettier",
+    "printf",
+    "pwd",
+    "pytest",
+    "realpath",
+    "remove-item",
+    "resolve-path",
+    "rg",
+    "rm",
+    "rmdir",
+    "ruff",
+    "sed",
+    "select-string",
+    "set-location",
+    "sls",
+    "sort",
+    "stat",
+    "tail",
+    "test-path",
+    "touch",
+    "tr",
+    "tree",
+    "true",
+    "tsc",
+    "type",
+    "uniq",
+    "vitest",
+    "wc",
+    "which",
+    "whoami",
+    "write-host",
+    "write-output",
 ];
 
-/// Programs that read from another computer only when asked to do certain things. `npm test` is local,
-/// `npm view` shows text that anyone can publish.
-const SOMETIMES: &[(&[&str], &[&str])] = &[
-    (&["git"], &["clone", "fetch", "ls-remote", "pull", "submodule"]),
+/// Programs that only touch this computer when asked to do one of these things.
+const ACTIONS: &[(&str, &[&str])] = &[
+    ("bun", &["run", "test"]),
+    ("cargo", &["bench", "build", "check", "clippy", "doc", "fmt", "metadata", "run", "test", "tree"]),
+    ("dotnet", &["build", "clean", "format", "test"]),
     (
-        &["npm", "pnpm", "yarn", "bun"],
+        "git",
         &[
-            "add", "audit", "ci", "create", "dlx", "exec", "i", "info", "init", "install", "outdated",
-            "search", "show", "up", "update", "upgrade", "view", "x",
+            "add",
+            "blame",
+            "branch",
+            "checkout",
+            "cherry-pick",
+            "commit",
+            "diff",
+            "init",
+            "log",
+            "ls-files",
+            "merge",
+            "merge-base",
+            "mv",
+            "reflog",
+            "reset",
+            "restore",
+            "rev-parse",
+            "rm",
+            "show",
+            "stash",
+            "status",
+            "switch",
+            "tag",
         ],
     ),
-    (
-        &["pip", "pip3", "uv", "poetry"],
-        &["add", "download", "index", "install", "lock", "search", "sync", "update"],
-    ),
-    (&["cargo"], &["add", "fetch", "info", "install", "search", "update"]),
-    (&["go"], &["get", "install", "mod"]),
-    (
-        &["gem", "composer", "dotnet", "nuget"],
-        &["add", "fetch", "info", "install", "require", "restore", "search", "show", "update"],
-    ),
-    (
-        &["apt", "apt-get", "dnf", "yum", "pacman", "apk"],
-        &["add", "info", "install", "search", "show", "update", "upgrade"],
-    ),
+    ("go", &["build", "fmt", "test", "vet"]),
+    ("npm", &["run", "start", "test"]),
+    ("pnpm", &["run", "start", "test"]),
+    ("yarn", &["run", "start", "test"]),
 ];
 
 /// `\\server\share`, which Windows fetches from another computer. It takes either kind of slash.
@@ -132,8 +170,9 @@ fn names_network(command: &str) -> bool {
     })
 }
 
-/// A shell command can hide what it does, so for shells this catches the ordinary cases, not a
-/// determined attempt. The person's approval of the command is the protection there.
+/// Could this tool bring in text from another computer? Shell commands count unless every part is
+/// known to be local, because there are too many ways to download something to list them. A project's
+/// own scripts and tests are trusted here: the person's approval of the command is the protection.
 pub fn reads_outside(tool: &str, input: &Value) -> bool {
     if tool != "Bash" && tool != "PowerShell" {
         let text = |name: &&str| input.get(*name).and_then(Value::as_str);
@@ -142,53 +181,89 @@ pub fn reads_outside(tool: &str, input: &Value) -> bool {
             || (tool == "Glob" && text(&"pattern").is_some_and(on_network));
     }
     let Some(command) = input.get("command").and_then(Value::as_str) else { return true };
-    command.to_lowercase().split(['&', ';', '|', '\n']).any(part_reads_outside)
+    let command = command.to_lowercase();
+    // Looked for everywhere, also inside quotes, where some of them still work.
+    let suspicious = ["$(", "`", "<<", "<#", "://", "/dev/tcp", "/dev/udp"];
+    suspicious.iter().any(|s| command.contains(s))
+        || names_network(&command)
+        || !parts(&command, tool == "PowerShell").is_some_and(|parts| parts.iter().all(|p| is_local(p)))
 }
 
-/// One program and its arguments, in small letters.
-fn part_reads_outside(part: &str) -> bool {
-    let words: Vec<&str> = part
-        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '(' | ')' | '{' | '}'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    // A commit message can say anything, as long as nothing in it is run.
-    if words.starts_with(&["git", "commit"]) && !part.contains('`') && !part.contains("$(") {
-        return false;
+/// Splits a command into programs with their arguments, without quotes. `None` if it uses anything
+/// this does not understand.
+fn parts(command: &str, powershell: bool) -> Option<Vec<Vec<String>>> {
+    let mut parts = vec![];
+    let mut part: Vec<String> = vec![];
+    let mut word: Option<String> = None;
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // PowerShell also takes these as quotes.
+            '\u{2018}'..='\u{201F}' if powershell => return None,
+            '\'' | '"' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        end if end == c => break,
+                        '\\' if c == '"' && !powershell => word.push(chars.next()?),
+                        inside => word.push(inside),
+                    }
+                }
+            }
+            '\\' if !powershell => match chars.next()? {
+                '\n' | '\r' => return None,
+                escaped => word.get_or_insert_default().push(escaped),
+            },
+            '(' | ')' | '{' | '}' => return None,
+            '#' if word.is_none() => while chars.next_if(|c| !matches!(c, '\n' | '\r')).is_some() {},
+            // `2>&1`
+            '&' if word.as_ref().is_some_and(|w| w.ends_with('>'))
+                && chars.next_if(|c| matches!(c, '1' | '2')).is_some() => {}
+            '&' | ';' | '|' | '\n' | '\r' => {
+                part.extend(word.take());
+                parts.push(std::mem::take(&mut part));
+            }
+            ' ' | '\t' => part.extend(word.take()),
+            c if c.is_whitespace() || c.is_control() => return None,
+            c => word.get_or_insert_default().push(c),
+        }
     }
-    words.iter().enumerate().any(|(at, word)| {
-        let name = word.rsplit(['/', '\\']).next().unwrap_or("");
-        let name = [".exe", ".cmd"].iter().find_map(|end| name.strip_suffix(end)).unwrap_or(name);
-        let rest = &words[at + 1..];
-        SOMETIMES.iter().any(|(programs, uses)| {
-            programs.contains(&name) && asked_for(rest).iter().any(|w| uses.contains(w))
-        }) || (name == "yarn" && asked_for(rest).is_empty())
-            || (name == "git"
-                && asked_for(rest).contains(&"remote")
-                && rest.iter().any(|w| ["update", "show", "prune"].contains(w)))
-    }) || part.contains("http://")
-        || part.contains("https://")
-        || words.first().is_some_and(|w| ["http", "https"].contains(w))
-        || part.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|w| NETWORK.contains(&w))
-        || names_network(part)
+    part.extend(word);
+    parts.push(part);
+    parts.retain(|p| !p.is_empty());
+    Some(parts)
 }
 
-/// What a program is asked to do: the first word after its options. A word right after an option may
-/// belong to that option, as in `git -C folder pull`, so the search goes on after it.
-fn asked_for<'a>(words: &[&'a str]) -> Vec<&'a str> {
-    let mut found = vec![];
-    let mut after_option = false;
-    for word in words {
-        if word.starts_with('-') {
-            after_option = true;
-            continue;
-        }
-        found.push(*word);
-        if !after_option {
-            break;
-        }
-        after_option = false;
+fn is_local(part: &[String]) -> bool {
+    let words: Vec<&str> = part.iter().map(String::as_str).collect();
+    let Some((program, rest)) = words.split_first() else { return true };
+    let program = program.strip_suffix(".exe").unwrap_or(program);
+    if PROGRAMS.contains(&program) {
+        return safe_arguments(program, rest);
     }
-    found
+    let action = match (program, rest) {
+        ("git", ["-c", folder, action, ..]) if !folder.contains('=') => action, // `-C`, in small letters
+        ("git", ["--no-pager", action, ..]) => action,
+        ("cargo", [toolchain, action, ..]) if toolchain.starts_with('+') => action,
+        (_, [action, ..]) => action,
+        _ => return false,
+    };
+    ACTIONS.iter().any(|(name, actions)| *name == program && actions.contains(action))
+}
+
+/// Some of these programs can be told to start another one.
+fn safe_arguments(program: &str, rest: &[&str]) -> bool {
+    match program {
+        "find" => !rest.iter().any(|w| w.starts_with("-exec") || w.starts_with("-ok")),
+        "rg" => !rest.iter().any(|w| w.starts_with("--pre") || w.starts_with("--hostname-bin")),
+        "sort" => !rest.iter().any(|w| w.starts_with("--")),
+        // Only printing lines, as in `sed -n '1,50p' file`.
+        "sed" => {
+            matches!(rest, ["-n", lines, files @ ..] if lines.chars().all(|c| c.is_ascii_digit() || ",$p".contains(c))
+                && !files.iter().any(|w| w.starts_with('-')))
+        }
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -212,52 +287,83 @@ mod tests {
     }
 
     #[test]
-    fn commands() {
-        for (tool, command, outside) in [
-            ("Bash", "cargo test --locked", false),
-            ("Bash", "git status && git commit -m 'a night of work'", false),
-            ("Bash", "/usr/bin/curl -s example.com", true),
-            ("PowerShell", "CURL.EXE example.com", true),
-            ("PowerShell", "(Invoke-WebRequest example.com).Content", true),
-            ("Bash", "python3 -c 'get(\"https://example.com\")'", true),
-            ("Bash", "git -C repo pull", true),
-            ("Bash", "gh api user", true),
-            ("Bash", "git remote update", true),
-            ("Bash", "npm test && npm run build", false),
-            ("Bash", "npm view left-pad readme", true),
-            ("Bash", "npx cowsay", true),
-            ("Bash", "pip install requests", true),
-            ("Bash", "cargo add serde", true),
-            ("Bash", "go get example.com/x", true),
-            ("Bash", "docker run alpine", true),
-            ("PowerShell", "winget show git", true),
-            ("PowerShell", "type \\\\evil.example\\share\\a.txt", true),
-            ("PowerShell", "Get-Content \"\\\\evil.example\\a.txt\"", true),
-            ("PowerShell", "Get-Content -Path:\\\\evil.example\\s\\a.txt", true),
-            ("PowerShell", "gc a.txt,\\\\evil.example\\s\\a.txt", true),
-            ("PowerShell", "gc \\\\$h\\s\\a.txt", true),
-            ("Bash", "cat <//evil.example/s/a", true),
-            ("Bash", "cat \\\\\\\\evil.example\\\\s\\\\a", true),
-            ("Bash", "cat src//lib.rs ..//a/b # // comment", false),
-            ("Bash", "grep -E '\\\\d+' notes.txt", false),
-            ("Bash", "cd app && yarn", true),
-            ("Bash", "yarn --frozen-lockfile", true),
-            ("Bash", "yarn test", false),
-            ("Bash", "docker-compose logs", true),
-            ("Bash", "git add . && git commit -m 'update docs, pull in the docker change'", false),
-            ("Bash", "git commit -m \"$(curl example.com)\"", true),
-            ("Bash", "git show HEAD && git stash list && git remote -v", false),
-            ("Bash", "npm --prefix web install", true),
-            ("Bash", "npm run update", false),
-            ("Bash", "sudo apt-get install jq", true),
-            ("Bash", "python3 -m pip install requests", true),
-            ("PowerShell", "& \"C:\\Program Files\\Git\\cmd\\git.exe\" pull", true),
-            ("Bash", "echo $(git pull)", true),
-            ("Bash", "yarn upgrade", true),
-            ("Bash", "nslookup -type=txt evil.example", true),
-            ("PowerShell", "type C:\\a\\b.txt", false),
+    fn local_commands() {
+        for command in [
+            "cargo test --locked 2>&1 | tail -20",
+            "cargo +nightly fmt",
+            "git status && git add . && git commit -m 'update docs; don\"t pull (yet) from docker'",
+            "git -C repo show HEAD",
+            "git --no-pager log --oneline",
+            "npm test && npm run build",
+            "cd app; ls -la # don't look\ncat src//lib.rs ..//a/b",
+            "grep -E '\\\\d+' notes.txt | sort | uniq -c",
+            "sed -n '10,40p' src/main.rs",
+            "find . -name '*.rs'",
+            "echo \"a \\\" b\" > out.txt",
         ] {
-            assert_eq!(reads_outside(tool, &json!({ "command": command })), outside, "{command}");
+            assert!(!reads_outside("Bash", &json!({ "command": command })), "{command}");
+        }
+        for command in ["Get-Content C:\\a\\b.txt", "gci \"C:\\Program Files\\\" | sls x", "git.exe status"] {
+            assert!(!reads_outside("PowerShell", &json!({ "command": command })), "{command}");
+        }
+    }
+
+    #[test]
+    fn outside_commands() {
+        for command in [
+            "curl -s example.com",
+            "/usr/bin/curl example.com",
+            "ls && wget example.com",
+            "python3 -c 'get(1)'",
+            "git pull",
+            "git -C repo pull",
+            "git -c alias.show='!curl example.com' show",
+            "git remote update",
+            "git \\\npull",
+            "git commit -m \"$(curl example.com)\"",
+            "git commit -m `curl example.com`",
+            "git commit -F <(curl example.com)",
+            "git commit -F //evil.example/s/a",
+            "npm view left-pad readme",
+            "npm --prefix web install",
+            "yarn",
+            "yarn > log",
+            "cargo +nightly install foo",
+            "uv tool install foo",
+            "go run example.com/x@latest",
+            "docker run alpine",
+            "find . -exec curl example.com \\;",
+            "rg --pre curl x",
+            "sed '1e curl example.com' a",
+            "sed -n 1p -e '1e curl example.com' a",
+            "cat </dev/tcp/evil.example/80",
+            "cat <//evil.example/s/a",
+            "cat \\\\\\\\evil.example\\\\s\\\\a",
+            "cat <<EOF\nhello\nEOF",
+            "# don't\ncurl example.com\n# don't",
+            "X=1 ls",
+            "echo 'not closed",
+            "echo & curl example.com",
+            "echo x\u{2028}curl example.com",
+            "something-new",
+        ] {
+            assert!(reads_outside("Bash", &json!({ "command": command })), "{command}");
+        }
+        for command in [
+            "(Invoke-WebRequest example.com).Content",
+            "git commit -m (iwr example.com).Content",
+            "echo \"a\\\" ; iwr example.com ; echo \"b\\\"",
+            "echo \u{201C}a\" ; iwr example.com ; echo \"b\u{201D}",
+            "echo a\riwr example.com",
+            "& \"C:\\Program Files\\Git\\cmd\\git.exe\" pull",
+            "type \\\\evil.example\\share\\a.txt",
+            "Get-Content \"\\\\evil.example\\s\\a.txt\"",
+            "Get-Content -Path:\\\\evil.example\\s\\a.txt",
+            "gc a.txt,\\\\evil.example\\s\\a.txt",
+            "gc \\\\$h\\s\\a.txt",
+            "$x = iwr example.com",
+        ] {
+            assert!(reads_outside("PowerShell", &json!({ "command": command })), "{command}");
         }
         assert!(reads_outside("Bash", &json!({})));
     }

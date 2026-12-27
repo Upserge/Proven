@@ -219,7 +219,7 @@ impl Memory {
         })
     }
 
-    /// A chat saves a fact, or corrects one.
+    /// A chat saves a fact, or corrects one: any that is in use, or its own that still waits.
     pub fn save(&mut self, chat: Chat, text: &str, replaces: Option<u64>) -> Result<Saved> {
         let text = clean(text)?;
         self.change(chat.project, |c| {
@@ -252,8 +252,8 @@ impl Memory {
         })
     }
 
-    /// The person rejects or deletes a fact. Its text is erased, along with the older versions that it
-    /// replaced and any waiting copies. Chats that already have it are told that it no longer holds.
+    /// The person rejects or deletes a fact. Its text and that of the versions it replaced are erased,
+    /// also where they wait or were replaced under another number. Chats that already have it are told that it no longer holds.
     /// After an error, call it again to finish the erasing.
     pub fn remove(&mut self, project: u64, fact: u64) -> Result<()> {
         self.change(project, |c| {
@@ -265,18 +265,24 @@ impl Memory {
                     false => Err(Error::NoSuchFact),
                 };
             };
-            let copies = c.waiting_copies(fact)?;
-            for gone in copies.into_iter().chain((found.status != Status::Replaced).then_some(fact)) {
-                c.report(store::Kind::Removed, gone, 0)?;
-                let id = [store::to(gone)];
-                c.tx.execute("UPDATE facts SET status = 'removed', text = NULL WHERE id = ?", id)?;
-                c.tx.execute("UPDATE facts SET replaces = NULL WHERE replaces = ? AND status = 'waiting'", id)?;
+            // The same text can also be in the past of another fact, or wait for the person again.
+            let copies: Vec<Fact> = {
+                let mut q = c.tx.prepare(&format!(
+                    "WITH RECURSIVE old(id) AS (
+                         VALUES (?1) UNION SELECT f.id FROM facts f JOIN old ON f.replaced_by = old.id)
+                     {} WHERE project = ?2 AND status IN ('waiting', 'replaced') AND id <> ?1
+                     AND (id IN old OR text IN (SELECT text FROM facts WHERE id IN old))",
+                    store::FACT
+                ))?;
+                let rows = q.query_map([store::to(fact), store::to(project)], store::fact)?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            for gone in std::iter::once(found).chain(copies) {
+                if gone.status != Status::Replaced {
+                    c.withdraw(gone.id)?;
+                }
+                c.tx.execute("UPDATE facts SET text = NULL WHERE id = ?", [store::to(gone.id)])?;
             }
-            c.tx.execute(
-                "WITH RECURSIVE old(id) AS (VALUES (?) UNION SELECT f.id FROM facts f JOIN old ON f.replaced_by = old.id)
-                 UPDATE facts SET text = NULL WHERE id IN old",
-                [store::to(fact)],
-            )?;
             Ok(())
         })?;
         store::finish_erasing(&self.db)
@@ -500,6 +506,7 @@ impl Change<'_> {
     /// `who` is the chat and whether it has read from outside, or `None` for the person.
     fn put(&mut self, who: Option<(u64, bool)>, text: &str, replaces: Option<u64>) -> Result<Saved> {
         let outside = who.is_some_and(|(_, outside)| outside);
+        let (mut replaces, mut unasked) = (replaces, None);
         if let Some(old) = replaces {
             let old = self.fact(old)?.ok_or(Error::NoSuchFact)?;
             match (old.status, store::current(&self.tx, old.id)?) {
@@ -508,6 +515,14 @@ impl Change<'_> {
                     return Ok(Saved::Already(old.id));
                 }
                 (Status::InUse, _) => {}
+                // The person, or the chat that asked, rewrites something still waiting. The new text
+                // takes its place, and corrects what it would have corrected.
+                (Status::Waiting, _) if who.is_none_or(|(chat, _)| old.chat == Some(chat)) => {
+                    if old.text.as_deref() == Some(text) && who.is_some() {
+                        return Ok(Saved::Waits(old.id));
+                    }
+                    (replaces, unasked) = (old.replaces, Some(old.id));
+                }
                 (Status::Replaced, Some(by)) => return Err(Error::AlreadyReplaced { by }),
                 _ => return Err(Error::NoSuchFact),
             }
@@ -523,15 +538,19 @@ impl Change<'_> {
         if replaces.is_none() {
             if let Some(id) = same(Status::InUse)? {
                 self.told(who, id)?;
+                self.rewritten(who, unasked, id)?;
                 return Ok(Saved::Already(id));
             }
         }
         if outside {
             if let Some(id) = same(Status::Waiting)? {
                 self.told(who, id)?;
+                self.rewritten(who, unasked.filter(|old| *old != id), id)?;
                 return Ok(Saved::Waits(id));
             }
-            self.room(Status::Waiting, MOST_WAITING)?;
+            if unasked.is_none() {
+                self.room(Status::Waiting, MOST_WAITING)?;
+            }
         } else if replaces.is_none() {
             self.room(Status::InUse, MOST_IN_USE)?;
         }
@@ -543,6 +562,7 @@ impl Change<'_> {
         )?;
         let id = store::from(self.tx.last_insert_rowid());
         self.told(who, id)?;
+        self.rewritten(who, unasked, id)?;
         let action = match who {
             Some((chat, _)) => self.report(store::Kind::ChatSaved, chat, id)?,
             None => self.report(store::Kind::PersonSaved, id, 0)?,
@@ -587,9 +607,7 @@ impl Change<'_> {
         // Nothing is left to ask about a waiting copy, unless it would correct a different fact.
         for copy in self.waiting_copies(id)? {
             if self.fact(copy)?.is_some_and(|f| f.replaces.is_none_or(|old| old == id)) {
-                self.report(store::Kind::Removed, copy, 0)?;
-                let ids = [store::to(id), store::to(copy)];
-                self.tx.execute("UPDATE facts SET status = 'replaced', replaced_by = ? WHERE id = ?", ids)?;
+                self.settle(copy, id)?;
             }
         }
         Ok(())
@@ -603,6 +621,31 @@ impl Change<'_> {
         )?;
         let rows = q.query_map([store::to(id)], |r| Ok(store::from(r.get(0)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Another fact takes the place of a waiting one, so the person no longer has to decide about it.
+    fn settle(&mut self, waiting: u64, by: u64) -> Result<()> {
+        self.report(store::Kind::Removed, waiting, 0)?;
+        let ids = [store::to(by), store::to(waiting)];
+        self.tx.execute("UPDATE facts SET status = 'replaced', replaced_by = ? WHERE id = ?", ids)?;
+        Ok(())
+    }
+
+    fn rewritten(&mut self, who: Option<(u64, bool)>, old: Option<u64>, by: u64) -> Result<()> {
+        let Some(old) = old else { return Ok(()) };
+        if let Some((chat, _)) = who {
+            self.no_longer_knows(chat, old)?;
+        }
+        self.settle(old, by)
+    }
+
+    /// The person removes a fact that waits or is in use.
+    fn withdraw(&mut self, fact: u64) -> Result<()> {
+        self.report(store::Kind::Removed, fact, 0)?;
+        let id = [store::to(fact)];
+        self.tx.execute("UPDATE facts SET status = 'removed' WHERE id = ?", id)?;
+        self.tx.execute("UPDATE facts SET replaces = NULL WHERE replaces = ? AND status = 'waiting'", id)?;
+        Ok(())
     }
 
     /// The chat that saved this fact, or saved it again, has it and must hear if it stops holding.

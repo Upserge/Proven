@@ -104,7 +104,8 @@ fn placeholder(value: &str) -> bool {
         || value.strip_prefix('%').and_then(|v| v.strip_suffix('%')).is_some_and(name)
 }
 
-/// Does this start with a value of at least this length? A value of letters alone counts only if
+/// Does this start with a value of at least this length? It needs a digit or a symbol that passwords
+/// often have. A value of letters alone counts only if
 /// `letters` is set and nothing but the end of the line or sentence follows, so that `password: ask
 /// Ana` is not one.
 fn value_at(rest: &str, least: usize, letters: bool) -> bool {
@@ -112,8 +113,10 @@ fn value_at(rest: &str, least: usize, letters: bool) -> bool {
     let end = rest.find(|c: char| c.is_whitespace() || quote(c)).unwrap_or(rest.len());
     let (value, after) = rest.split_at(end);
     let after = after.trim_start_matches(|c: char| c != '\n' && (c.is_whitespace() || quote(c)));
+    let core = value.trim_end_matches(['.', ',', '!', '?', ';', ':', ')']);
+    let unusual = core.contains(|c: char| c.is_ascii_digit() || "!@#$%^&*+=~".contains(c));
     let alone = after.is_empty() || !after.starts_with(char::is_alphanumeric);
-    value.len() >= least && !placeholder(value) && (mixed(value) || (letters && alone))
+    value.len() >= least && !placeholder(value) && (unusual || (letters && alone))
 }
 
 /// `password: hunter2`, `DB_TOKEN="…"`, `the api key is …`, `--password hunter2`, `Bearer …`
@@ -122,6 +125,7 @@ fn labelled(text: &str) -> bool {
     let after =
         |label: &'static str| lower.match_indices(label).map(move |(at, _)| &text[at + label.len()..]);
     LABELS.iter().flat_map(|l| after(l)).any(|rest| {
+        let rest = rest.strip_prefix('s').unwrap_or(rest);
         // Without a separator, a short word is more likely a name such as `sha256` or `OAuth2`.
         if rest.starts_with(char::is_whitespace) && value_at(rest, 7, false) {
             return true;
@@ -130,8 +134,19 @@ fn labelled(text: &str) -> bool {
         [(":=", true), (":", true), ("=", true), ("is ", false), ("is: ", true)]
             .iter()
             .any(|(sep, letters)| rest.strip_prefix(sep).is_some_and(|value| value_at(value, 6, *letters)))
+            || described(rest)
     }) || after("bearer ").any(|rest| value_at(rest, 16, false))
         || after("basic ").any(|rest| value_at(rest, 12, false))
+}
+
+/// `for staging is hunter2`, after a label. Only a few words further on, and in the same sentence.
+fn described(rest: &str) -> bool {
+    let near: String = rest.chars().take(60).take_while(|c| *c != '\n').collect();
+    let near = near.split(". ").next().unwrap_or("");
+    ["for ", "of ", "to ", "on ", "in ", "at "].iter().any(|word| near.starts_with(word))
+        && [" is ", ": ", "=", " = "]
+            .iter()
+            .any(|sep| near.find(sep).is_some_and(|at| value_at(&rest[at + sep.len()..], 6, false)))
 }
 
 /// `https://name:password@host`
@@ -174,6 +189,11 @@ mod tests {
             "Connect with mysql --user admin --password hunter2".into(),
             "Log in with password hunter2".into(),
             "Authorization: Basic YWRtaW46aHVudGVyMg==".into(),
+            "The database password is 84629173".into(),
+            "Connect with mysql --user admin --password 84629173".into(),
+            "The password is let!me!in".into(),
+            "The password for staging is hunter2".into(),
+            "Passwords: hunter2".into(),
             "token={abc12345".into(),
             "{\"api_key\": \"abc12345\"}".into(),
             "postgres://admin:letmein@db.internal/app".into(),
@@ -190,6 +210,8 @@ mod tests {
             "password: ask Ana for it",
             "password=${DB_PASSWORD} and token: <your-token-1>, secret=%SECRET_1%, pwd=$env:PWD1",
             "The token OAuth2 returns, and its secret SHA256 digest, use basic authentication",
+            "The password is required!",
+            "The password for staging is in the vault. Port is 8080808",
             "Tokens expire after 15 minutes",
             "Fixed in 7fb2fda0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",
             "AbstractSingletonProxyFactoryBean2ConfigurationForTests is generated",

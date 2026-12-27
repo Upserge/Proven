@@ -198,6 +198,35 @@ fn only_one_copy_is_in_use() {
 }
 
 #[test]
+fn a_chat_can_rewrite_its_own_waiting_fact() {
+    let f = Folder::new();
+    let mut m = f.open();
+    m.save(B, "Port is 79", None).unwrap();
+    read_web(&mut m, A);
+    m.save(A, "Port is 80", Some(1)).unwrap();
+    assert_eq!(m.save(B, "Port is 90", Some(2)), Err(Error::NoSuchFact), "not another chat's");
+    assert_eq!(m.save(A, "Port is 80", Some(2)), Ok(Saved::Waits(2)));
+    assert_eq!(m.save(A, "Port is 81", Some(2)), Ok(Saved::Waits(3)));
+    assert_eq!(m.approve(10, 2, Some(1)), Err(Error::NoSuchFact));
+    let text = hear(&mut m, A);
+    assert!(text.contains("Port is 79") && text.matches("- Note").count() == 1, "{text}");
+    m.approve(10, 3, Some(1)).unwrap();
+    assert!(hear(&mut m, B).contains("Port is 81"));
+
+    // The person can rewrite one too, which also approves it.
+    m.save(A, "Port is 82", Some(3)).unwrap();
+    assert_eq!(m.save_for_person(10, "Port is 83", Some(4)), Ok(Saved::InUse(5)));
+    let in_use: Vec<_> =
+        m.list(10).unwrap().into_iter().filter(|f| f.status != Status::Replaced).map(|f| f.id).collect();
+    assert_eq!(in_use, [5]);
+
+    // To what is in use already.
+    m.save(A, "Port is 84", None).unwrap();
+    assert_eq!(m.save(A, "Port is 83", Some(6)), Ok(Saved::Already(5)));
+    assert_eq!(m.approve(10, 6, None), Err(Error::NoSuchFact));
+}
+
+#[test]
 fn a_shortened_chat_still_hears_corrections() {
     let f = Folder::new();
     let mut m = f.open();
@@ -260,6 +289,20 @@ fn removed_facts_are_erased_and_withdrawn() {
     assert_eq!(hear(&mut m, B), "");
     m.remove(10, 2).unwrap(); // finishes the erasing, if that failed before
     assert_eq!(m.remove(20, 2), Err(Error::NoSuchFact));
+
+    // The same text elsewhere: in the past of another fact, and waiting.
+    m.save(A, "Codeword otter", None).unwrap();
+    m.save(A, "Codeword heron", Some(3)).unwrap();
+    m.save(A, "Codeword otter", None).unwrap();
+    m.remove(10, 5).unwrap();
+    assert!(!f.contains("otter") && f.contains("heron"));
+    m.save(A, "Codeword finch", Some(4)).unwrap();
+    read_web(&mut m, A);
+    m.save(A, "Codeword heron", None).unwrap();
+    m.remove(10, 6).unwrap();
+    assert!(!f.contains("heron") && !f.contains("finch"));
+    assert_eq!(m.approve(10, 7, None), Err(Error::NoSuchFact));
+    assert!(m.list(10).unwrap().iter().all(|f| f.text.is_none()));
 }
 
 #[test]

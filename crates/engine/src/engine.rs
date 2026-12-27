@@ -550,7 +550,7 @@ impl Engine {
         let answer = self.prepare(thread, chat, folder, &mut held).and_then(|mut from| {
             self.join_notes(thread, folder, &mut from);
             let new = from.chat.filter(|_| from.new);
-            let (saved, member) = (from.chat, from.member);
+            let member = from.member;
             let started = self.launch(thread, folder, from, model, &mut held);
             if let (Ok(_), Some(chat)) = (&started, member) {
                 // Only now, because a change made before the thread was there would have missed it.
@@ -562,8 +562,8 @@ impl Engine {
                     h.record(thread, proven_history::Event::Ended)?;
                     new.map_or(Ok(()), |c| h.delete(ChatId(c)).map(drop))
                 });
-                if let (Some(c), Some(member), None) = (saved, member, new) {
-                    self.history.seal(c, member, &self.notes);
+                if let (Some(member), None) = (member, new) {
+                    self.notes.closed(member, thread);
                 }
             }
             started
@@ -575,14 +575,13 @@ impl Engine {
 
     /// The chat takes part in the notes of its folder. It can go on without them. The person is told.
     fn join_notes(&self, thread: u64, folder: &str, from: &mut From) {
-        let first = match from.chat.filter(|_| !from.new) {
-            None => Ok(None),
-            Some(c) => self.history.ask(move |h| h.first_thread(ChatId(c))),
-        };
-        let joined = first.and_then(|first| {
+        let joined = self.tools.write().map_err(|e| format!("claude cannot be told of them: {e}"));
+        let joined = joined.and_then(|()| {
+            let (first, last) = from.threads.unzip();
             let past = Past {
                 first: first.unwrap_or(thread),
-                transcripts: first.map(|_| from.transcripts.take()),
+                last,
+                others: from.others,
                 forgotten: from.tell.is_some(),
             };
             self.notes.begin(folder, past)
@@ -613,19 +612,19 @@ impl Engine {
             });
         };
         let retell = self.lock().retell.contains(&chat);
-        let (reopened, transcripts) = self.history.ask(move |h| {
+        let (reopened, threads, others) = self.history.ask(move |h| {
             let id = ChatId(chat);
-            // Before anything here touches them.
-            let transcripts = h.transcripts(id).ok();
+            let threads = h.threads(id)?;
+            let others = !h.only_known(id, &notes::known).unwrap_or(false);
             let how = if retell { Reopen::Recover(h.recover(id)?) } else { h.reopen(id, &at)? };
             h.begin(thread, Some(id), &at)?;
-            Ok((how, transcripts))
+            Ok((how, threads, others))
         })?;
         let (resume, tell) = match reopened {
             Reopen::Resume(r) => (Some(r), None),
             Reopen::Recover(t) => (None, Some(t)),
         };
-        Ok(From { chat: Some(chat), resume, tell, transcripts, ..From::default() })
+        Ok(From { chat: Some(chat), resume, tell, threads, others, ..From::default() })
     }
 
     fn delete(&self, chat: u64) -> Answer {
@@ -960,12 +959,11 @@ impl Engine {
                 if let Some(chat) = t.member.filter(|_| t.unread > 0) {
                     self.notes.forgotten(chat);
                 }
-                let (saved, member) = (t.chat, t.member);
-                all.ended(thread, code);
                 // Everything it did has been passed on by now.
-                if let (Some(c), Some(member)) = (saved, member) {
-                    self.history.seal(c, member, &self.notes);
+                if let Some(member) = t.member {
+                    self.notes.closed(member, thread);
                 }
+                all.ended(thread, code);
                 return;
             }
         };
@@ -1030,8 +1028,10 @@ struct From {
     resume: Option<String>,
     /// Said to `claude` first, when there is nothing to resume.
     tell: Option<String>,
-    /// What its transcripts looked like before it was reopened.
-    transcripts: Option<String>,
+    /// The first and the last thread that ran it before.
+    threads: Option<(u64, u64)>,
+    /// Something was said to it outside this app, or that is not known.
+    others: bool,
     /// Its name in the project's notes.
     member: Option<proven_memory::Chat>,
     /// Why it has no part in them.

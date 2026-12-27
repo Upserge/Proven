@@ -10,9 +10,10 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// A longer line than this ends the session instead of filling memory.
 const MAX_LINE: u64 = 256 * 1024 * 1024;
@@ -58,8 +59,9 @@ impl Tools {
         Self { server, list, config }
     }
 
-    /// Only written when it is not there or not right, because another `claude` may be reading it.
-    fn write(&self) -> io::Result<()> {
+    /// `Session::start` does this too. Only written when it is not there or not right, because another
+    /// `claude` may be reading it.
+    pub fn write(&self) -> io::Result<()> {
         let want = protocol::server_config(self.server).to_string();
         match std::fs::read(&self.config) {
             Ok(have) if have == want.as_bytes() => Ok(()),
@@ -487,7 +489,10 @@ impl Session {
 
     /// The same, with something from this app in front of the person's words.
     pub fn say_after(&self, before: Option<&str>, text: &str) -> bool {
-        lock(&self.shared.state).send(&protocol::user(before, text))
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
+        let id = protocol::message_id(time, COUNT.fetch_add(1, Ordering::Relaxed));
+        lock(&self.shared.state).send(&protocol::user(&id, before, text))
     }
 
     /// Answers `Update::Asked`. Returns false if `claude` no longer waits for it.

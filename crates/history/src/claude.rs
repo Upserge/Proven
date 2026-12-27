@@ -2,7 +2,9 @@
 //! this looks for names that contain the session ID instead of expecting an exact place.
 use crate::files::Partial;
 use crate::{at, files, Error, Result};
+use serde_json::Value;
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 /// Where `claude` keeps its files.
@@ -121,6 +123,37 @@ impl Claude {
             }
         }
         Ok(())
+    }
+}
+
+/// See `History::only_known`. Only looks at what was typed or sent to `claude`, not at what it writes there
+/// itself: results of tools, summaries, and notes about commands and interruptions.
+pub(crate) fn only_known(transcript: &Path, known: &dyn Fn(&str, &str) -> bool) -> Result<bool> {
+    let mut file = BufReader::new(std::fs::File::open(transcript).map_err(at(transcript))?);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if file.read_until(b'\n', &mut line).map_err(at(transcript))? == 0 {
+            return Ok(true);
+        }
+        // `claude` cannot read a broken line either.
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+        if v["type"] != "user" || v["isMeta"] == true || v["isCompactSummary"] == true {
+            continue;
+        }
+        let content = &v["message"]["content"];
+        let parts = content.as_array().map(Vec::as_slice).unwrap_or_default();
+        if parts.iter().any(|p| p["type"] == "tool_result") {
+            continue;
+        }
+        let texts = parts.iter().filter_map(|p| p["text"].as_str());
+        let text = content.as_str().map_or_else(|| texts.collect::<Vec<_>>().join("\n"), str::to_owned);
+        let own = text.starts_with("<local-command-stdout>")
+            || text == "[Request interrupted by user]"
+            || text == "[Request interrupted by user for tool use]";
+        if !own && !known(v["uuid"].as_str().unwrap_or_default(), &text) {
+            return Ok(false);
+        }
     }
 }
 

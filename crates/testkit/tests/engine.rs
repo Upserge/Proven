@@ -731,6 +731,10 @@ fn a_chat_that_may_have_read_something_unseen_does_not_share_at_once() {
     for (text, unseen) in [
         ("/clear", false),
         ("see @C:\\notes.txt or @a.txt", false),
+        ("/home/me/app/main.rs does not compile", false),
+        ("clone git@github.com:org/repo.git for me@example.com: or @bob: please", false),
+        ("see @\\\\server\\share\\a.txt", true),
+        ("see (@tracker:issue/1)", true),
         ("/news today", true),
         ("see @tracker:issue/1", true),
     ] {
@@ -740,38 +744,52 @@ fn a_chat_that_may_have_read_something_unseen_does_not_share_at_once() {
         w.close(t);
     }
 
+    // Real transcripts are looked at in `real.rs`.
     let transcript = p.root.join("claude/projects/x").join(format!("{SESSION}.jsonl"));
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    std::fs::write(&transcript, "{}\n").unwrap();
+    let said = |id: &str, more: &str| format!("{{\"type\":\"user\",\"uuid\":\"{id}\"{more}}}\n");
+    let own = [
+        said(&proven_harness::protocol::message_id(1, 1), ""),
+        said("x", r#","isMeta":true"#),
+        said("x", r#","message":{"content":[{"type":"tool_result"}]}"#),
+        said("x", r#","message":{"content":"<command-name>/context</command-name>"}"#),
+    ]
+    .concat();
+    std::fs::write(&transcript, &own).unwrap();
     let t = w.try_start(&folder, None).unwrap();
     w.turn(t, &format!("load {SESSION}"));
     w.close(t);
     let chat = w.chats()[0].chat;
-    // Nothing happened in between.
+    for i in 0..3 {
+        if i == 2 {
+            // `claude` cleans up its old files. The copy is used then.
+            std::fs::remove_file(&transcript).unwrap();
+        }
+        let t = w.try_start(&folder, Some(chat)).unwrap();
+        assert!(shares(&mut w, t), "{i}");
+        w.close(t);
+    }
+
+    // Another `claude` goes on with it while it is open here.
+    let other = "1ab4a47e-ba83-48f6-8502-d235d0c9d75c";
+    let transcript = transcript.with_file_name(format!("{other}.jsonl"));
+    std::fs::write(&transcript, &own).unwrap();
+    let t = w.try_start(&folder, None).unwrap();
+    w.turn(t, &format!("load {other}"));
+    std::fs::write(&transcript, own + &said("2ffdc096-c55d-4b1e-a209-9d07ed8d65a3", "")).unwrap();
+    w.close(t);
+    let touched = w.chats()[0].chat;
+    let t = w.try_start(&folder, Some(touched)).unwrap();
+    assert!(!shares(&mut w, t));
+    w.close(t);
+
+    // This background process ends before it can write down all that happened.
     let t = w.try_start(&folder, Some(chat)).unwrap();
     assert!(shares(&mut w, t));
-    w.close(t);
-    // This background process was ended before it could write down all that happened.
-    let t = w.try_start(&folder, Some(chat)).unwrap();
     e.0.kill().unwrap();
     e.0.wait().unwrap();
     let _e = p.engine();
     let mut w = p.window();
-    let _ = t;
-    let t = w.try_start(&folder, Some(chat)).unwrap();
-    assert!(!shares(&mut w, t));
-    w.close(t);
-
-    // Another `claude` went on with it.
-    std::fs::write(&transcript, "{}\n").unwrap();
-    let t = w.try_start(&folder, None).unwrap();
-    let other = "1ab4a47e-ba83-48f6-8502-d235d0c9d75c";
-    let transcript = transcript.with_file_name(format!("{other}.jsonl"));
-    std::fs::write(&transcript, "{}\n").unwrap();
-    w.turn(t, &format!("load {other}"));
-    w.close(t);
-    let chat = w.chats()[0].chat;
-    std::fs::write(&transcript, "{}\n{}\n").unwrap();
     let t = w.try_start(&folder, Some(chat)).unwrap();
     assert!(!shares(&mut w, t));
 }
@@ -807,12 +825,25 @@ fn a_chat_that_starts_during_a_change_gets_the_newest_notes() {
 #[test]
 fn a_chat_that_once_ran_without_the_notes_is_not_trusted_with_them() {
     let p = Place::new();
-    std::fs::create_dir_all(&p.home).unwrap();
-    std::fs::write(p.home.join("memory"), "in the way").unwrap();
     let mut e = p.engine();
     let mut w = p.window();
     let folder = w.trust(&p);
+    // The first time it does run with them, and ends as it should.
     let t = w.try_start(&folder, None).unwrap();
+    w.turn(t, "hello");
+    w.close(t);
+    let chat = w.chats()[0].chat;
+    let t = w.try_start(&folder, Some(chat)).unwrap();
+    w.close(t);
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    let (memory, away) = (p.home.join("memory"), p.home.join("away"));
+    std::fs::rename(&memory, &away).unwrap();
+    std::fs::write(&memory, "in the way").unwrap();
+
+    let mut e = p.engine();
+    let mut w = p.window();
+    let t = w.try_start(&folder, Some(chat)).unwrap();
     w.event(t, "notice", |e| {
         matches!(e, Event::Notice { text } if text.contains("no part in the project's notes")).then_some(())
     });
@@ -822,10 +853,10 @@ fn a_chat_that_once_ran_without_the_notes_is_not_trusted_with_them() {
         _ => None,
     });
     w.close(t);
-    let chat = w.chats()[0].chat;
     e.0.kill().unwrap();
     e.0.wait().unwrap();
-    std::fs::remove_file(p.home.join("memory")).unwrap();
+    std::fs::remove_file(&memory).unwrap();
+    std::fs::rename(&away, &memory).unwrap();
 
     let _e = p.engine();
     let mut w = p.window();

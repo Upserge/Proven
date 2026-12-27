@@ -182,13 +182,30 @@ pub fn interrupt(id: &str) -> Value {
     json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}})
 }
 
+/// In the middle of the ID of every message from this app. `claude` writes the ID it is given into its
+/// transcript (seen with 2.1.128, 2.1.352 and 2.1.358), and those it makes up itself have a 4 where this
+/// has the first 8.
+const OURS: &str = "-8a99-8a99-";
+
+/// An ID for a message. No two may be the same.
+pub fn message_id(time: u64, count: u32) -> String {
+    let t = format!("{time:016x}");
+    format!("{}-{}{OURS}{}{count:08x}", &t[..8], &t[8..12], &t[12..])
+}
+
+/// Did this app send the message with this ID?
+pub fn is_ours(id: &str) -> bool {
+    id.get(13..24) == Some(OURS)
+}
+
 /// `before` goes in front as a part of its own, so it cannot be mistaken for the person's words.
-pub fn user(before: Option<&str>, text: &str) -> Value {
+pub fn user(id: &str, before: Option<&str>, text: &str) -> Value {
     let content = match before {
         None => Value::from(text),
         Some(b) => json!([{"type":"text","text":b},{"type":"text","text":text}]),
     };
-    json!({"type":"user","message":{"role":"user","content":content},"parent_tool_use_id":null,"session_id":""})
+    json!({"type":"user","uuid":id,"message":{"role":"user","content":content},
+        "parent_tool_use_id":null,"session_id":""})
 }
 
 /// Tells `claude` in a file that this app carries this tool server itself. Seen to work with claude

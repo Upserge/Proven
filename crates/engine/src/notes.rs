@@ -5,6 +5,7 @@
 use crate::engine::Engine;
 use crate::files::{private_folder, Projects};
 use proven_core::memory::{self, Action, Grants, ReadPermit};
+use proven_harness::protocol::is_ours;
 use proven_link::{Author, NoteStatus};
 use proven_memory::{Chat, Error, Fact, Memory, Saved, Status, Update};
 use serde_json::Value;
@@ -92,13 +93,17 @@ impl Todo {
             let mut host =
                 Host { home, memory, grants, projects, engine, owed: BTreeMap::new(), problem: None };
             let mut failed = false;
-            let folders: Vec<_> = host.projects.all().map(|(_, n)| n).collect();
-            let first: Job = Box::new(move |h| folders.into_iter().try_for_each(|n| h.count(n)));
-            let mut next = Some(first);
+            let count = || -> Job {
+                Box::new(|h| {
+                    let folders: Vec<_> = h.projects.all().map(|(_, n)| n).collect();
+                    folders.into_iter().try_for_each(|n| h.count(n))
+                })
+            };
+            let mut next = Some(count());
             loop {
                 let job = match next.take().map_or_else(|| self.0.recv_timeout(AGAIN), Ok) {
                     Ok(job) => job,
-                    Err(RecvTimeoutError::Timeout) if failed => Box::new(|_: &mut Host| Ok(())),
+                    Err(RecvTimeoutError::Timeout) if failed => count(),
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
@@ -224,7 +229,8 @@ impl Host {
         Ok(())
     }
 
-    fn seal(&self, chat: u64) -> PathBuf {
+    /// Holds the last thread of this chat that ended as it should.
+    fn closed(&self, chat: u64) -> PathBuf {
         self.home.join("memory").join("closed").join(chat.to_string())
     }
 
@@ -246,8 +252,10 @@ fn may_read(grants: &mut Option<Grants>, reader: u64, owner: u64) -> Option<Read
 pub struct Past {
     /// The first thread that ran it. Unlike a saved chat's number, a thread's is never used again.
     pub first: u64,
-    /// For a chat that goes on: what its transcripts look like now, or `None` if that is not known.
-    pub transcripts: Option<Option<String>>,
+    /// For a chat that goes on: the last thread that ran it.
+    pub last: Option<u64>,
+    /// Something was said to it outside this app, or that is not known.
+    pub others: bool,
     /// `claude` will not remember what was said.
     pub forgotten: bool,
 }
@@ -259,12 +267,25 @@ const COMMANDS: &[&str] = &["/clear", "/compact", "/context", "/cost", "/usage"]
 /// or ask a connected tool server, and so can a mention such as `@server:page`.
 pub fn brings_more(text: &str) -> bool {
     let first = text.split_whitespace().next().unwrap_or_default();
+    // `/home/me/file` is not a command.
+    let command = first.strip_prefix('/').is_some_and(|name| !name.contains('/'));
     let mention = |word: &str| {
-        let name = word.split_once('@').and_then(|(_, rest)| rest.split_once(':')).map(|(name, _)| name);
-        // `@C:\file` is a file.
-        name.is_some_and(|n| n.len() > 1)
+        // In `me@example.com:` it is not a mention.
+        let word = word.trim_start_matches(|c: char| c != '@' && !c.is_alphanumeric());
+        let Some(what) = word.strip_prefix('@').map(|w| w.trim_start_matches('"')) else { return false };
+        // `@C:\file` is a file, and `@\\server\file` is one on another computer.
+        what.starts_with(r"\\")
+            || what.starts_with("//")
+            || what.split_once(':').is_some_and(|(server, page)| server.len() > 1 && !page.is_empty())
     };
-    (first.starts_with('/') && !COMMANDS.contains(&first)) || text.split_whitespace().any(mention)
+    (command && !COMMANDS.contains(&first)) || text.split_whitespace().any(mention)
+}
+
+/// Is this message in a transcript from this app, or one that brings nothing in, whoever sent it? `claude`
+/// 2.1.128 does not keep our ID for its own commands.
+pub fn known(id: &str, text: &str) -> bool {
+    let command = || text.split_once("<command-name>")?.1.split_once("</command-name>").map(|(c, _)| c);
+    is_ours(id) || command().is_some_and(|c| COMMANDS.contains(&c))
 }
 
 impl Notes {
@@ -299,21 +320,16 @@ impl Notes {
     pub fn begin(&self, folder: &str, past: Past) -> std::result::Result<Chat, String> {
         let folder = folder.to_owned();
         self.ask(move |h| {
-            let seal = h.seal(past.first);
-            let before = std::fs::read_to_string(&seal).ok();
-            match std::fs::remove_file(&seal) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(Error::Storage(e.to_string()))
-                }
-                _ => {}
-            }
             let project = h.projects.number(&folder, &h.home).map_err(|e| Error::Storage(e.to_string()))?;
             let chat = Chat { id: past.first, project };
-            let untouched = past.transcripts.is_none_or(|now| now.is_some() && now == before);
-            if !untouched {
+            let ended = |last: u64| {
+                std::fs::read_to_string(h.closed(chat.id)).is_ok_and(|thread| thread == last.to_string())
+            };
+            let unseen = past.others || !past.last.is_none_or(ended);
+            if unseen {
                 h.memory.used_tool(chat, UNKNOWN, &Value::Null)?;
             }
-            if past.forgotten || !untouched {
+            if past.forgotten || unseen {
                 h.memory.context_lost(chat)?;
             }
             // Refused if the chat belongs to another folder.
@@ -327,17 +343,18 @@ impl Notes {
         let _ = self.ask(move |h| h.change(Of::Chat(chat), |_| Ok(())));
     }
 
-    /// The chat has ended, and all it did is written down. If it is not like this when it goes on, then it
-    /// went on without this app, or this app ended before it could say so. Nobody knows what it read then.
-    pub fn seal(&self, chat: Chat, transcripts: String) {
+    /// The thread that ran this chat has ended, and all it did is written down. If the last thread is
+    /// another one when the chat goes on, then that ran without the notes, or this app ended before it
+    /// could say so. Nobody knows what the chat read then.
+    pub fn closed(&self, chat: Chat, thread: u64) {
         self.tell(move |h| {
-            if h.owed.contains_key(&chat.id) {
-                return Ok(());
+            if !h.owed.contains_key(&chat.id) {
+                let file = h.closed(chat.id);
+                let folder = file.parent().unwrap_or(&h.home);
+                // Without it, the chat only shares less.
+                let _ = private_folder(folder).and_then(|()| std::fs::write(&file, thread.to_string()));
             }
-            let seal = h.seal(chat.id);
-            let folder = seal.parent().unwrap_or(&h.home);
-            let written = private_folder(folder).and_then(|()| std::fs::write(&seal, transcripts));
-            written.map_err(|e| Error::Storage(e.to_string()))
+            Ok(())
         });
     }
 

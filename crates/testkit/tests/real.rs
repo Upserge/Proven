@@ -169,16 +169,21 @@ fn chats_share_notes_and_go_on_later() {
     let api = testkit::Api::start();
     // Only what is needed, so a real account can never be used.
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_test-engine"));
-    c.env_clear();
-    for k in ["PATH", "SystemRoot", "SystemDrive", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR", "windir"] {
-        if let Some(v) = std::env::var_os(k) {
-            c.env(k, v);
+    let mut terminal = std::process::Command::new(&program);
+    for c in [&mut c, &mut terminal] {
+        c.env_clear();
+        for k in
+            ["PATH", "SystemRoot", "SystemDrive", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR", "windir"]
+        {
+            if let Some(v) = std::env::var_os(k) {
+                c.env(k, v);
+            }
         }
+        c.env("HOME", &home).env("USERPROFILE", &home).env("PROVEN_HOME", &app);
+        c.env("APPDATA", home.join("roaming")).env("LOCALAPPDATA", home.join("local"));
+        c.env("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{}", api.port));
+        c.env("ANTHROPIC_API_KEY", "dummy-not-real").env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     }
-    c.env("HOME", &home).env("USERPROFILE", &home).env("PROVEN_HOME", &app);
-    c.env("APPDATA", home.join("roaming")).env("LOCALAPPDATA", home.join("local"));
-    c.env("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{}", api.port));
-    c.env("ANTHROPIC_API_KEY", "dummy-not-real").env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     let _engine = Engine(c.stdin(std::process::Stdio::null()).spawn().unwrap());
     let until = Instant::now() + Duration::from_secs(30);
     let (s, mut r) = loop {
@@ -207,17 +212,40 @@ fn chats_share_notes_and_go_on_later() {
     assert!(said.contains("Saved as note 1.") && said.contains("Other chats"), "{said}");
     assert_eq!(talk(&s, &mut r, b, r#"DO {"find": "Port 5000 is taken."}"#), "found");
 
+    let close = |r: &mut proven_link::Receiver, thread| {
+        ask(&s, r, Request::Close { thread });
+        while !matches!(r.receive().unwrap().unwrap(),
+            Message::Event { thread: t, event: proven_link::Event::Ended { .. }, .. } if t == thread)
+        {
+        }
+    };
     // The chat goes on after it was closed, and still knows what was said.
     talk(&s, &mut r, a, "DO {} the purple elephant");
-    ask(&s, &mut r, Request::Close { thread: a });
-    while !matches!(r.receive().unwrap().unwrap(),
-        Message::Event { thread, event: proven_link::Event::Ended { .. }, .. } if thread == a)
-    {}
+    talk(&s, &mut r, a, "/context");
+    close(&mut r, a);
     let (again, _) = start(&mut r, chat);
     assert_eq!(talk(&s, &mut r, again, r#"DO {"find": "purple elephant"}"#), "found");
-    // Nothing else touched it meanwhile, so what it saves is shared at once.
+    // Everything in it came through this app, so what it saves is shared at once.
     let said = talk(&s, &mut r, again, &remember.replace("5000", "6000"));
     assert!(said.contains("Other chats"), "{said}");
+
+    // It is also used in a terminal while it is open here. Nobody knows what it read there.
+    let projects = std::fs::read_dir(home.join(".claude/projects")).unwrap();
+    let mut transcripts = projects.flat_map(|p| std::fs::read_dir(p.unwrap().path()).unwrap());
+    let session = transcripts
+        .find_map(|f| {
+            let f = f.unwrap().path();
+            let ours = std::fs::read_to_string(&f).is_ok_and(|t| t.contains("purple elephant"));
+            ours.then(|| f.file_stem().unwrap().to_str().unwrap().to_owned())
+        })
+        .unwrap();
+    terminal.args(["-p", "--resume", &session, "DO {}"]).current_dir(&folder);
+    let done = terminal.stdin(std::process::Stdio::null()).output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    close(&mut r, again);
+    let (again, _) = start(&mut r, chat);
+    let said = talk(&s, &mut r, again, &remember.replace("5000", "7000"));
+    assert!(said.contains("only after the person approves it"), "{said}");
     drop(_engine);
     let _ = std::fs::remove_dir_all(&root);
 }

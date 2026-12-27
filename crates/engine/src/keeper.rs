@@ -1,6 +1,5 @@
 //! Hosts the chat history. It has a thread of its own, so a slow disk never holds up an approval.
 use crate::engine::Engine;
-use crate::notes::Notes;
 use proven_history::{Answer, ChatId, Claude, Event as Saved, History};
 use proven_link::Event;
 use std::path::PathBuf;
@@ -120,18 +119,6 @@ impl Keeper {
     pub fn forget(&self, chat: u64) {
         let job: Job = Box::new(move |h| h.delete(ChatId(chat)).map(drop).map_err(|e| e.to_string()));
         let _ = self.0.send(job);
-    }
-
-    /// Tells the shared notes how the transcripts of this chat look now that it has ended.
-    pub fn seal(&self, chat: u64, member: proven_memory::Chat, notes: &Notes) {
-        let notes = notes.clone();
-        let _ = self.0.send(Box::new(move |h| {
-            // A chat that was never used may be gone. Without a seal, it counts as changed.
-            if let Ok(transcripts) = h.transcripts(ChatId(chat)) {
-                notes.seal(member, transcripts);
-            }
-            Ok(())
-        }));
     }
 
     /// Saves what happened in a thread, without waiting.

@@ -109,7 +109,8 @@ pub fn fitting<'a>(names: &'a [String], word: &str, most: usize) -> Vec<&'a str>
 pub fn put(text: &str, cursor: usize, file: &str) -> Option<(String, usize)> {
     let (at, _) = asked(text, cursor)?;
     // `claude` does not find every name without the quotation marks.
-    let simple = file.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
+    let simple =
+        file.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) && !file.ends_with('-');
     let name = if simple { format!("@{file} ") } else { format!("@\"{file}\" ") };
     let rest = text[cursor..].strip_prefix(' ').unwrap_or(&text[cursor..]);
     Some((format!("{}{name}{rest}", &text[..at]), at + name.len()))

@@ -37,6 +37,9 @@ export global Look {
     out property <color> faint: now.faint;
     out property <color> accent: now.accent;
     out property <color> words: now.words;
+    // Behind lines that are new, and lines that are gone.
+    out property <color> added: dark ? #1d3b28 : #dcf2df;
+    out property <color> removed: dark ? #4a2629 : #fbe2e0;
     in property <string> mono: "Consolas";
 }
 

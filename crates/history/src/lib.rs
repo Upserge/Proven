@@ -63,6 +63,8 @@ pub enum Event<'a> {
         card: u64,
         answer: Answer,
     },
+    /// `claude` changed a file. The first line is how much and which file, as in `+2 -1 /work/main.rs`.
+    Changed(&'a str),
     TurnEnded,
     /// `claude` has exited.
     Ended,
@@ -83,6 +85,8 @@ pub enum Kind {
     /// The first line is the tool's name and the rest is what it was asked to do. Without an answer,
     /// the app stopped before there was one.
     Tool(Option<Answer>),
+    /// The same text as in the event.
+    Changed,
 }
 
 impl Kind {
@@ -94,12 +98,13 @@ impl Kind {
             Self::Tool(Some(Answer::Allowed)) => 3,
             Self::Tool(Some(Answer::Denied)) => 4,
             Self::Tool(Some(Answer::Cancelled)) => 5,
+            Self::Changed => 6,
         }
     }
 
     fn from(number: i64) -> Self {
         let all = [Answer::Allowed, Answer::Denied, Answer::Cancelled].map(|a| Self::Tool(Some(a)));
-        let mut all = [Self::Said, Self::Reply].into_iter().chain(all);
+        let mut all = [Self::Said, Self::Reply, Self::Changed].into_iter().chain(all);
         all.find(|k| k.number() == number).unwrap_or(Self::Tool(None))
     }
 }
@@ -390,6 +395,7 @@ impl History {
                 return if r.saved.elapsed() >= WAIT { r.save(&self.db, &mut self.rules) } else { Ok(()) };
             }
             Event::Said(s) => r.add(Kind::Said, s.to_owned(), None),
+            Event::Changed(s) => r.add(Kind::Changed, s.to_owned(), None),
             Event::Tool { card, name, details } => {
                 r.add(Kind::Tool(None), format!("{name}\n{details}"), Some(card));
             }
@@ -612,6 +618,10 @@ impl History {
                 let part = match e.kind {
                     Kind::Said => format!("The person: {}\n\n", e.text),
                     Kind::Reply => format!("You: {}\n\n", e.text),
+                    Kind::Changed => {
+                        let first = e.text.lines().next().unwrap_or_default();
+                        format!("(You changed a file: {first})\n\n")
+                    }
                     Kind::Tool(answer) => {
                         let answer = match answer {
                             Some(Answer::Allowed) => "the person allowed it",

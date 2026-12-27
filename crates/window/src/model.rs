@@ -1,5 +1,6 @@
 //! Everything the window shows, and what each press asks for. It never decides what Claude may do: it
 //! reports presses to the background process and shows what that says.
+use crate::changes::Change;
 use crate::files;
 use crate::notes::{self, Notes};
 use proven_link::{Card, Event, Found, Look, Message, Reply, Request, State, Status};
@@ -43,6 +44,8 @@ pub enum Item {
         /// What the person answered, if they were asked.
         allowed: Option<bool>,
         done: Option<(bool, String)>,
+        /// What it changed in a file.
+        change: Option<Change>,
         open: bool,
     },
     Note(String),
@@ -1041,20 +1044,40 @@ impl Model {
             c.holes = false;
         }
         c.loaded = Loaded::Yes;
-        let old = entries.into_iter().map(|e| {
+        let mut old: Vec<Item> = vec![];
+        for e in entries {
             let tool = |allowed| {
                 let (tool, details) = e.text.split_once('\n').unwrap_or((&e.text, ""));
                 let (tool, details) = (tool.to_owned(), details.to_owned());
-                Item::Tool { call: String::new(), tool, details, allowed, done: None, open: false }
+                Item::Tool {
+                    call: String::new(),
+                    tool,
+                    details,
+                    allowed,
+                    done: None,
+                    change: None,
+                    open: false,
+                }
             };
-            match e.kind {
+            let item = match e.kind {
                 Kind::Said => Item::Said(e.text),
                 Kind::Reply => Item::Reply { began: 0, text: e.text },
                 Kind::Allowed => tool(Some(true)),
                 Kind::Denied => tool(Some(false)),
                 Kind::Unanswered => tool(None),
-            }
-        });
+                Kind::Changed => match Change::read(&e.text) {
+                    Some(new) => {
+                        if let Some(change) = asked_for(&mut old, &new.file) {
+                            *change = Some(new);
+                            continue;
+                        }
+                        changed(new)
+                    }
+                    None => continue,
+                },
+            };
+            old.push(item);
+        }
         c.items = first.map(Item::Earlier).into_iter().chain(old).chain(here).collect();
     }
 
@@ -1211,11 +1234,28 @@ impl Model {
             }
             Event::Tool { call, tool, details } => {
                 c.working();
-                c.items.push(Item::Tool { call, tool, details, allowed: None, done: None, open: false });
+                c.items.push(Item::Tool {
+                    call,
+                    tool,
+                    details,
+                    allowed: None,
+                    done: None,
+                    change: None,
+                    open: false,
+                });
             }
             Event::ToolDone { call, ok, result } => {
                 if let Some(Item::Tool { done, .. }) = c.tool(&call) {
                     *done = Some((ok, result));
+                }
+            }
+            Event::Changed { call, change } => {
+                if let Some(new) = Change::read(&change) {
+                    match c.tool(&call) {
+                        // A press shows the change from now on, so it could not be closed.
+                        Some(Item::Tool { change, open, .. }) => (*change, *open) = (Some(new), false),
+                        _ => c.items.push(changed(new)),
+                    }
                 }
             }
             Event::Card(card) => {
@@ -1408,6 +1448,38 @@ impl Chat {
         }
         Some(card)
     }
+}
+
+/// A change that needed no answer, or whose tool is not here.
+fn changed(new: Change) -> Item {
+    let details = format!("{{\n  \"file_path\": {}\n}}", serde_json::json!(new.file));
+    let (call, tool) = (String::new(), "Edit".to_owned());
+    Item::Tool {
+        call,
+        tool,
+        details,
+        allowed: None,
+        done: Some((true, String::new())),
+        change: Some(new),
+        open: false,
+    }
+}
+
+/// The request about this file that the person allowed last, if what it changed is not known yet.
+fn asked_for<'a>(items: &'a mut [Item], file: &str) -> Option<&'a mut Option<Change>> {
+    let file = serde_json::json!(file).to_string();
+    items
+        .iter_mut()
+        .rev()
+        .find_map(|i| match i {
+            Item::Tool { tool, details, allowed: Some(true), change, .. }
+                if ["Edit", "Write", "NotebookEdit"].contains(&tool.as_str()) && details.contains(&file) =>
+            {
+                Some(change)
+            }
+            _ => None,
+        })
+        .filter(|c| c.is_none())
 }
 
 /// Is it a note about what this window does not know, which ends once it knows?

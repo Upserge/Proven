@@ -5,6 +5,7 @@ mod ui {
     slint::include_modules!();
 }
 use proven_link::{open, Author, Message, Note, OpenError, Sender, Status};
+use proven_window::changes::{self, Sign};
 use proven_window::files;
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
@@ -21,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use ui::{Choice, Entry, Kind, Main, Row, Shared};
+use ui::{Changed, Choice, Entry, Kind, Main, Row, Shared};
 
 /// The least time between two drawings while a reply arrives.
 const FRAME: Duration = Duration::from_millis(33);
@@ -81,6 +82,9 @@ struct App {
     settle: Timer,
     end: Timer,
     names: RefCell<Names>,
+    /// The file that the page with changes shows, and what its lines were made from.
+    file: RefCell<String>,
+    lines_of: RefCell<(u64, Option<changes::Changed>)>,
     /// The person is at the end of the conversation and wants to stay there.
     follow: Cell<bool>,
     drawn: Cell<Instant>,
@@ -117,6 +121,8 @@ fn run() -> Result<(), String> {
         settle: Timer::default(),
         end: Timer::default(),
         names: RefCell::default(),
+        file: RefCell::default(),
+        lines_of: RefCell::default(),
         follow: Cell::new(true),
         drawn: Cell::new(Instant::now()),
     });
@@ -381,7 +387,26 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     });
     let a = Rc::clone(app);
     w.on_open_tool(move |i| {
-        a.model.borrow_mut().open_tool(i as usize);
+        let file = a.model.borrow().chat().and_then(|c| match c.items.get(i as usize) {
+            Some(Item::Tool { change: Some(change), .. }) => Some(change.file.clone()),
+            _ => None,
+        });
+        let Some(file) = file else {
+            a.model.borrow_mut().open_tool(i as usize);
+            return a.refresh();
+        };
+        *a.file.borrow_mut() = file;
+        a.refresh();
+        if let Some(w) = a.window.upgrade() {
+            w.invoke_open_changes();
+        }
+    });
+    let a = Rc::clone(app);
+    w.on_show_file(move |i| {
+        let all = a.model.borrow().chat().map(|c| changes::files(&c.items)).unwrap_or_default();
+        if let Some(f) = all.into_iter().nth(i as usize) {
+            *a.file.borrow_mut() = f.file;
+        }
         a.refresh();
     });
     let a = Rc::clone(app);
@@ -528,6 +553,42 @@ impl App {
         self.show_names(&w, fit);
     }
 
+    /// The files that Claude changed in this chat, and the lines of one of them.
+    fn show_changes(&self, w: &Main, c: &Chat) {
+        let all = changes::files(&c.items);
+        let (added, removed) =
+            all.iter().fold((0_u64, 0_u64), |(a, r), f| (a + u64::from(f.added), r + u64::from(f.removed)));
+        w.set_earlier(matches!(c.items.first(), Some(Item::Earlier(_))));
+        w.set_changed_lines(format!("+{added} \u{2212}{removed}").into());
+        let shown = all.iter().map(|f| {
+            let (name, place) = changes::place(&f.file, &c.folder);
+            let (added, removed) = (format!("+{}", f.added).into(), format!("\u{2212}{}", f.removed).into());
+            Changed { name: name.into(), place: place.into(), added, removed }
+        });
+        same_or_set(&w.get_changed_files(), shown.collect(), |v| w.set_changed_files(v));
+        // The first one, unless one of this chat was chosen.
+        let at = all.iter().position(|f| f.file == *self.file.borrow()).unwrap_or(0);
+        w.set_file_shown(at as i32);
+        let now = (c.id, all.get(at).cloned());
+        if *self.lines_of.borrow() == now {
+            return;
+        }
+        let number = |n: u32| if n == 0 { SharedString::new() } else { n.to_string().into() };
+        let lines = now.1.iter().flat_map(|f| changes::lines(&c.items, &f.file)).map(|l| ui::Line {
+            sign: match l.sign {
+                Sign::Same => ui::Sign::Same,
+                Sign::Added => ui::Sign::Added,
+                Sign::Removed => ui::Sign::Removed,
+                Sign::About => ui::Sign::About,
+            },
+            old: number(l.old),
+            new: number(l.new),
+            text: l.text.replace('\t', "    ").into(),
+        });
+        w.set_file_lines(Rc::new(VecModel::from_iter(lines)).into());
+        *self.lines_of.borrow_mut() = now;
+    }
+
     fn show_names(self: &Rc<Self>, w: &Main, names: Vec<SharedString>) {
         // They were in front of a request, which has only just come up again.
         if names.is_empty() && w.get_names().row_count() > 0 {
@@ -569,7 +630,9 @@ impl App {
     /// The window is gone. What the person confirmed is still carried out.
     fn finish(&self) {
         // Pictures that were pasted and never sent.
-        self.model.borrow().chats.iter().flat_map(Chat::unsent).for_each(|f| forget_picture(&f));
+        let m = self.model.borrow();
+        m.chats.iter().flat_map(Chat::unsent).chain(m.forgotten.clone()).for_each(|f| forget_picture(&f));
+        drop(m);
         let until = Instant::now() + Duration::from_secs(10);
         self.post();
         while self.sender.borrow().is_some() && self.model.borrow().busy_deleting() {
@@ -790,6 +853,7 @@ impl App {
             let s = self.shown.borrow();
             s.chat != Some(c.id) || s.given_back != c.given_back
         };
+        self.show_changes(&w, c);
         let changed = self.show(c);
         if given_back {
             w.set_draft(c.draft.as_str().into());
@@ -1002,7 +1066,7 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
                 Block::Code { language, text } => Row { label: language.into(), ..plain(Kind::Code, &text) },
             })
             .collect(),
-        Item::Tool { tool, details, allowed, done, open, .. } => {
+        Item::Tool { tool, details, allowed, done, change, open, .. } => {
             let outcome = match (allowed, done) {
                 (Some(false), _) => "You said no",
                 (Some(true), None) => "You allowed it",
@@ -1018,7 +1082,9 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
             let head = Row {
                 label: name.into(),
                 detail: summary(details).into(),
-                outcome: outcome.into(),
+                outcome: change
+                    .as_ref()
+                    .map_or(outcome.into(), |c| format!("+{} \u{2212}{}", c.added, c.removed).into()),
                 ..plain(Kind::Tool, "")
             };
             let mut all = vec![head];

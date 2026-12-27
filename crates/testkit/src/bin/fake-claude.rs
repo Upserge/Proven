@@ -187,6 +187,25 @@ fn main() {
                         );
                         say("used");
                     }
+                    // A helper agent, about which it says less.
+                    "helper" => {
+                        for (id, bad) in [("h1", true), ("h2", false)] {
+                            let input = json!({"file_path":rest,"old_string":"old","new_string":id});
+                            out(json!({"type":"assistant","parent_tool_use_id":"a","message":{"content":[
+                                {"type":"tool_use","id":id,"name":"Edit","input":input}]}}));
+                            out(json!({"type":"user","parent_tool_use_id":"a","message":{"content":[
+                                {"type":"tool_result","tool_use_id":id,"is_error":bad,"content":"x"}]}}));
+                        }
+                        say("helped");
+                    }
+                    "edit" => {
+                        let patch = json!([{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-old","+new"]}]);
+                        out(
+                            json!({"type":"user","tool_use_result":{"filePath":rest,"structuredPatch":patch},
+                            "message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"done"}]}}),
+                        );
+                        say("edited");
+                    }
                     "compact" => {
                         out(json!({"type":"system","subtype":"compact_boundary"}));
                         say("compacted");

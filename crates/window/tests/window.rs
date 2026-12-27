@@ -1673,3 +1673,34 @@ fn files_go_with_a_message_and_come_back_with_it() {
     let Request::Say { text, .. } = t.asks().1 else { panic!("nothing was sent") };
     assert_eq!(text, "@\"/x/c\"");
 }
+
+#[test]
+fn a_change_belongs_to_its_tool() {
+    let tool = |i: &Item| match i {
+        Item::Tool { tool, allowed, change, .. } => {
+            (tool.clone(), *allowed, change.as_ref().map(|c| (c.file.clone(), c.added)))
+        }
+        i => panic!("{i:?}"),
+    };
+    let change = || "+1 -0 C:\\w\\a.rs\n+x".to_owned();
+    let known = Some((r"C:\w\a.rs".to_owned(), 1));
+    let mut t = Test::running();
+    let (call, name) = ("c1".to_owned(), "Write".to_owned());
+    t.event(7, Event::Tool { call: call.clone(), tool: name, details: String::new() });
+    t.event(7, Event::ToolDone { call: call.clone(), ok: true, result: String::new() });
+    t.event(7, Event::Changed { call, change: change() });
+    let last = t.m.chat().unwrap().items.last().unwrap();
+    assert_eq!(tool(last), ("Write".into(), None, known.clone()));
+
+    // From a saved chat: one that was asked about, and one that was not.
+    let mut t = with_saved();
+    t.m.open(3, t.now);
+    let (id, _) = t.asks();
+    let entry = |entry, kind, text: String| proven_link::Entry { entry, kind, at: 0, text };
+    let asked = "Write\n{\n  \"file_path\": \"C:\\\\w\\\\a.rs\"\n}".to_owned();
+    use proven_link::Kind::{Allowed, Changed};
+    let all = vec![entry(1, Allowed, asked), entry(2, Changed, change()), entry(3, Changed, change())];
+    t.answer(id, Ok(Reply::Entries(all)));
+    let items: Vec<_> = t.m.chat().unwrap().items.iter().map(tool).collect();
+    assert_eq!(items, [("Write".into(), Some(true), known.clone()), ("Edit".into(), None, known)]);
+}

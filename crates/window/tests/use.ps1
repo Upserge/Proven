@@ -96,6 +96,16 @@ try {
   Keys '{ENTER}{ENTER}'
   Find '*Paragraph 60*' | Out-Null; Shot '5-long'
 
+  # What Claude changed, line by line. It is saved with the chat.
+  Click 'Message'; Keys 'Now edit it{ENTER}'
+  Find 'I changed two files.' | Out-Null
+  Click 'Changes: *'
+  Find 'New 12: *File::create*' | Out-Null; Shot '18-changes'
+  Click 'tests.rs, docs*'
+  Find 'New 1: #?test?' | Out-Null; Shot '19-new-file'
+  Click 'Close'
+  Click 'Message'; Keys 'Another long one{ENTER}'; Start-Sleep 2
+
   # The chat outlives the window.
   $p.Refresh()
   "Memory of the window: $([math]::Round($p.PrivateMemorySize64 / 1MB, 1)) MB"
@@ -103,6 +113,7 @@ try {
   Open-Window
   Click 'Why does export fail*'
   Find '*Paragraph 60*' | Out-Null; Shot '6-reopened'
+  Find 'Changes: *' | Out-Null
   Click 'Stop everything'
   Find 'Resume' | Out-Null
   Find 'Everything is stopped*' | Out-Null; Shot '7-stopped'

@@ -443,7 +443,7 @@ impl Model {
     fn start(&mut self, id: u64) {
         let Some(c) = self.get(id) else { return };
         let (folder, chat) = (c.folder.clone(), c.saved);
-        if chat.is_none() && c.items.iter().any(|i| !matches!(i, Item::Note(_))) {
+        if chat.is_none() && !c.items.is_empty() {
             c.note("This chat is not saved, so Claude does not know what is above.");
         }
         self.out.push((Request::Start { folder, chat, model: None }, Why::Start(id)));

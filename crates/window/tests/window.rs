@@ -544,7 +544,7 @@ fn a_reply_that_claude_will_not_remember_is_said_so() {
 
 #[test]
 fn a_chat_that_is_gone_goes_on_as_a_new_one() {
-    // "Said" tells whether there is anything above that Claude no longer knows.
+    // It says so even when only notes are above, because a note can stand for something that was said.
     for said in [false, true] {
         let mut t = Test::running();
         if !said {
@@ -558,8 +558,7 @@ fn a_chat_that_is_gone_goes_on_as_a_new_one() {
         assert!(matches!(r, Request::Start { chat: Some(70), .. }));
         t.answer(id, Err(GONE));
         assert_eq!((t.m.problem.as_ref(), t.m.chat().unwrap().draft.as_str()), (None, ""));
-        let warned = matches!(t.items().last(), Some(Item::Note(n)) if n.contains("is not saved"));
-        assert_eq!(warned, said);
+        assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.contains("is not saved")));
         let (id, r) = t.asks();
         assert!(matches!(r, Request::Start { chat: None, .. }));
         t.answer(id, Ok(Reply::Started { thread: 8, chat: Some(71) }));

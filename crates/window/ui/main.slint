@@ -281,7 +281,11 @@ export component Main inherits Window {
     in property <bool> can-delete;
     in property <bool> deleting;
     in property <bool> may-delete;
-    property <bool> renaming;
+    // Which chat this is, and which one is being renamed.
+    in property <string> chat;
+    property <string> renamed;
+    property <bool> renaming: renamed == chat && chat != "";
+    in property <bool> nothing-found;
 
     in-out property <string> draft;
     property <bool> about;
@@ -335,14 +339,14 @@ export component Main inherits Window {
             VerticalLayout {
                 padding: 10px;
                 spacing: 8px;
-                Press { text: "New chat"; clicked => { renaming = false; root.new-chat(); box.focus(); } }
+                Press { text: "New chat"; clicked => { renamed = ""; root.new-chat(); box.focus(); } }
                 Field {
                     height: 32px;
                     name: "Search chats";
                     edited(t) => { root.search(t); }
                     text <=> look;
                 }
-                if look != "" && chats.length == 0: Text { text: "Nothing found."; color: Look.faint; font-size: 12px; }
+                if look != "" && nothing-found: Text { text: "Nothing found."; color: Look.faint; font-size: 12px; }
                 ListView {
                     for c in chats: Rectangle {
                         height: 46px;
@@ -350,8 +354,8 @@ export component Main inherits Window {
                         background: c.current || t.has-hover ? Look.hover : transparent;
                         accessible-role: button;
                         accessible-label: c.title + ", " + c.folder + (c.status == "" ? "" : ", " + c.status);
-                        accessible-action-default => { renaming = false; root.pick(c.id); }
-                        t := TouchArea { clicked => { renaming = false; root.pick(c.id); } }
+                        accessible-action-default => { renamed = ""; root.pick(c.id); }
+                        t := TouchArea { clicked => { renamed = ""; root.pick(c.id); } }
                         VerticalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
@@ -378,8 +382,8 @@ export component Main inherits Window {
                 spacing: 12px;
                 Text { text: heading; color: Look.ink; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                 Text { text: status; color: Look.faint; font-size: 12px; vertical-alignment: center; }
-                if saved && !asking && !about: Press { height: 26px; text: "Rename"; quiet: true; enabled: connected; clicked => { renaming = !renaming; } }
-                if saved && !asking && !about: Press { height: 26px; text: "Delete"; quiet: true; enabled: can-delete; clicked => { root.ask-delete(); } }
+                if saved && !asking && !about: Press { height: 26px; text: "Rename"; quiet: true; enabled: connected; clicked => { renamed = renaming ? "" : chat; } }
+                if saved && !asking && !about: Press { height: 26px; text: "Delete"; quiet: true; enabled: can-delete; clicked => { renamed = ""; root.ask-delete(); } }
             }
             if renaming && saved: HorizontalLayout {
                 padding: 8px;
@@ -391,10 +395,10 @@ export component Main inherits Window {
                     name: "New name";
                     text: heading;
                     init => { self.start(); }
-                    accepted(t) => { root.rename(t); renaming = false; box.focus(); }
-                    escaped => { renaming = false; box.focus(); }
+                    accepted(t) => { root.rename(t); renamed = ""; box.focus(); }
+                    escaped => { renamed = ""; box.focus(); }
                 }
-                Press { text: "Cancel"; quiet: true; clicked => { renaming = false; } }
+                Press { text: "Cancel"; quiet: true; clicked => { renamed = ""; } }
             }
             if deleting: Rectangle {
                 background: Look.mine;

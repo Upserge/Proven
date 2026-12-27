@@ -762,3 +762,117 @@ fn a_new_name_shows_once_it_is_saved() {
     t.answer(id, Ok(Reply::Done {}));
     assert_eq!(t.m.chat().unwrap().title(), "better");
 }
+
+fn said(entry: u64, text: &str) -> proven_link::Entry {
+    proven_link::Entry { entry, kind: proven_link::Kind::Said, at: 0, text: text.into() }
+}
+fn started(chat: u64) -> Event {
+    Event::Started {
+        folder: "/work/app".into(),
+        program: String::new(),
+        chat: Some(chat),
+        resume: None,
+        findings: vec![],
+    }
+}
+
+#[test]
+fn a_chat_that_goes_on_without_this_window_is_shown_whole() {
+    let mut t = Test { m: Model::default(), now: Instant::now(), asked: 0, event: 0 };
+    t.m.connect(1);
+    let (list, _) = t.asks();
+    // What this window hears again comes before the list.
+    t.event(9, started(5));
+    t.event(9, Event::Said { text: "new".into() });
+    t.answer(list, Ok(Reply::Chats(vec![saved(5, "five")])));
+    assert_eq!(t.m.chats.len(), 1);
+    t.m.open(5, t.now);
+    assert!(t.m.out.is_empty(), "not while Claude works in it");
+    t.event(9, Event::Text { text: "reply".into() });
+    t.event(9, Event::TurnEnded { ok: true, reason: String::new() });
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Entries { chat: 5, before: None, .. }));
+    // Something happens before the answer, so it is asked for again.
+    t.event(9, Event::Said { text: "newer".into() });
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "new")])));
+    assert!(t.m.out.is_empty() && t.items().contains(&Item::Said("newer".into())));
+    t.event(9, Event::TurnEnded { ok: false, reason: "tired".into() });
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "new"), said(3, "newer")])));
+    let expected = ["old", "new", "newer"].map(|s| Item::Said(s.into()));
+    assert_eq!(t.items()[..3], expected);
+    assert_eq!(t.items()[3..], [Item::Note("Stopped: tired".into())]);
+}
+
+#[test]
+fn nothing_can_be_lost_in_a_chat_that_is_being_deleted() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![])));
+    let delete = |t: &mut Test| {
+        t.m.ask_delete(t.now);
+        t.now += SETTLE;
+        t.m.delete(t.now);
+        t.asks().0
+    };
+    let id = delete(&mut t);
+    assert!(!t.m.say("wait"));
+    t.m.rename("x");
+    t.m.ask_delete(t.now);
+    assert!(t.m.out.is_empty() && t.m.deleting(t.now).is_none());
+    // It could not be deleted, so it can be used again.
+    t.answer(id, Err("The disk is slow."));
+    let id = delete(&mut t);
+    // Another window was faster.
+    t.answer(id, Err(GONE));
+    assert!(t.m.chats.iter().all(|c| c.saved != Some(5)));
+}
+
+#[test]
+fn a_search_typed_too_early_is_done_after_connecting() {
+    let mut t = Test { m: Model::default(), now: Instant::now(), asked: 0, event: 0 };
+    t.m.search("word");
+    assert!(!t.m.searched);
+    t.m.connect(1);
+    assert!(t.m.out.iter().any(|(r, _)| matches!(r, Request::Search { .. })));
+}
+
+#[test]
+fn a_chat_whose_start_was_missed_is_shown_once() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old")])));
+    t.m.draft("typed");
+    t.event(8, Event::Text { text: "a".into() });
+    let mut now = thread(vec![]);
+    (now.thread, now.chat) = (8, Some(5));
+    t.state(vec![now]);
+    let same: Vec<_> = t.m.chats.iter().filter(|c| c.saved == Some(5)).collect();
+    assert_eq!((same.len(), same[0].draft.as_str(), same[0].thread), (1, "typed", Some(8)));
+    assert_eq!(t.m.chat().unwrap().saved, Some(5));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "a")])));
+    assert_eq!(t.items(), [Item::Said("old".into()), Item::Said("a".into())]);
+}
+
+#[test]
+fn a_chat_continued_before_it_was_loaded_shows_nothing_twice() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Err("busy"));
+    assert!(t.m.say("more"));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Started { thread: 9, chat: Some(5) }));
+    t.asks();
+    t.event(9, started(5));
+    t.event(9, Event::Said { text: "more".into() });
+    t.event(9, Event::TurnEnded { ok: true, reason: String::new() });
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "more")])));
+    assert_eq!(t.items(), [Item::Said("old".into()), Item::Said("more".into())]);
+}

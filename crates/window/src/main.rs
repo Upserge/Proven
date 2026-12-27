@@ -388,6 +388,8 @@ impl App {
         w.set_running(c.thread.is_some());
         w.set_choosing(c.fresh());
         w.set_saved(c.saved.is_some());
+        w.set_chat(c.id.to_string().into());
+        w.set_nothing_found(m.searched && m.found.is_empty());
         w.set_can_delete(m.connected && c.may_delete());
         if w.get_folder() != c.folder.as_str() {
             w.set_folder(c.folder.as_str().into());

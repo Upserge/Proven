@@ -10,6 +10,8 @@ pub const SETTLE: Duration = Duration::from_millis(600);
 
 /// How many saved chats, or parts of one, are asked for at a time.
 pub const PAGE: u32 = 200;
+/// Stands for what is not loaded.
+const EARLIER: &str = "The earlier part of this chat is not shown yet.";
 /// More chats than this are only found by searching.
 const LISTED: u32 = 2000;
 
@@ -51,8 +53,11 @@ pub struct Chat {
     pub saved: Option<u64>,
     /// What the chat history calls it.
     name: String,
-    /// What is in it: nothing yet, for a saved chat that was not opened.
+    /// Is all of it here, or at least a way to show all of it?
     pub loaded: Loaded,
+    /// Goes up with every event, and what it was when its contents were asked for.
+    live: u64,
+    asked: u64,
     pub items: Vec<Item>,
     pub status: Status,
     /// Open cards, oldest first, and when the first of them came up.
@@ -79,6 +84,7 @@ pub struct Chat {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Loaded {
+    /// Only what happened while this window was looking is here, if anything.
     No,
     /// Asked for.
     Soon,
@@ -93,16 +99,17 @@ impl Chat {
 
     /// Not while Claude is doing something in it.
     pub fn may_delete(&self) -> bool {
-        self.saved.is_some() && !self.starting && (self.thread.is_none() || self.status == Status::Idle)
+        self.saved.is_some()
+            && !self.starting
+            && !self.doomed
+            && (self.thread.is_none() || self.status == Status::Idle)
     }
 
     /// A thread that another window started runs it.
     fn join(&mut self, thread: u64) {
         (self.thread, self.latest, self.status) = (Some(thread), Some(thread), Status::Starting);
-        if self.loaded != Loaded::Yes {
-            // What is saved would now overlap with what happens.
-            self.loaded = Loaded::Yes;
-            self.note("The earlier part of this chat is not shown.");
+        if self.loaded != Loaded::Yes && self.items.is_empty() {
+            self.note(EARLIER);
         }
     }
 
@@ -180,6 +187,8 @@ pub struct Model {
     pub out: Vec<(Request, Why)>,
     /// What the person looks for, and what was found. Only the newest words are looked for.
     pub words: String,
+    /// `found` is the answer to `words`.
+    pub searched: bool,
     pub found: Vec<Found>,
     /// The chat that the person may want to delete, and since when they are asked.
     deleting: Option<(u64, Instant)>,
@@ -200,6 +209,7 @@ impl Model {
             self.another();
         }
         self.ask_chats(0);
+        self.look_for();
     }
 
     fn ask_chats(&mut self, skip: u32) {
@@ -254,6 +264,8 @@ impl Model {
             saved: None,
             name: String::new(),
             loaded: Loaded::Yes,
+            live: 0,
+            asked: 0,
             items: vec![],
             status: Status::Starting,
             cards: vec![],
@@ -292,11 +304,16 @@ impl Model {
         self.load();
     }
 
-    /// Asks for what is in the selected chat, if that is not here yet.
+    /// Asks for what is in the selected chat, if that is not here yet. It replaces what is here, so this
+    /// waits until Claude does nothing in it.
     fn load(&mut self) {
         let Some(c) = self.selected.filter(|_| self.connected).and_then(|id| self.get(id)) else { return };
-        if let (Some(chat), Loaded::No) = (c.saved, c.loaded) {
+        let quiet = !c.starting
+            && !c.doomed
+            && (c.thread.is_none() || (c.status == Status::Idle && c.cards.is_empty()));
+        if let (Some(chat), Loaded::No, true) = (c.saved, c.loaded, quiet) {
             c.loaded = Loaded::Soon;
+            c.asked = c.live;
             let id = c.id;
             self.out.push((Request::Entries { chat, before: None, most: PAGE }, Why::Entries(id, None)));
         }
@@ -330,6 +347,7 @@ impl Model {
 
     pub fn search(&mut self, words: &str) {
         words.trim().clone_into(&mut self.words);
+        self.searched = false;
         if self.words.is_empty() {
             self.found.clear();
         }
@@ -350,7 +368,7 @@ impl Model {
 
     pub fn rename(&mut self, title: &str) {
         let title = title.trim();
-        if let Some((id, chat)) = self.chat().and_then(|c| Some((c.id, c.saved?))) {
+        if let Some((id, chat)) = self.chat().filter(|c| !c.doomed).and_then(|c| Some((c.id, c.saved?))) {
             if self.connected && !title.is_empty() {
                 let request = Request::RenameChat { chat, title: title.to_owned() };
                 self.out.push((request, Why::Rename(id, title.to_owned())));
@@ -379,10 +397,11 @@ impl Model {
         }
         self.deleting = None;
         let Some(c) = self.selected.and_then(|id| self.get(id)).filter(|c| c.may_delete()) else { return };
+        // Until the answer is here, nothing else can be done with it.
+        c.doomed = true;
         let (id, thread) = (c.id, c.thread);
         if let Some(thread) = thread {
             // Claude waits for the next message in it, so it has to end first.
-            c.doomed = true;
             self.out.push((Request::End { thread }, Why::End(id)));
         } else {
             self.delete_now(id);
@@ -391,7 +410,6 @@ impl Model {
 
     fn delete_now(&mut self, id: u64) {
         let Some(c) = self.get(id) else { return };
-        c.doomed = false;
         if let Some(chat) = c.saved {
             self.out.push((Request::DeleteChat { chat }, Why::Delete(id)));
         }
@@ -433,7 +451,7 @@ impl Model {
             self.out.push((request, Why::Say(id, text.to_owned())));
             return true;
         }
-        if c.starting || c.doomed || c.loaded == Loaded::Soon {
+        if c.starting || c.doomed || (c.loaded == Loaded::Soon && c.items.is_empty()) {
             return false;
         }
         if c.folder.trim().is_empty() {
@@ -572,6 +590,10 @@ impl Model {
                 let Some(why) = self.waiting.remove(&id) else { return };
                 match result {
                     Ok(reply) => self.answered(why, reply, now),
+                    // Someone else was faster, or nothing was ever said in it.
+                    Err(e) if e == GONE && matches!(why, Why::Delete(_)) => {
+                        self.answered(why, Reply::Deleted { left: vec![] }, now);
+                    }
                     Err(e) => self.failed(why, e),
                 }
             }
@@ -601,6 +623,9 @@ impl Model {
         for c in self.chats.iter_mut().filter(|c| c.thread.is_some()) {
             c.version += 1;
             c.over = true;
+            if c.saved.is_some() {
+                c.loaded = Loaded::No;
+            }
             c.note("Some of what happened here is not shown, because this window fell behind.");
         }
     }
@@ -622,6 +647,7 @@ impl Model {
                 if let Some(c) = self.get(id) {
                     c.saved = chat.or(c.saved);
                 }
+                self.only(id);
             }
             (Why::Chats(skip), Reply::Chats(chats)) => {
                 let more = chats.len() as u32 >= PAGE && skip + PAGE < LISTED;
@@ -636,7 +662,7 @@ impl Model {
             }
             (Why::Search(words), Reply::Found(found)) => {
                 if self.words == words {
-                    self.found = found;
+                    (self.found, self.searched) = (found, true);
                 } else {
                     self.look_for();
                 }
@@ -671,10 +697,24 @@ impl Model {
     fn entries(&mut self, id: u64, before: Option<u64>, entries: Vec<proven_link::Entry>) {
         use proven_link::Kind;
         let Some(c) = self.get(id).filter(|c| c.loaded == Loaded::Soon) else { return };
-        c.loaded = Loaded::Yes;
-        if before.is_some() && matches!(c.items.first(), Some(Item::Earlier(_))) {
-            c.items.remove(0);
+        let mut kept = Vec::new();
+        if before.is_some() {
+            if matches!(c.items.first(), Some(Item::Earlier(_))) {
+                c.items.remove(0);
+            }
+        } else if c.live != c.asked {
+            // Something happened since, which may or may not be in this answer.
+            c.loaded = Loaded::No;
+            return self.load();
+        } else {
+            // Notes are not saved. Those at the end say how things are now.
+            let end = c.items.iter().rposition(|i| !matches!(i, Item::Note(_))).map_or(0, |i| i + 1);
+            kept = c.items.split_off(end);
+            kept.retain(|i| *i != Item::Note(EARLIER.into()));
+            c.items.clear();
+            c.over = true;
         }
+        c.loaded = Loaded::Yes;
         let first = entries.first().map(|e| e.entry).filter(|_| entries.len() as u32 >= PAGE);
         let old = entries.into_iter().map(|e| {
             let tool = |allowed| {
@@ -691,6 +731,7 @@ impl Model {
             }
         });
         c.items.splice(0..0, first.map(Item::Earlier).into_iter().chain(old).collect::<Vec<_>>());
+        c.items.extend(kept);
     }
 
     fn start(&mut self, id: u64) {
@@ -758,12 +799,12 @@ impl Model {
                     self.look_for();
                 }
             }
-            Why::End(id) => {
+            Why::End(id) | Why::Delete(id) => {
                 if let Some(c) = self.get(id) {
                     c.doomed = false;
                 }
             }
-            Why::Answer(_) | Why::Other | Why::Chats(_) | Why::Rename(..) | Why::Delete(_) => {}
+            Why::Answer(_) | Why::Other | Why::Chats(_) | Why::Rename(..) => {}
         }
         self.problem = Some(problem);
     }
@@ -779,22 +820,25 @@ impl Model {
                         c.join(thread);
                         c.id
                     }
-                    None => self.add(String::new(), Some(thread), now),
+                    None => self.beginning_unknown(thread, now),
                 }
             }
             _ => {
-                let id = self.add(String::new(), Some(thread), now);
+                let id = self.beginning_unknown(thread, now);
                 if let Some(c) = self.get(id) {
-                    c.note("The earlier part of this chat is not shown.");
+                    c.note(EARLIER);
                 }
                 id
             }
         });
+        let ended = matches!(e, Event::TurnEnded { .. } | Event::Ended { .. });
         let Some(c) = self.get(id) else { return };
+        c.live += 1;
         match e {
             Event::Started { folder, chat, .. } => {
                 c.folder = folder;
                 c.saved = chat.or(c.saved);
+                self.only(id);
             }
             Event::Ready {} => {
                 if c.status == Status::Starting {
@@ -874,6 +918,39 @@ impl Model {
                 }
             }
         }
+        if ended {
+            self.load();
+        }
+    }
+
+    /// Adds a chat that another window began. More may have been said in it than this window will hear.
+    fn beginning_unknown(&mut self, thread: u64, now: Instant) -> u64 {
+        let id = self.add(String::new(), Some(thread), now);
+        if let Some(c) = self.get(id) {
+            c.loaded = Loaded::No;
+        }
+        id
+    }
+
+    /// One saved chat is shown once. It can be there twice when its start was missed.
+    fn only(&mut self, id: u64) {
+        let Some(saved) = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved) else { return };
+        let other = |c: &Chat| c.id != id && c.saved == Some(saved) && c.thread.is_none() && !c.starting;
+        while let Some(at) = self.chats.iter().position(other) {
+            let old = self.chats.remove(at);
+            if self.selected == Some(old.id) {
+                self.selected = Some(id);
+            }
+            if let Some(c) = self.get(id) {
+                c.loaded = Loaded::No;
+                c.name = old.name;
+                if !old.draft.is_empty() {
+                    c.given_back += 1;
+                    c.draft =
+                        if c.draft.is_empty() { old.draft } else { format!("{}\n{}", old.draft, c.draft) };
+                }
+            }
+        }
     }
 
     /// The background process always knows better than what the events added up to.
@@ -887,12 +964,14 @@ impl Model {
         self.stopped = s.stopped;
         self.trusted = s.trusted;
         self.trouble = s.trouble;
+        let mut ended = Vec::new();
         for c in &mut self.chats {
             if c.thread.is_some_and(|t| !s.threads.iter().any(|x| x.thread == t)) {
                 c.version += 1;
-                // Its end was missed. The person can ask again.
-                c.doomed = false;
                 c.stopped();
+                if c.doomed {
+                    ended.push(c.id);
+                }
                 c.note("Claude is no longer running here. Say something to continue.");
             }
         }
@@ -906,7 +985,7 @@ impl Model {
             let id = match here {
                 Some(at) => self.chats[at].id,
                 None => {
-                    let id = self.add(t.folder.clone(), Some(t.thread), now);
+                    let id = self.beginning_unknown(t.thread, now);
                     if let Some(c) = self.get(id) {
                         c.note("This chat was already running. What came before is not shown.");
                     }
@@ -916,6 +995,8 @@ impl Model {
             let Some(c) = self.get(id) else { continue };
             (c.folder, c.status) = (t.folder, t.status);
             c.saved = t.chat.or(c.saved);
+            self.only(id);
+            let Some(c) = self.get(id) else { continue };
             if c.cards.first() != t.cards.first() {
                 c.since = now;
             }
@@ -935,6 +1016,8 @@ impl Model {
         if self.selected.is_none() {
             self.selected = self.chats.last().map(|c| c.id);
         }
+        ended.into_iter().for_each(|id| self.delete_now(id));
+        self.load();
     }
 }
 

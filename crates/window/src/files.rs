@@ -8,9 +8,10 @@ const MOST: usize = 50_000;
 /// Folders that are full of files nobody wrote.
 const SKIP: [&str; 7] = [".git", ".hg", ".svn", "node_modules", "target", ".venv", "__pycache__"];
 
-/// Can this file be named in a message? A quotation mark or a new line would end its name.
+/// Can this file be named in a message? A quotation mark or a new line would end its name, and `claude`
+/// takes "#" for the beginning of a line number and then finds no such file.
 pub fn may_attach(path: &str) -> bool {
-    !path.is_empty() && !path.contains(['"', '\n', '\r'])
+    !path.is_empty() && !path.contains(['"', '#', '\n', '\r'])
 }
 
 /// What the person sees for a file. A pasted picture is only called by the time it was pasted at.
@@ -67,9 +68,12 @@ pub fn names(folder: &Path) -> Vec<String> {
     all
 }
 
-/// The word that begins with "@" just before the cursor: where it begins, and what follows the "@".
+/// The word that begins with "@" and ends at the cursor: where it begins, and what follows the "@".
 pub fn asked(text: &str, cursor: usize) -> Option<(usize, &str)> {
-    let before = text.get(..cursor)?;
+    let (before, after) = text.split_at_checked(cursor)?;
+    if after.chars().next().is_some_and(|c| !c.is_whitespace()) {
+        return None;
+    }
     let at = before.rfind('@')?;
     let word = &before[at + 1..];
     let begins = before[..at].chars().next_back().is_none_or(char::is_whitespace);
@@ -104,7 +108,9 @@ pub fn fitting<'a>(names: &'a [String], word: &str, most: usize) -> Vec<&'a str>
 /// Puts the file in the place of the word. Returns the new text and where the cursor goes.
 pub fn put(text: &str, cursor: usize, file: &str) -> Option<(String, usize)> {
     let (at, _) = asked(text, cursor)?;
-    let name = if file.contains(char::is_whitespace) { format!("@\"{file}\" ") } else { format!("@{file} ") };
+    // `claude` does not find every name without the quotation marks.
+    let simple = file.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
+    let name = if simple { format!("@{file} ") } else { format!("@\"{file}\" ") };
     let rest = text[cursor..].strip_prefix(' ').unwrap_or(&text[cursor..]);
     Some((format!("{}{name}{rest}", &text[..at]), at + name.len()))
 }

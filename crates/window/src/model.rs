@@ -161,6 +161,12 @@ impl Chat {
         }
     }
 
+    /// Files that go with what was not sent yet.
+    pub fn unsent(&self) -> Vec<String> {
+        let first = self.first.iter().flat_map(|f| files::split(f).1).map(str::to_owned);
+        self.files.iter().cloned().chain(first).collect()
+    }
+
     /// The message box is empty again.
     fn sent(&mut self) {
         self.draft.clear();
@@ -238,6 +244,8 @@ pub struct Model {
     pub connected: bool,
     /// Requests to send now.
     pub out: Vec<(Request, Why)>,
+    /// Files that went with something that will never be sent.
+    pub forgotten: Vec<String>,
     /// What the person looks for, and what was found. Only the newest words are looked for.
     pub words: String,
     /// `found` is the answer to `words`.
@@ -964,7 +972,10 @@ impl Model {
     fn remove(&mut self, id: u64, now: Instant) {
         let saved = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved);
         self.found.retain(|f| Some(f.chat.chat) != saved);
-        self.chats.retain(|c| c.id != id);
+        if let Some(at) = self.chats.iter().position(|c| c.id == id) {
+            let c = self.chats.remove(at);
+            self.forgotten.extend(c.unsent());
+        }
         if self.selected == Some(id) {
             self.selected = None;
             self.new_chat(now);

@@ -1165,3 +1165,29 @@ fn deleting_a_chat_deletes_its_pasted_pictures() {
     w.ask(Request::DeleteChat { chat }).unwrap();
     assert_eq!(files.map(|f| f.exists()), [false, true, true, true, true]);
 }
+
+/// Another program may have the picture open. A folder in its place cannot be deleted as a file either.
+#[test]
+fn a_pasted_picture_that_is_in_use_is_deleted_later() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let t = w.start(&p);
+    let picture = p.home.join(proven_link::PICTURES).join("1.png");
+    std::fs::create_dir_all(&picture).unwrap();
+    w.turn(t, &format!("@\"{}\"", picture.display()));
+    w.close(t);
+    let chat = w.chats()[0].chat;
+    let Ok(Reply::Deleted { left }) = w.ask(Request::DeleteChat { chat }) else { panic!("no answer") };
+    assert!(left.iter().any(|l| l.contains("1.png")), "{left:?}");
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    std::fs::remove_dir(&picture).unwrap();
+    std::fs::write(&picture, "x").unwrap();
+    let _e = p.engine();
+    let until = Instant::now() + PATIENCE;
+    while picture.exists() {
+        assert!(Instant::now() < until, "it is still there");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

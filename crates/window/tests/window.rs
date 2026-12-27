@@ -1649,6 +1649,23 @@ fn files_go_with_a_message_and_come_back_with_it() {
     let c = t.m.chat().unwrap();
     assert_eq!((c.draft.as_str(), &c.files[..]), ("look", &[file("/x/a b.png")][..]), "given back");
 
+    // It was not sent, so it is known at every moment until the chat goes.
+    assert!(t.m.say("look"));
+    assert_eq!(t.m.chat().unwrap().unsent(), ["/x/a b.png"]);
+
+    let mut t = with_saved();
+    t.m.open(3, t.now);
+    let (ask, _) = t.asks();
+    t.answer(ask, Ok(Reply::Entries(vec![said(1, "hi")])));
+    let id = t.m.selected.unwrap();
+    t.m.attach(id, vec![file("/x/p")]);
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    let (ask, _) = t.asks();
+    t.answer(ask, Ok(Reply::Deleted { left: vec![] }));
+    assert_eq!(t.m.forgotten, ["/x/p"]);
+
     let mut t = Test::running();
     let id = t.m.selected.unwrap();
     t.m.attach(id, vec![file("/x/c")]);

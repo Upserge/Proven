@@ -460,10 +460,11 @@ impl App {
         let count = files.len();
         let named: Vec<_> = files.into_iter().filter_map(|f| f.into_os_string().into_string().ok()).collect();
         let all = named.len() == count;
+        named.iter().filter(|f| !files::may_attach(f)).for_each(|f| forget_picture(f));
         {
             let mut m = self.model.borrow_mut();
             if !(m.attach(id, named) && all) {
-                m.problem = Some("This file cannot be added, because of a sign in its name.".into());
+                m.problem = Some("Claude cannot read a file with a # or a quotation mark in its name, or in the name of a folder it is in. Move or rename it first.".into());
             }
         }
         self.refresh();
@@ -531,7 +532,8 @@ impl App {
         // They were in front of a request, which has only just come up again.
         if names.is_empty() && w.get_names().row_count() > 0 {
             self.model.borrow_mut().uncovered(Instant::now());
-            self.refresh();
+            w.set_names(ModelRc::default());
+            return self.refresh();
         }
         same_or_set(&w.get_names(), names, |v| w.set_names(v));
     }
@@ -567,7 +569,7 @@ impl App {
     /// The window is gone. What the person confirmed is still carried out.
     fn finish(&self) {
         // Pictures that were pasted and never sent.
-        self.model.borrow().chats.iter().flat_map(|c| &c.files).for_each(|f| forget_picture(f));
+        self.model.borrow().chats.iter().flat_map(Chat::unsent).for_each(|f| forget_picture(&f));
         let until = Instant::now() + Duration::from_secs(10);
         self.post();
         while self.sender.borrow().is_some() && self.model.borrow().busy_deleting() {
@@ -638,6 +640,8 @@ impl App {
 
     fn refresh(self: &Rc<Self>) {
         self.post();
+        let forgotten = std::mem::take(&mut self.model.borrow_mut().forgotten);
+        forgotten.iter().for_each(|f| forget_picture(f));
         self.drawn.set(Instant::now());
         let Some(w) = self.window.upgrade() else { return };
         let m = self.model.borrow();
@@ -791,9 +795,11 @@ impl App {
             w.set_draft(c.draft.as_str().into());
             // Names belong to what was being typed. The box says so again when something is.
             self.names.borrow_mut().text.clear();
-            same_or_set(&w.get_names(), vec![], |v| w.set_names(v));
         }
         drop(m);
+        if given_back {
+            self.show_names(&w, vec![]);
+        }
         if changed && self.follow.get() {
             self.to_end();
         }

@@ -13,7 +13,7 @@ fn what_is_joined_can_be_taken_apart() {
         }
     }
     assert_eq!(join("look", &some[..1]), "look\n\n@\"C:\\my files\\a b.txt\"");
-    assert!(!may_attach("a\"b") && !may_attach("a\nb") && !may_attach(""));
+    assert!(!may_attach("a\"b") && !may_attach("a\nb") && !may_attach("") && !may_attach(r"C:\C#\a.cs"));
 }
 
 #[test]
@@ -25,7 +25,8 @@ fn a_pasted_picture_is_not_shown_by_its_number() {
 #[test]
 fn files_are_found_by_what_follows_the_sign() {
     assert_eq!(asked("see @ma", 7), Some((4, "ma")));
-    assert_eq!(asked("see @ma", 5), Some((4, "")));
+    assert_eq!(asked("see @ma", 5), None, "in the middle of a word that is there already");
+    assert_eq!(asked("see @ now", 5), Some((4, "")));
     assert_eq!(asked("me@home", 7), None, "an address");
     assert_eq!(asked("@a b", 4), None);
     assert_eq!(asked("é@", 1), None, "not between two letters");
@@ -34,6 +35,7 @@ fn files_are_found_by_what_follows_the_sign() {
     assert_eq!(fitting(&all, "src\\m", 9), ["src/main.rs"]);
     assert_eq!(fitting(&all, "", 2), ["README.md", "main/x.rs"]);
     assert_eq!(put("see @ma now", 7, "src/main.rs"), Some(("see @src/main.rs now".into(), 17)));
+    assert_eq!(put("@", 1, "a(1).txt"), Some(("@\"a(1).txt\" ".into(), 12)));
     assert_eq!(put("@", 1, "a b.txt"), Some(("@\"a b.txt\" ".into(), 11)));
 }
 

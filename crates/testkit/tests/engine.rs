@@ -736,6 +736,7 @@ fn a_chat_that_may_have_read_something_unseen_does_not_share_at_once() {
         ("see @\\\\server\\share\\a.txt", true),
         ("see (@tracker:issue/1)", true),
         ("/news today", true),
+        ("/apps/web:deploy", true),
         ("see @tracker:issue/1", true),
     ] {
         let t = w.try_start(&folder, None).unwrap();
@@ -752,7 +753,8 @@ fn a_chat_that_may_have_read_something_unseen_does_not_share_at_once() {
         said(&proven_harness::protocol::message_id(1, 1), ""),
         said("x", r#","isMeta":true"#),
         said("x", r#","message":{"content":[{"type":"tool_result"}]}"#),
-        said("x", r#","message":{"content":"<command-name>/context</command-name>"}"#),
+        said("x", r#","message":{"content":"<command-name>/context</command-name>\n <command-message>"}"#),
+        said("x", r#","origin":{"kind":"task-notification"}"#),
     ]
     .concat();
     std::fs::write(&transcript, &own).unwrap();

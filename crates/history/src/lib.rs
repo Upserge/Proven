@@ -466,12 +466,12 @@ impl History {
         Ok(id.map(|id| ChatId(id as u64)))
     }
 
-    /// The first and the last thread that ran this chat.
+    /// The first thread that ran this chat, and how many did.
     pub fn threads(&self, id: ChatId) -> Result<Option<(u64, u64)>> {
-        let q = "SELECT min(id), max(id) FROM threads WHERE chat = ?";
-        let (first, last): (Option<i64>, Option<i64>) =
+        let q = "SELECT min(id), count(*) FROM threads WHERE chat = ?";
+        let (first, runs): (Option<i64>, i64) =
             self.db.query_row(q, [id.0 as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(first.zip(last).map(|(first, last)| (first as u64, last as u64)))
+        Ok(first.map(|first| (first as u64, runs as u64)))
     }
 
     /// Is every message in the transcripts of this chat one that `known` knows? It is given the ID and the

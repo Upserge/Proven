@@ -127,7 +127,7 @@ impl Claude {
 }
 
 /// See `History::only_known`. Only looks at what was typed or sent to `claude`, not at what it writes there
-/// itself: results of tools, summaries, and notes about commands and interruptions.
+/// itself: results of tools, summaries, and notes about commands, background commands and interruptions.
 pub(crate) fn only_known(transcript: &Path, known: &dyn Fn(&str, &str) -> bool) -> Result<bool> {
     let mut file = BufReader::new(std::fs::File::open(transcript).map_err(at(transcript))?);
     let mut line = Vec::new();
@@ -139,6 +139,9 @@ pub(crate) fn only_known(transcript: &Path, known: &dyn Fn(&str, &str) -> bool) 
         // `claude` cannot read a broken line either.
         let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
         if v["type"] != "user" || v["isMeta"] == true || v["isCompactSummary"] == true {
+            continue;
+        }
+        if v["origin"]["kind"] == "task-notification" {
             continue;
         }
         let content = &v["message"]["content"];

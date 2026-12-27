@@ -90,6 +90,8 @@ struct Thread {
     notes: Option<proven_memory::Update>,
     /// Messages that it may not have read yet.
     unread: u32,
+    /// How many threads have run its chat, with this one.
+    run: u64,
     ready: bool,
     working: bool,
     cards: Vec<Card>,
@@ -550,7 +552,7 @@ impl Engine {
         let answer = self.prepare(thread, chat, folder, &mut held).and_then(|mut from| {
             self.join_notes(thread, folder, &mut from);
             let new = from.chat.filter(|_| from.new);
-            let member = from.member;
+            let (member, run) = (from.member, from.runs + 1);
             let started = self.launch(thread, folder, from, model, &mut held);
             if let (Ok(_), Some(chat)) = (&started, member) {
                 // Only now, because a change made before the thread was there would have missed it.
@@ -563,7 +565,7 @@ impl Engine {
                     new.map_or(Ok(()), |c| h.delete(ChatId(c)).map(drop))
                 });
                 if let (Some(member), None) = (member, new) {
-                    self.notes.closed(member, thread);
+                    self.notes.closed(member, run);
                 }
             }
             started
@@ -577,10 +579,9 @@ impl Engine {
     fn join_notes(&self, thread: u64, folder: &str, from: &mut From) {
         let joined = self.tools.write().map_err(|e| format!("claude cannot be told of them: {e}"));
         let joined = joined.and_then(|()| {
-            let (first, last) = from.threads.unzip();
             let past = Past {
-                first: first.unwrap_or(thread),
-                last,
+                first: from.first.unwrap_or(thread),
+                runs: from.runs,
                 others: from.others,
                 forgotten: from.tell.is_some(),
             };
@@ -624,7 +625,8 @@ impl Engine {
             Reopen::Resume(r) => (Some(r), None),
             Reopen::Recover(t) => (None, Some(t)),
         };
-        Ok(From { chat: Some(chat), resume, tell, threads, others, ..From::default() })
+        let (first, runs) = threads.map_or((None, 0), |(first, runs)| (Some(first), runs));
+        Ok(From { chat: Some(chat), resume, tell, first, runs, others, ..From::default() })
     }
 
     fn delete(&self, chat: u64) -> Answer {
@@ -756,6 +758,7 @@ impl Engine {
             member: from.member,
             notes: None,
             unread: 0,
+            run: from.runs + 1,
             ready: false,
             working: false,
             cards: vec![],
@@ -961,7 +964,7 @@ impl Engine {
                 }
                 // Everything it did has been passed on by now.
                 if let Some(member) = t.member {
-                    self.notes.closed(member, thread);
+                    self.notes.closed(member, t.run);
                 }
                 all.ended(thread, code);
                 return;
@@ -1028,8 +1031,10 @@ struct From {
     resume: Option<String>,
     /// Said to `claude` first, when there is nothing to resume.
     tell: Option<String>,
-    /// The first and the last thread that ran it before.
-    threads: Option<(u64, u64)>,
+    /// The first thread that ran it.
+    first: Option<u64>,
+    /// How many threads ran it before.
+    runs: u64,
     /// Something was said to it outside this app, or that is not known.
     others: bool,
     /// Its name in the project's notes.

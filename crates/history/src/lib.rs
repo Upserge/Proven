@@ -9,8 +9,9 @@ mod files;
 mod store;
 pub use claude::Claude;
 use claude::Session;
+use proven_core::history::{self as rules, Action, DeletePermit, Event as Ask, SavePermit};
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -150,6 +151,7 @@ const TITLE: usize = 80;
 const RECOVER: usize = 60_000;
 
 struct Running {
+    thread: u64,
     chat: i64,
     /// The session, the version of `claude` and the time, until they are saved.
     session: Option<(Session, String, i64)>,
@@ -184,13 +186,18 @@ impl Running {
     }
 
     /// Saves everything or nothing. After a failure it all stays here for the next try.
-    fn save(&mut self, db: &Connection) -> Result<()> {
-        let done = self.write(db);
+    fn save(&mut self, db: &Connection, rules: &mut Option<rules::History>) -> Result<()> {
+        let done = match decide(rules, Ask::Save { chat: self.chat as u64, thread: self.thread }) {
+            Action::Save(permit) => self.write(db, permit),
+            _ => Err(Error("This thread is not running this chat, so nothing can be saved.".into())),
+        };
         self.saved = Instant::now(); // Also after a failure, so that not every piece tries again.
         done
     }
 
-    fn write(&mut self, db: &Connection) -> Result<()> {
+    /// The only place that adds to a chat. It uses up a permit, which only the proven core can make.
+    fn write(&mut self, db: &Connection, permit: SavePermit) -> Result<()> {
+        let chat = permit.chat() as i64;
         let mut known = true;
         if self.session.is_some() || self.items.iter().any(|i| i.unsaved) {
             let t = db.unchecked_transaction()?;
@@ -199,7 +206,7 @@ impl Running {
                        SELECT ?1, id, ?3, ?4, folder FROM chats WHERE id = ?2
                      ON CONFLICT (id) DO UPDATE SET version = ?3, used = ?4, folder = excluded.folder
                        WHERE chat = ?2";
-                known = t.execute(q, (s.id(), self.chat, version, at))? > 0;
+                known = t.execute(q, (s.id(), chat, version, at))? > 0;
             }
             let mut ids = Vec::new();
             for i in &self.items {
@@ -215,13 +222,13 @@ impl Running {
                     None => {
                         t.execute(
                             "INSERT INTO entries (chat, at, kind, text) VALUES (?, ?, ?, ?)",
-                            (self.chat, i.at, i.kind.number(), &i.text),
+                            (chat, i.at, i.kind.number(), &i.text),
                         )?;
                         let id = t.last_insert_rowid();
-                        t.execute("UPDATE chats SET changed = ? WHERE id = ?", (i.at, self.chat))?;
+                        t.execute("UPDATE chats SET changed = ? WHERE id = ?", (i.at, chat))?;
                         if i.kind == Kind::Said {
                             let q = "UPDATE chats SET title = ? WHERE id = ? AND title = ''";
-                            t.execute(q, (title(&i.text), self.chat))?;
+                            t.execute(q, (title(&i.text), chat))?;
                         }
                         id
                     }
@@ -251,6 +258,18 @@ pub struct History {
     folder: PathBuf,
     claude: Claude,
     running: HashMap<u64, Running>,
+    /// `None` only while a decision is being made. If that were ever interrupted, every later decision
+    /// comes out as a refusal.
+    rules: Option<rules::History>,
+    /// Chats that the core let go but the database could not delete. `catch_up` tries again.
+    unfinished: Vec<i64>,
+}
+
+fn decide(rules: &mut Option<rules::History>, ask: Ask) -> Action {
+    let Some(h) = rules.take() else { return Action::Refuse };
+    let (h, action) = rules::step(h, ask);
+    *rules = Some(h);
+    action
 }
 
 fn now() -> i64 {
@@ -303,7 +322,14 @@ impl History {
             let mut o = std::fs::OpenOptions::new();
             o.append(true).create(true).mode(0o600).open(&path).map_err(at(&path))?;
         }
-        Ok(Self { db: store::open(&path)?, folder, claude, running: HashMap::new() })
+        Ok(Self {
+            db: store::open(&path)?,
+            folder,
+            claude,
+            running: HashMap::new(),
+            rules: Some(rules::new()),
+            unfinished: Vec::new(),
+        })
     }
 
     /// A thread started, for an earlier chat or a new one.
@@ -329,9 +355,16 @@ impl History {
             }
         };
         t.execute("INSERT INTO threads (id, chat) VALUES (?, ?)", (thread as i64, id))?;
-        t.commit()?;
+        match decide(&mut self.rules, Ask::Begin { chat: id as u64, thread }) {
+            Action::Nothing => {}
+            _ => return Err(Error("This chat is still running, or it was deleted.".into())),
+        }
+        if let Err(e) = t.commit() {
+            decide(&mut self.rules, Ask::End { chat: id as u64, thread });
+            return Err(e.into());
+        }
         let (items, saved) = (Vec::new(), Instant::now());
-        let r = Running { chat: id, session: None, items, open: false, saved, ended: false };
+        let r = Running { thread, chat: id, session: None, items, open: false, saved, ended: false };
         self.running.insert(thread, r);
         Ok(ChatId(id as u64))
     }
@@ -354,7 +387,7 @@ impl History {
                     None => r.add(Kind::Reply, piece.to_owned(), None),
                 }
                 r.open = true;
-                return if r.saved.elapsed() >= WAIT { r.save(&self.db) } else { Ok(()) };
+                return if r.saved.elapsed() >= WAIT { r.save(&self.db, &mut self.rules) } else { Ok(()) };
             }
             Event::Said(s) => r.add(Kind::Said, s.to_owned(), None),
             Event::Tool { card, name, details } => {
@@ -374,12 +407,12 @@ impl History {
             Event::TurnEnded => {}
             Event::Ended => r.ended = true,
         }
-        let saved = r.save(&self.db);
+        let saved = r.save(&self.db, &mut self.rules);
         match e {
             Event::TurnEnded => other = self.keep_transcripts(chat),
             Event::Ended => {
                 if saved.is_ok() {
-                    self.running.remove(&thread);
+                    self.finish(thread);
                 }
                 other = self.keep_transcripts(chat).and_then(|()| files::remove(&self.working(chat)));
             }
@@ -391,13 +424,23 @@ impl History {
     /// Saves what is still only in memory. Call it when nothing has happened for a moment.
     pub fn flush(&mut self) -> Result<()> {
         let mut all = Ok(());
-        self.running.retain(|_, r| {
-            let saved = r.save(&self.db);
-            let keep = saved.is_err() || !r.ended;
-            all = std::mem::replace(&mut all, Ok(())).and(saved);
-            keep
-        });
+        let mut finished = Vec::new();
+        for (thread, r) in &mut self.running {
+            let saved = r.save(&self.db, &mut self.rules);
+            if saved.is_ok() && r.ended {
+                finished.push(*thread);
+            }
+            all = all.and(saved);
+        }
+        finished.into_iter().for_each(|thread| self.finish(thread));
         all
+    }
+
+    /// `claude` has exited and everything it did is saved.
+    fn finish(&mut self, thread: u64) {
+        if let Some(r) = self.running.remove(&thread) {
+            decide(&mut self.rules, Ask::End { chat: r.chat as u64, thread });
+        }
     }
 
     /// Chats, most recently used first.
@@ -576,15 +619,11 @@ impl History {
     /// The text is gone from the history at once. A file that is in use is reported and tried again later.
     pub fn delete(&mut self, id: ChatId) -> Result<Deleted> {
         let id = id.0 as i64;
-        self.at_rest(id)?;
-        let t = self.db.transaction()?;
-        let known = t.execute("UPDATE chats SET title = '', folder = '', deleted = 1 WHERE id = ?", [id])?;
-        if known == 0 {
+        let known: bool = self.db.query_row("SELECT count(*) FROM chats WHERE id = ?", [id], |r| r.get(0))?;
+        if !known {
             return Err(gone());
         }
-        t.execute("DELETE FROM entries WHERE chat = ?", [id])?;
-        t.execute("UPDATE sessions SET folder = '' WHERE chat = ?", [id])?;
-        t.commit()?;
+        self.at_rest(id)?;
         self.erase(id)
     }
 
@@ -596,8 +635,10 @@ impl History {
             let ids = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
             Ok(ids)
         };
-        let (deleted, kept) =
+        let (mut deleted, mut kept) =
             (ids("SELECT id FROM chats WHERE deleted")?, ids("SELECT id FROM chats WHERE NOT deleted")?);
+        kept.retain(|id| !self.unfinished.contains(id));
+        deleted.extend(&self.unfinished);
         let mut problems = Vec::new();
         for id in deleted {
             problems.extend(self.erase(id).map_or_else(|e| vec![e.0], |d| d.left));
@@ -608,8 +649,24 @@ impl History {
         Ok(problems)
     }
 
-    /// Removes the files of a chat marked as deleted, and then the last trace of it.
+    /// The person asked to delete this chat, now or before the app was closed.
     fn erase(&mut self, chat: i64) -> Result<Deleted> {
+        // Waits for its turn to write first, because the core never takes a deletion back.
+        let t = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Action::Delete(permit) = decide(&mut self.rules, Ask::UserDelete { chat: chat as u64 }) else {
+            return Err(Error("This chat is still running.".into()));
+        };
+        self.unfinished.retain(|c| *c != chat);
+        if let Err(e) = wipe(t, &permit) {
+            self.unfinished.push(chat);
+            return Err(e);
+        }
+        self.remove_files(permit)
+    }
+
+    /// Removes the files of a chat whose text is gone, and then the last trace of it.
+    fn remove_files(&mut self, permit: DeletePermit) -> Result<Deleted> {
+        let chat = permit.chat() as i64;
         let mut left = Vec::new();
         let mut paths = vec![self.kept(chat), self.working(chat)];
         for s in self.sessions(chat)? {
@@ -639,10 +696,12 @@ impl History {
     /// Nothing is running this chat, and everything that happened in it is saved.
     fn at_rest(&mut self, chat: i64) -> Result<()> {
         self.not_running(chat)?;
+        let mut finished = Vec::new();
         for r in self.running.values_mut().filter(|r| r.chat == chat) {
-            r.save(&self.db)?;
+            r.save(&self.db, &mut self.rules)?;
+            finished.push(r.thread);
         }
-        self.running.retain(|_, r| r.chat != chat);
+        finished.into_iter().for_each(|thread| self.finish(thread));
         Ok(())
     }
 
@@ -690,23 +749,40 @@ impl History {
     }
 }
 
+/// The only place that deletes the text of a chat. The permit can only come from the proven core.
+fn wipe(t: Transaction, permit: &DeletePermit) -> Result<()> {
+    let chat = permit.chat() as i64;
+    t.execute("UPDATE chats SET title = '', folder = '', deleted = 1 WHERE id = ?", [chat])?;
+    t.execute("DELETE FROM entries WHERE chat = ?", [chat])?;
+    t.execute("UPDATE sessions SET folder = '' WHERE chat = ?", [chat])?;
+    Ok(t.commit()?)
+}
+
 fn gone() -> Error {
     Error("This chat no longer exists.".into())
 }
 
-/// The part of a text around the first word that is found in it, on one line.
+/// The part of a text around the first word that is found in it, on one line. The words are folded.
 fn around(text: &str, words: &[String]) -> String {
     const BEFORE: usize = 40;
     const ALL: usize = 160;
+    // Folding can change how many letters there are, so remember where each one came from. A letter goes
+    // together with the marks after it.
     let letters: Vec<char> = text.chars().collect();
-    let same = |a: char, b: char| {
-        a == b || store::fold(a.encode_utf8(&mut [0; 4])) == store::fold(b.encode_utf8(&mut [0; 4]))
-    };
-    let find = |w: &String| {
-        let w: Vec<char> = w.chars().collect();
-        letters.windows(w.len()).position(|l| l.iter().zip(&w).all(|(a, b)| same(*a, *b)))
-    };
-    let from = words.iter().find_map(find).unwrap_or(0).saturating_sub(BEFORE);
+    let (mut folded, mut origin) = (String::new(), Vec::new());
+    let mut i = 0;
+    while i < letters.len() {
+        let mut end = i + 1;
+        while letters.get(end).is_some_and(|c| store::is_mark(*c)) {
+            end += 1;
+        }
+        let one = store::fold(&letters[i..end].iter().collect::<String>());
+        origin.extend(std::iter::repeat_n(i, one.len()));
+        folded.push_str(&one);
+        i = end;
+    }
+    let first = words.iter().find_map(|w| folded.find(w.as_str())).and_then(|at| origin.get(at).copied());
+    let from = first.unwrap_or(0).saturating_sub(BEFORE);
     let to = letters.len().min(from + ALL);
     let part: String = letters[from..to].iter().collect();
     let part = part.split_whitespace().collect::<Vec<_>>().join(" ");

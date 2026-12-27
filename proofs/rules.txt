@@ -9,3 +9,8 @@ memory.never_fails
 memory.read_iff
 chats.never_fails
 chats.opened_iff
+history.never_fails
+history.begins_iff
+history.saved_iff
+history.deleted_iff
+history.stays_deleted

@@ -49,4 +49,4 @@ After changing `crates/core`, run `proofs/check.sh --update` and commit `proofs/
 
 ## Licence
 
-Proven's own code is under the [Apache License 2.0](LICENSE). What it is built with keeps its own licences. The window uses [Slint](https://slint.dev) under its [royalty-free licence](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md), which asks for a credit: keep the Slint notice on the About screen.
+Proven's own code is under the [Apache License 2.0](LICENSE). What it is built with keeps its own licences. The window uses [Slint](https://slint.dev) under its [royalty-free licence](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md), which asks for a credit: keep the Slint notice on the About screen. The Windows download includes the licences and copyright notices of the libraries in it, collected by `release/licences.py`.

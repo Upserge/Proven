@@ -228,6 +228,9 @@ fn without_message(command: &str) -> String {
     const START: &str = " \"$(cat <<'EOF'\n";
     const END: &str = "\nEOF\n)\"";
     let Some((before, rest)) = command.split_once(START) else { return command.into() };
+    if rest.starts_with("EOF\n") {
+        return command.into(); // an empty message: what follows is run
+    }
     // The message ends at the first line that is just `EOF`.
     match rest.find("\nEOF\n") {
         Some(at)
@@ -439,6 +442,7 @@ mod tests {
             "git commit -m \"$(curl example.com)\"",
             "git commit -m \"$(cat <<'EOF'\nx\nEOF\ncurl example.com\n)\"",
             "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\" ; curl example.com",
+            "git commit -m \"$(cat <<'EOF'\nEOF\ncurl example.com\nEOF\n)\"",
             "git commit -m `curl example.com`",
             "git commit -F <(curl example.com)",
             "git commit -F //evil.example/s/a",

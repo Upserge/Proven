@@ -130,6 +130,32 @@ fn placeholder(value: &str) -> bool {
         || value.strip_prefix('%').and_then(|v| v.strip_suffix('%')).is_some_and(name)
 }
 
+/// Leaves out small words between a label and its value, as in `is now hunter2`.
+fn skip_fillers(mut rest: &str) -> &str {
+    const FILLERS: &[&str] = &[
+        "now",
+        "still",
+        "currently",
+        "called",
+        "set",
+        "to",
+        "be",
+        "just",
+        "simply",
+        "always",
+        "again:",
+        "the",
+    ];
+    loop {
+        let trimmed = rest.trim_start();
+        let word = trimmed.split_whitespace().next().unwrap_or("");
+        if !FILLERS.contains(&word.to_ascii_lowercase().as_str()) {
+            return rest;
+        }
+        rest = &trimmed[word.len()..];
+    }
+}
+
 /// Does this start with a value of at least this length? It needs a digit or a symbol that passwords
 /// often have. A value of letters alone counts only if
 /// `letters` is set, it does not look like a file or a name in code, and nothing but the end of the line
@@ -137,6 +163,7 @@ fn placeholder(value: &str) -> bool {
 /// ends at the space.
 fn value_at(rest: &str, least: usize, letters: bool) -> bool {
     let close = letters && !rest.starts_with(char::is_whitespace);
+    let rest = skip_fillers(rest);
     // A quoted value can have several words.
     let quoted = rest.trim_start();
     if let Some((inside, _)) =
@@ -216,6 +243,10 @@ fn labelled(text: &str) -> bool {
             ("— ", false),
             ("→", false),
             ("was ", false),
+            ("are ", false),
+            ("will ", false),
+            ("should ", false),
+            ("must ", false),
             ("|", false),
             (",", false),
         ]
@@ -223,8 +254,15 @@ fn labelled(text: &str) -> bool {
         .any(|(sep, letters)| small[at..].starts_with(sep) && value_at(&text[at + sep.len()..], 6, *letters))
             || described(&small[at..], &text[at..])
     }) || short_label(&labels, text)
-        || ends("bearer ").any(|at| value_at(&text[at..], 16, false))
-        || ends("basic ").any(|at| value_at(&text[at..], 12, false))
+        || ends("bearer").any(|at| value_at(text[at..].trim_start_matches([':', '=']), 16, false))
+        || ends("basic").any(|at| value_at(text[at..].trim_start_matches([':', '=']), 12, false))
+        || small.contains("hooks.slack.com/services/")
+        || ends(" u ").any(|at| {
+            // `curl -u name:password`
+            let login = first_word(&text[at..]);
+            text[..at].ends_with("-u ")
+                && login.split_once(':').is_some_and(|(_, p)| !p.is_empty() && !placeholder(p))
+        })
 }
 
 /// `pass: hunter2`. The word has other uses, as in `tests pass: 120`, so this needs both letters and digits.
@@ -249,7 +287,7 @@ fn described(small: &str, text: &str) -> bool {
         .any(|word| near.starts_with(word))
         && [" is ", ": ", "=", " to "]
             .iter()
-            .any(|sep| near.find(sep).is_some_and(|at| value_at(&text[at + sep.len() - 1..], 6, false)))
+            .any(|sep| near.match_indices(sep).any(|(at, _)| value_at(&text[at + sep.len() - 1..], 6, false)))
 }
 
 /// `https://name:password@host`. The password may contain a slash, but `https://host:80/@name` has none.
@@ -321,6 +359,12 @@ mod tests {
             "password: \"correct horse battery staple\"".into(),
             "| password | hunter2 |".into(),
             "password, hunter2".into(),
+            "The password is now hunter2".into(),
+            "The password for the db that is on prod is hunter2".into(),
+            "password should be hunter2".into(),
+            format!("Bearer: {run}"),
+            "curl -u admin:letmein x".into(),
+            "https://hooks.slack.com/services/T0A/B0A/x".into(),
             "API_KEYS=abc12345".into(),
             "PASSWORDS: HUNTER2".into(),
             "PASSWORD FOR ÜBUNG IS HUNTER2".into(),

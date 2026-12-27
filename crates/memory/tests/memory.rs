@@ -78,7 +78,12 @@ fn a_fact_reaches_running_chats_once() {
     assert_eq!(hear(&mut m, B), "");
     assert_eq!(m.save(A, "Tests need Node 22", None), Ok(Saved::InUse(1)));
 
-    // Not confirmed, so offered again.
+    // Not confirmed, so offered again, and withdrawn if it stops holding.
+    assert_eq!(m.save(A, "Tests need Bun", None), Ok(Saved::InUse(2)));
+    assert!(update(&mut m, B, &mut Access::new()).is_some());
+    m.remove(10, 2, Status::InUse).unwrap();
+    assert!(update(&mut m, B, &mut Access::new()).unwrap().text.contains("Note 2 no longer holds"));
+    assert!(hear(&mut m, A).contains("Note 2 no longer holds"));
     assert!(update(&mut m, B, &mut Access::new()).is_some());
     let text = hear(&mut m, B);
     assert!(text.contains("- Note 1, saved by chat 1: \"Tests need Node 22\"\n"), "{text}");

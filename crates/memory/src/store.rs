@@ -39,7 +39,7 @@ CREATE TABLE chats (
 CREATE TABLE known ( -- which chat has which fact
     chat INTEGER NOT NULL,
     fact INTEGER NOT NULL REFERENCES facts (id),
-    faded INTEGER NOT NULL DEFAULT 0, -- the chat was shortened or cleared, and may have forgotten it
+    faded INTEGER NOT NULL DEFAULT 0, -- only perhaps: not confirmed yet, or the chat was shortened or cleared
     PRIMARY KEY (chat, fact)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX known_by_fact ON known (fact);

@@ -372,6 +372,7 @@ impl Memory {
             update.text.push_str("More notes will follow with the next message.\n");
         }
         update.text.push_str(CLOSING);
+        self.offered(&update)?;
         Ok(Some(update))
     }
 
@@ -395,7 +396,22 @@ impl Memory {
             Some(_) => {}
         }
         update.text.push_str(CLOSING);
+        self.offered(&update)?;
         Ok(update)
+    }
+
+    /// The chat may be about to get these facts. If the app ends before `delivered`, they are offered
+    /// again, and the chat is still told if one of them stops holding.
+    fn offered(&mut self, update: &Update) -> Result<()> {
+        let chat = update.chat;
+        self.change(chat.project, |c| {
+            c.meet(chat)?;
+            for fact in &update.given {
+                let ids = [store::to(chat.id), store::to(*fact)];
+                c.tx.execute("INSERT OR IGNORE INTO known (chat, fact, faded) VALUES (?, ?, 1)", ids)?;
+            }
+            Ok(())
+        })
     }
 
     /// Claude has received this text.

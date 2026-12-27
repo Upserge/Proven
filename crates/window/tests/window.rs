@@ -1754,6 +1754,17 @@ fn a_chat_goes_on_in_the_mode_that_the_person_chose_last() {
 }
 
 #[test]
+fn a_looser_mode_that_was_refused_does_not_count_later() {
+    let mut t = Test::running();
+    t.event(7, Event::Mode { mode: Mode::Ask });
+    t.m.choose_mode(Mode::Edits);
+    let (id, _) = t.asks();
+    t.answer(id, Err("Not changed"));
+    t.event(7, Event::Ended { code: None });
+    assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Ask);
+}
+
+#[test]
 fn the_mode_of_one_folder_is_not_used_in_another() {
     let mut t = Test::new();
     let id = t.m.selected.unwrap();

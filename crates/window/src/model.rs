@@ -93,7 +93,8 @@ pub struct Chat {
     /// How much Claude may do in it without asking, as the person chose or as Claude says. `None` until
     /// either did, and then it is what the person chose last in this folder.
     pub mode: Option<Mode>,
-    /// What the person chose while it ran and Claude has not confirmed. It counts if the chat goes on later.
+    /// What the person chose while it ran and Claude has not confirmed. A stricter one
+    /// counts if the chat goes on later.
     wanted: Option<Mode>,
     /// What it is starting in, from the moment the person sends their words until it runs.
     going: Option<Mode>,
@@ -645,7 +646,8 @@ impl Model {
 
     /// The mode that Claude is in, or will start in.
     pub fn mode_of(&self, c: &Chat) -> Mode {
-        let wanted = c.wanted.filter(|_| c.thread.is_none());
+        // The choice may also have been refused, so it only ever makes this stricter.
+        let wanted = c.wanted.filter(|w| c.thread.is_none() && c.mode.is_none_or(|m| *w < m));
         let folder = || self.modes.get(c.folder.trim()).copied();
         c.going.or(wanted).or(c.mode).or_else(folder).unwrap_or_default()
     }

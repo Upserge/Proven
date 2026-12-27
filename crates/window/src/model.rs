@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// A card that has only just come up cannot be allowed yet. Otherwise a press meant for the card
-/// before it, or for something else, would allow this one.
+/// before it, or for something else, would allow this one. The same goes for trust and for "Resume".
 pub const SETTLE: Duration = Duration::from_millis(600);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +34,8 @@ pub struct Chat {
     pub id: u64,
     /// While it runs.
     pub thread: Option<u64>,
+    /// The thread it runs in or last ran in.
+    latest: Option<u64>,
     pub folder: String,
     pub session: Option<String>,
     pub items: Vec<Item>,
@@ -110,6 +112,8 @@ pub struct Model {
     pub trusted: Vec<String>,
     /// "Stop everything" is in force.
     pub stopped: bool,
+    /// Since when "Resume" is there.
+    halted: Option<Instant>,
     /// A problem that the person should see until they close it.
     pub problem: Option<String>,
     /// A problem that the background process reports.
@@ -131,7 +135,17 @@ impl Model {
         self.connected = true;
         if self.process != process {
             self.process = process;
-            self.last = 0;
+            self.another();
+        }
+    }
+
+    /// Another background process counts its events from 1 again.
+    fn another(&mut self) {
+        self.last = 0;
+        for i in self.chats.iter_mut().flat_map(|c| &mut c.items) {
+            if let Item::Reply { began, .. } = i {
+                *began = 0;
+            }
         }
     }
 
@@ -168,6 +182,7 @@ impl Model {
         self.chats.push(Chat {
             id: self.next,
             thread,
+            latest: thread,
             folder,
             session: None,
             items: vec![],
@@ -202,8 +217,13 @@ impl Model {
 
     pub fn select(&mut self, id: u64, now: Instant) {
         self.selected = Some(id);
-        // What is asked here has only just come up, however long it waited.
-        if let Some(c) = self.get(id) {
+        self.uncovered(now);
+    }
+
+    /// The selected chat was not on the screen until now. What it asks has only just come up, however
+    /// long it waited.
+    pub fn uncovered(&mut self, now: Instant) {
+        if let Some(c) = self.selected.and_then(|id| self.get(id)) {
             (c.since, c.seen) = (now, now);
         }
     }
@@ -338,7 +358,15 @@ impl Model {
         self.out.push((Request::StopEverything {}, Why::Other));
     }
 
-    pub fn resume(&mut self) {
+    /// "Resume" takes the place of "Stop everything", so a double click must not reach it.
+    pub fn may_resume(&self, now: Instant) -> bool {
+        self.connected && self.halted.is_some_and(|t| now.duration_since(t) >= SETTLE)
+    }
+
+    pub fn resume(&mut self, now: Instant) {
+        if !self.may_resume(now) {
+            return;
+        }
         self.out.push((Request::Resume {}, Why::Other));
     }
 
@@ -381,6 +409,7 @@ impl Model {
     fn gap(&mut self) {
         for c in self.chats.iter_mut().filter(|c| c.thread.is_some()) {
             c.version += 1;
+            c.over = true;
             c.note("Some of what happened here is not shown, because this window fell behind.");
         }
     }
@@ -409,22 +438,26 @@ impl Model {
     }
 
     fn started(&mut self, id: u64, thread: u64, now: Instant) {
-        // Its first events can arrive before the answer that says whose it is.
-        let early = self.chats.iter().position(|c| c.thread == Some(thread) && c.id != id);
+        // Its first events can arrive before the answer that says whose it is, and so can its end.
+        let early = self.chats.iter().position(|c| c.latest == Some(thread) && c.id != id);
         let early = early.map(|i| self.chats.remove(i));
+        if early.as_ref().is_some_and(|e| self.selected == Some(e.id)) {
+            self.selected = Some(id);
+        }
         let Some(c) = self.get(id) else { return };
         c.starting = false;
-        if c.thread != Some(thread) {
-            c.thread = Some(thread);
-            c.status = Status::Starting;
-        }
         if let Some(e) = early {
             c.items.extend(e.items);
-            (c.cards, c.since, c.status) = (e.cards, now, e.status);
+            (c.cards, c.since, c.status, c.over) = (e.cards, now, e.status, e.over);
             c.session = e.session.or(c.session.take());
-            c.thread = e.thread;
+            (c.thread, c.latest) = (e.thread, e.latest);
+        } else if c.latest != Some(thread) {
+            (c.thread, c.latest) = (Some(thread), Some(thread));
+            c.status = Status::Starting;
         }
-        if let Some(text) = c.first.take() {
+        if c.thread.is_none() {
+            self.give_back(id);
+        } else if let Some(text) = c.first.take() {
             self.out.push((Request::Say { thread, text: text.clone() }, Why::Say(id, text)));
         }
     }
@@ -455,7 +488,8 @@ impl Model {
                 let same = |c: &&mut Chat| c.thread.is_none() && resume.is_some() && c.session == *resume;
                 match self.chats.iter_mut().find(same) {
                     Some(c) => {
-                        (c.thread, c.status) = (Some(thread), Status::Starting);
+                        (c.thread, c.latest) = (Some(thread), Some(thread));
+                        c.status = Status::Starting;
                         c.id
                     }
                     None => self.add(String::new(), Some(thread), now),
@@ -553,7 +587,12 @@ impl Model {
 
     /// The background process always knows better than what the events added up to.
     fn state(&mut self, s: State, now: Instant) {
-        self.last = self.last.max(s.number);
+        if s.number < self.last {
+            // Numbers never go down, so this is another process that was given the same process number.
+            self.another();
+        }
+        self.last = s.number;
+        self.halted = if s.stopped { self.halted.or(Some(now)) } else { None };
         self.stopped = s.stopped;
         self.trusted = s.trusted;
         self.trouble = s.trouble;
@@ -584,18 +623,13 @@ impl Model {
             c.cards = t.cards;
             c.over = t.reply.is_none();
             if let Some(r) = t.reply {
-                // Notes can stand between its pieces. The whole of it goes where it began.
-                match c.items.iter().position(|i| matches!(i, Item::Reply { began, .. } if *began == r.began))
-                {
-                    Some(at) => {
-                        let mut n = 0;
-                        c.items.retain(|i| {
-                            n += 1;
-                            n <= at + 1 || !matches!(i, Item::Reply { .. })
-                        });
-                        c.items[at] = Item::Reply { began: r.began, text: r.text };
-                    }
-                    None => c.items.push(Item::Reply { began: r.began, text: r.text }),
+                // Notes can stand between its pieces, and its beginning can have been missed. The whole of
+                // it goes where it began, and pieces that came later are part of it.
+                c.items.retain(|i| !matches!(i, Item::Reply { began, .. } if *began > r.began));
+                let same = |i: &&mut Item| matches!(i, Item::Reply { began, .. } if *began == r.began);
+                match c.items.iter_mut().find(same) {
+                    Some(Item::Reply { text, .. }) => *text = r.text,
+                    _ => c.items.push(Item::Reply { began: r.began, text: r.text }),
                 }
             }
         }

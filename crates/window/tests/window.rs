@@ -402,3 +402,89 @@ fn a_folder_goes_only_to_a_chat_that_has_not_begun() {
     t.m.folder(id, "/other");
     assert_eq!(t.m.chat().unwrap().folder, "/work/app");
 }
+
+#[test]
+fn a_double_click_on_stop_everything_does_not_resume() {
+    let mut t = Test::running();
+    let stopped = |t: &mut Test| {
+        let s = State { number: t.event, stopped: true, ..State::default() };
+        t.m.receive(Message::State(s), t.now);
+    };
+    stopped(&mut t);
+    t.m.resume(t.now);
+    assert!(t.m.out.is_empty());
+    t.now += SETTLE;
+    stopped(&mut t);
+    t.m.resume(t.now);
+    assert!(matches!(t.asks().1, Request::Resume {}));
+}
+
+#[test]
+fn what_was_hidden_cannot_be_allowed_the_moment_it_shows() {
+    let mut t = Test::running();
+    t.event(7, Event::Card(card(1)));
+    t.now += SETTLE;
+    assert!(t.m.may_allow(t.now));
+    t.m.uncovered(t.now);
+    assert!(!t.m.may_allow(t.now));
+}
+
+#[test]
+fn a_chat_that_ends_before_its_start_is_answered_can_go_on() {
+    let started = |resume: Option<&str>| Event::Started {
+        folder: "/work/app".into(),
+        program: String::new(),
+        resume: resume.map(Into::into),
+        findings: vec![],
+    };
+    let mut t = Test::new();
+    // First a new chat, then the same one continued.
+    for (thread, resume) in [(8, None), (9, Some("abc"))] {
+        assert!(t.m.say("hello"));
+        let (id, _) = t.asks();
+        t.answer(id, Ok(Reply::Look(look(true))));
+        let (id, _) = t.asks();
+        t.event(thread, started(resume));
+        t.event(thread, Event::Loaded { session: "abc".into(), version: String::new(), mode: String::new() });
+        t.event(thread, Event::Ended { code: Some(1) });
+        t.answer(id, Ok(Reply::Started { thread }));
+        assert!(t.m.out.is_empty(), "nothing is said to a thread that has ended");
+        let c = t.m.chat().unwrap();
+        assert_eq!((t.m.chats.len(), c.thread, c.starting, c.draft.as_str()), (1, None, false, "hello"));
+        assert!(matches!(c.items.last(), Some(Item::Note(n)) if n.contains("code 1")));
+        t.m.draft("");
+    }
+}
+
+#[test]
+fn after_a_gap_a_reply_is_shown_once_and_apart() {
+    let mut t = Test::running();
+    t.event(7, Event::Text { text: "A".into() });
+    t.event += 5;
+    let began = t.event;
+    t.event(7, Event::Text { text: "nd".into() });
+    let mut now = thread(vec![]);
+    now.reply = Some(proven_link::Reading { began, text: "second".into() });
+    t.state(vec![now]);
+    t.event(7, Event::Text { text: "!".into() });
+    let text = |i: &Item| if let Item::Reply { text, .. } = i { Some(text.clone()) } else { None };
+    assert_eq!(t.items().iter().filter_map(text).collect::<Vec<_>>(), ["A", "second!"]);
+}
+
+#[test]
+fn another_background_process_with_the_same_process_number_is_heard() {
+    let mut t = Test::running();
+    t.event = 5000;
+    t.event(7, Event::Text { text: "old".into() });
+    t.m.disconnect();
+    t.m.connect(1);
+    t.event = 0;
+    t.state(vec![]);
+    let mut now = thread(vec![]);
+    (now.thread, now.reply) = (9, Some(proven_link::Reading { began: 2, text: "new".into() }));
+    t.event = 2;
+    t.state(vec![now]);
+    t.event(9, Event::Card(card(1)));
+    assert_eq!(t.m.chats.last().unwrap().cards.len(), 1);
+    assert!(t.items().contains(&Item::Reply { began: 0, text: "old".into() }), "what was there stays");
+}

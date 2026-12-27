@@ -173,7 +173,8 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_new_chat(on(app, |m| m.new_chat(Instant::now())));
     w.on_interrupt(on(app, Model::interrupt));
     w.on_stop_everything(on(app, Model::stop_everything));
-    w.on_resume(on(app, Model::resume));
+    w.on_resume(on(app, |m| m.resume(Instant::now())));
+    w.on_uncovered(on(app, |m| m.uncovered(Instant::now())));
     w.on_trust(on(app, |m| m.trust(Instant::now())));
     w.on_do_not_trust(on(app, Model::do_not_trust));
     w.on_close_problem(on(app, |m| m.problem = None));
@@ -201,7 +202,8 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         a.follow.set(true);
         a.refresh();
         a.to_end();
-        taken
+        // If it could not be sent after all, the words are back in the box and must stay there.
+        taken && a.model.borrow().chat().is_some_and(|c| c.draft.is_empty())
     });
     let a = Rc::clone(app);
     w.on_typed(move |t| a.model.borrow_mut().draft(&t));
@@ -356,16 +358,24 @@ impl App {
         if let Some(l) = &c.look {
             w.set_ask_folder(l.folder.as_str().into());
             w.set_ask_program(l.program.as_str().into());
-            same_or_set(&w.get_findings(), l.findings.iter().map(SharedString::from).collect(), |v| {
-                w.set_findings(v)
-            });
+            let list = l.findings.iter().enumerate();
+            let list = list.map(|(i, f)| format!("{}. {}", i + 1, f.replace('\n', "\n    ")));
+            w.set_findings(list.collect::<Vec<_>>().join("\n").into());
+            w.set_findings_count(l.findings.len() as i32);
+            w.set_ask(format!("{}/{}", c.id, l.seen).into());
         }
 
         let now = Instant::now();
         let (may, may_trust) = (m.may_allow(now), m.may_trust(now));
         w.set_may_allow(may);
         w.set_may_trust(may_trust);
-        if m.connected && ((c.look.is_some() && !may_trust) || (!c.cards.is_empty() && !may)) {
+        let may_resume = m.may_resume(now);
+        w.set_may_resume(may_resume);
+        if m.connected
+            && ((m.stopped && !may_resume)
+                || (c.look.is_some() && !may_trust)
+                || (!c.cards.is_empty() && !may))
+        {
             let app = Rc::clone(self);
             self.settle
                 .start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || app.refresh());

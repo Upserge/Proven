@@ -141,6 +141,70 @@ component Panel inherits Rectangle {
     border-color: Look.line;
 }
 
+// A long text that has to be read to its end. "read" stays true once the end was in view, until "of" changes.
+component Reader inherits Rectangle {
+    in property <string> text;
+    // Which text this is.
+    in property <string> of;
+    in property <string> name;
+    out property <bool> read: placed == of && (view.content-height <= view.visible-height + 1px
+        || view.content-y <= view.visible-height - view.content-height + 8px || seen == of);
+    out property <length> wanted: what.preferred-height + 20px;
+    // The text that was put at its beginning. Until then, the place in the text before it says nothing.
+    property <string> placed;
+    property <string> seen;
+    function place() {
+        view.content-y = 0;
+        placed = of;
+        if (read) { seen = of; }
+    }
+    init => { place(); }
+    changed of => { place(); }
+    changed read => { if (read) { seen = of; } }
+    function by(d: length) {
+        view.content-y = min(0px, max(view.visible-height - view.content-height, view.content-y - d));
+    }
+    background: Look.code;
+    border-radius: 8px;
+    // Everything can also be read with the keyboard.
+    keys := FocusScope {
+        accessible-role: groupbox;
+        accessible-label: name;
+        key-pressed(e) => {
+            if (e.text == Key.DownArrow) { by(40px); return accept; }
+            if (e.text == Key.UpArrow) { by(-40px); return accept; }
+            if (e.text == Key.PageDown || e.text == " ") { by(view.visible-height - 30px); return accept; }
+            if (e.text == Key.PageUp) { by(30px - view.visible-height); return accept; }
+            if (e.text == Key.End) { by(view.content-height); return accept; }
+            if (e.text == Key.Home) { by(-view.content-height); return accept; }
+            return reject;
+        }
+    }
+    if keys.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
+    view := ScrollView {
+        content-width: self.visible-width;
+        content-height: what.preferred-height + 20px;
+        what := Text {
+            x: 10px;
+            y: 10px;
+            width: parent.width - 20px;
+            text: root.text;
+            font-family: Look.mono;
+            font-size: 13px;
+            color: Look.ink;
+            wrap: char-wrap;
+        }
+    }
+}
+
+component Unread inherits Text {
+    text: "Scroll to the end to read all of it.";
+    color: Look.faint;
+    font-size: 12px;
+    vertical-alignment: center;
+    horizontal-stretch: 1;
+}
+
 export component Main inherits Window {
     title: "Proven";
     preferred-width: 1100px;
@@ -170,7 +234,10 @@ export component Main inherits Window {
     in property <bool> asking;
     in property <string> ask-folder;
     in property <string> ask-program;
-    in property <[string]> findings;
+    // Which question this is.
+    in property <string> ask;
+    in property <string> findings;
+    in property <int> findings-count;
 
     in property <int> cards;
     in property <string> card;
@@ -178,9 +245,10 @@ export component Main inherits Window {
     in property <string> card-details;
     in property <bool> may-allow;
     in property <bool> may-trust;
+    in property <bool> may-resume;
 
     in-out property <string> draft;
-    in-out property <bool> about;
+    property <bool> about;
 
     callback new-chat();
     callback pick(string);
@@ -191,6 +259,8 @@ export component Main inherits Window {
     callback interrupt();
     callback stop-everything();
     callback resume();
+    // About no longer hides the chat.
+    callback uncovered();
     callback trust();
     callback do-not-trust();
     callback answer(string, bool);
@@ -209,12 +279,7 @@ export component Main inherits Window {
     }
     public function to-end() { list.content-y = min(0px, list.visible-height - list.content-height); }
     public function focus-box() { box.focus(); }
-    // Shows everything that is left to read before "Allow" can be pressed.
-    property <bool> read: details.content-height <= details.visible-height + 1px
-        || details.content-y <= details.visible-height - details.content-height + 8px || seen == root.card;
-    property <string> seen;
-    changed read => { if (read) { seen = root.card; } }
-    changed card => { details.content-y = 0; if (read) { seen = root.card; } }
+    function close-about() { about = false; root.uncovered(); }
 
     HorizontalLayout {
         // Its own place and size, so that the window does not take its size from what is in it.
@@ -251,9 +316,9 @@ export component Main inherits Window {
                         }
                     }
                 }
-                if stopped: Press { text: "Resume"; strong: true; clicked => { root.resume(); } }
+                if stopped: Press { text: "Resume"; strong: true; enabled: may-resume; clicked => { root.resume(); } }
                 if !stopped: Press { text: "Stop everything"; enabled: connected; clicked => { root.stop-everything(); } }
-                Press { text: "About"; quiet: true; clicked => { about = !about; } }
+                Press { text: "About"; quiet: true; clicked => { if (about) { close-about(); } else { about = true; } } }
             }
         }
         VerticalLayout {
@@ -288,7 +353,7 @@ export component Main inherits Window {
                 Text { text: "Proven"; font-size: 26px; font-weight: 600; color: Look.ink; }
                 Text { text: "An independent window for the Claude command line program. It is not made by Anthropic."; wrap: word-wrap; color: Look.ink; }
                 AboutSlint { height: 160px; }
-                Press { text: "Close"; clicked => { about = false; } }
+                Press { text: "Close"; clicked => { close-about(); } }
                 Rectangle { }
             }
             if !about && choosing && !asking: Rectangle {
@@ -332,26 +397,25 @@ export component Main inherits Window {
                 Text { text: ask-folder; font-family: Look.mono; color: Look.ink; wrap: char-wrap; }
                 Text { text: "Claude program: " + ask-program; font-size: 12px; color: Look.faint; wrap: char-wrap; }
                 Text {
-                    text: findings.length == 0
+                    text: findings-count == 0
                         ? "This folder's own settings do not start anything. Claude will still ask before it uses most tools here."
-                        : "If you trust it, its settings and files will do the following (" + findings.length + " in all):";
+                        : "If you trust it, its settings and files will do the following (" + findings-count + " in all):";
                     color: Look.ink;
                     wrap: word-wrap;
                 }
-                ListView {
+                all := Reader {
                     vertical-stretch: 1;
-                    for f[i] in findings: HorizontalLayout {
-                        padding: 6px;
-                        spacing: 8px;
-                        Text { text: (i + 1) + "."; color: Look.faint; font-size: 13px; }
-                        Text { text: f; font-family: Look.mono; font-size: 13px; color: Look.ink; wrap: char-wrap; horizontal-stretch: 1; }
-                    }
+                    min-height: 80px;
+                    background: findings-count == 0 ? transparent : Look.code;
+                    name: "What this folder does";
+                    of: ask;
+                    text: findings;
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    alignment: end;
+                    Unread { visible: !all.read; }
                     Press { text: "Do not trust"; clicked => { root.do-not-trust(); box.focus(); } }
-                    Press { text: "Trust and start"; strong: true; enabled: may-trust; clicked => { root.trust(); box.focus(); } }
+                    Press { text: "Trust and start"; strong: true; enabled: may-trust && all.read; clicked => { root.trust(); box.focus(); } }
                 }
             }
             if !about && !choosing && !asking: Rectangle { height: 0px; }
@@ -382,48 +446,17 @@ export component Main inherits Window {
                         spacing: 10px;
                         Text { text: "Claude wants to use a tool" + (cards > 1 ? " (1 of " + cards + ")" : ""); color: Look.faint; font-size: 12px; }
                         Text { text: card-tool; font-weight: 600; color: Look.ink; wrap: char-wrap; }
-                        Rectangle {
-                            background: Look.code;
-                            border-radius: 8px;
-                            height: min(what.preferred-height + 20px, root.height * 0.3);
-                            // Everything can also be read with the keyboard, because "Allow" waits for that.
-                            keys := FocusScope {
-                                accessible-role: groupbox;
-                                accessible-label: "What Claude asks for";
-                                function by(d: length) {
-                                    details.content-y = min(0px, max(details.visible-height - details.content-height, details.content-y - d));
-                                }
-                                key-pressed(e) => {
-                                    if (e.text == Key.DownArrow) { by(40px); return accept; }
-                                    if (e.text == Key.UpArrow) { by(-40px); return accept; }
-                                    if (e.text == Key.PageDown || e.text == " ") { by(details.visible-height - 30px); return accept; }
-                                    if (e.text == Key.PageUp) { by(30px - details.visible-height); return accept; }
-                                    if (e.text == Key.End) { by(details.content-height); return accept; }
-                                    if (e.text == Key.Home) { by(-details.content-height); return accept; }
-                                    return reject;
-                                }
-                            }
-                            if keys.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
-                            details := ScrollView {
-                                content-width: self.visible-width;
-                                content-height: what.preferred-height + 20px;
-                                what := Text {
-                                    x: 10px;
-                                    y: 10px;
-                                    width: parent.width - 20px;
-                                    text: card-details;
-                                    font-family: Look.mono;
-                                    font-size: 13px;
-                                    color: Look.ink;
-                                    wrap: char-wrap;
-                                }
-                            }
+                        request := Reader {
+                            height: min(self.wanted, root.height * 0.3);
+                            name: "What Claude asks for";
+                            of: card;
+                            text: card-details;
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            Text { text: "Scroll to the end to read all of it."; visible: !read; color: Look.faint; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                            Unread { visible: !request.read; }
                             Press { text: "Deny"; clicked => { root.answer(card, false); box.focus(); } }
-                            Press { text: "Allow"; strong: true; enabled: may-allow && read; clicked => { root.answer(card, true); box.focus(); } }
+                            Press { text: "Allow"; strong: true; enabled: may-allow && request.read; clicked => { root.answer(card, true); box.focus(); } }
                         }
                     }
                 }

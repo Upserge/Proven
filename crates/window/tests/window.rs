@@ -1086,8 +1086,11 @@ fn what_is_here_of_a_deleted_chat_stays_when_the_person_goes_on() {
 #[test]
 fn a_start_refused_because_the_chat_is_gone_settles_what_was_not_known() {
     let (mut t, _) = deleting();
+    t.event(7, Event::Said { text: "after a part that is not here".into() });
     t.event(7, Event::Ended { code: Some(0) });
     t.asks();
+    let earlier = t.items().len();
+    t.m.chats[0].items.insert(0, Item::Note("The earlier part of this chat is not shown yet.".into()));
     t.m.disconnect();
     t.m.connect(1);
     let (id, _) = t.asks();
@@ -1100,5 +1103,10 @@ fn a_start_refused_because_the_chat_is_gone_settles_what_was_not_known() {
     let (id, _) = t.asks();
     t.answer(id, Err(GONE));
     let notes = |w: &str| t.items().iter().any(|i| matches!(i, Item::Note(n) if n.contains(w)));
-    assert!(!notes("not known") && notes("does not know what is above"));
+    assert!(!notes("not known") && !notes("not shown yet") && notes("does not know what is above"));
+    assert!(
+        matches!(&t.items()[0], Item::Note(n) if n.contains("missing here")),
+        "a missing part is still told"
+    );
+    assert_eq!(t.items().len(), earlier + 3);
 }

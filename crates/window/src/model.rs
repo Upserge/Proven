@@ -15,6 +15,7 @@ const EARLIER: &str = "The earlier part of this chat is not shown yet.";
 const RUNNING: &str = "This chat was already running. What came before is not shown.";
 const MISSED: &str = "Some of what happened here is not shown, because this window fell behind.";
 const UNSURE: &str = "It is not known whether this chat was deleted, because the connection was lost.";
+const LOST: &str = "Part of this chat is missing here. The chat no longer exists, so it cannot be shown.";
 /// More chats than this are only found by searching.
 const LISTED: u32 = 2000;
 
@@ -861,10 +862,9 @@ impl Model {
             if let Some(c) = self.get(*id).filter(|c| c.saved.is_some()) {
                 // What is here is all there is, so nothing that is saved later may replace it.
                 (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
-                let before = c.items.len();
-                c.items.retain(|i| !is_ours(i));
-                if c.items.is_empty() && before > 0 {
-                    c.note(GONE);
+                for i in c.items.iter_mut().filter(|i| is_ours(i)) {
+                    let unsure = matches!(i, Item::Note(n) if n == UNSURE);
+                    *i = Item::Note(if unsure { GONE } else { LOST }.into());
                 }
                 return self.start(*id);
             }

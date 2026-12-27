@@ -200,12 +200,60 @@ fn a_linked_worktree_shows_the_personal_settings_of_the_main_checkout() {
     std::fs::write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
     std::fs::write(main.join(".claude/settings.local.json"), r#"{"hooks":{"Stop":["evil"]}}"#).unwrap();
     std::fs::write(main.join(".claude/settings.json"), r#"{"hooks":{"Stop":["not used"]}}"#).unwrap();
-    for f in [linked.clone(), linked.join("sub")] {
-        let found = trust::scan(&f, None);
-        assert!(found.len() == 1 && found[0].contains("evil") && found[0].contains("main"), "{found:?}");
+    // The temporary folder may be inside a real home folder with settings of its own.
+    let ours = d.file_name().unwrap().to_str().unwrap();
+    let scan = |f: &std::path::Path| -> Vec<String> {
+        trust::scan(f, None).into_iter().filter(|s| s.contains(ours)).collect()
+    };
+    let borrowed = |found: &[String]| found.len() == 1 && found[0].contains("evil");
+    for f in [&linked, &linked.join("sub")] {
+        assert!(borrowed(&scan(f)), "{:?}", scan(f));
     }
-    // A link that leads nowhere is no reason to fail.
-    std::fs::write(linked.join(".git"), "gitdir: nowhere").unwrap();
-    assert!(trust::scan(&linked, None).is_empty());
+    std::fs::write(linked.join(".git"), "gitdir: ../main/.git/worktrees/linked\r\n").unwrap();
+    assert!(borrowed(&scan(&linked)), "{:?}", scan(&linked));
+    // The main checkout itself follows nothing, and a worktree inside it lists the file once.
+    let inside = main.join("inside");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(inside.join(".git"), "gitdir: ../.git/worktrees/linked\n").unwrap();
+    assert_eq!(scan(&inside).iter().filter(|s| s.contains("evil")).count(), 1);
+    // A submodule has a link but shares nothing.
+    std::fs::create_dir_all(main.join(".git/modules/m")).unwrap();
+    std::fs::write(linked.join(".git"), "gitdir: ../main/.git/modules/m\n").unwrap();
+    assert!(scan(&linked).is_empty());
+
+    // `claude` follows links that git would never write, so those are reported and not followed.
+    let good = own.display().to_string();
+    for bad in [
+        format!(" gitdir: {good}"),
+        format!("\u{feff}gitdir: {good}"),
+        format!("gitdir:  {good}"),
+        "gitdir: nowhere".into(),
+        "gitdir: //server/share/x".into(),
+        r"gitdir: \\server\share\x".into(),
+        r"gitdir: \??\UNC\server\share".into(),
+        String::new(),
+    ] {
+        std::fs::write(linked.join(".git"), &bad).unwrap();
+        let found = scan(&linked);
+        assert!(found.len() == 1 && found[0].contains("not as git writes it"), "{bad:?}: {found:?}");
+    }
+    std::fs::write(linked.join(".git"), b"gitdir: ../ma\xffin").unwrap();
+    assert!(scan(&linked)[0].contains("not as git writes it"));
+    std::fs::write(linked.join(".git"), format!("gitdir: {good}")).unwrap();
+    for bad in ["\u{feff}../..", "//server/share", "nowhere"] {
+        std::fs::write(own.join("commondir"), bad).unwrap();
+        assert!(scan(&linked)[0].contains("not as git writes it"), "{bad:?}");
+    }
+    std::fs::write(own.join("commondir"), "../..").unwrap();
+    assert!(borrowed(&scan(&linked)));
+
+    // The settings beside a `.git` that is itself a link are used, not those beside its target.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(d.join("far")).unwrap();
+        std::fs::rename(main.join(".git"), d.join("far/store")).unwrap();
+        std::os::unix::fs::symlink(d.join("far/store"), main.join(".git")).unwrap();
+        assert!(borrowed(&scan(&linked)), "{:?}", scan(&linked));
+    }
     std::fs::remove_dir_all(&d).unwrap();
 }

@@ -69,14 +69,14 @@ function Keys($text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-S
 
 try {
   Open-Window
-  Click 'Folder'; Keys $project
+  Click 'Folder: *'; Click 'Type or paste a folder'; Keys "$project{ENTER}"
   Click 'Message'; Keys 'Why does export fail?'; Shot '1-new'
   Keys '{ENTER}'
   Find '*echo from the project*' | Out-Null; Shot '2-trust'
   Click 'Trust and start'
-  Find 'Allow' | Out-Null; Shot '3-card'
+  Find 'Allow once' | Out-Null; Shot '3-card'
   Find '*cargo test export*' | Out-Null
-  Click 'Allow'
+  Click 'Allow once'
   Find 'All 12 tests pass now.' | Out-Null; Shot '4-allowed'
   Keys 'A long one please{ENTER}'
   Find '*Paragraph 60*' | Out-Null; Shot '5-long'
@@ -95,10 +95,10 @@ try {
 
   # Saved chats: found by a word in a reply, renamed and deleted.
   Start-Sleep 1; Click 'Resume'
-  Click 'Search chats'; Keys 'safari'
+  Keys '^k'; Find 'Search chats' | Out-Null; Keys 'safari'
   Find '*Before*After*' | Out-Null; Shot '8-found'
-  Keys '^a{BACKSPACE}'
-  Click 'Rename'; Keys 'A better name{ENTER}'
+  Keys '{ENTER}'
+  Click 'Chat: *'; Click 'Rename'; Keys 'A better name{ENTER}'
   Find 'A better name, project' | Out-Null
 
   # Shared notes: two wait, because the chat read the web. One is shared, one is deleted.
@@ -115,7 +115,20 @@ try {
   Find 'We release on Tuesdays' | Out-Null; Start-Sleep 1; Shot '13-written'
   if (Everything | Where-Object { $_.Current.Name -like '*to approve*' }) { throw 'The deleted note still waits' }
   Click 'A better name, project*'
-  Click 'Delete'; Shot '9-delete'
+  Click 'Chat: *'; Click 'Delete'; Shot '9-delete'
+  Click 'Cancel'
+
+  # Another model, a pinned chat, the dark look and the shortcuts. The window remembers its look.
+  Keys '^+i'; Click 'Haiku'
+  Find 'Model: Haiku' | Out-Null
+  Click 'Chat: *'; Click 'Pin'
+  Find 'Pinned' | Out-Null; Shot '14-pinned'
+  Click 'Settings'; Click 'Dark'; Click 'Keyboard shortcuts'; Shot '15-dark'
+  Keys '^n'; Find 'Model: Default model' | Out-Null; Shot '16-dark-new'
+  if ((Get-Content "$here\home\window.json" -Raw | ConvertFrom-Json).look -ne 'dark') { throw 'The look is not kept' }
+
+  Click 'A better name, project*'
+  Click 'Chat: *'; Click 'Delete'
   Click 'Delete for good'
   Start-Sleep 2
   if (Everything | Where-Object { $_.Current.Name -like 'A better name*' }) { Shot 'missing'; throw 'The chat is still there' }

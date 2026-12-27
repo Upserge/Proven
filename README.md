@@ -19,7 +19,7 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 | `crates/harness` | Starts `claude`, reads its messages, finds and checks programs and folders | Tests against a misbehaving stand-in and the real `claude`, on Windows and Linux |
 | `crates/engine` | The background process: runs several sessions at once, outlives the window, hosts the chat history and the shared notes, keeps the activity record | Tests with several windows, killed processes and a misbehaving `claude`, on Windows and Linux |
 | `crates/link` | The connection between a window and the background process, and every message they exchange | The same tests |
-| `crates/window` | What you see. It reports what you press and never decides anything | Tests of everything it shows and asks for, and a run through the real window on Windows |
+| `crates/window` | What you see, laid out like Claude Desktop. It reports what you press and never decides anything | Tests of everything it shows and asks for, and a run through the real window on Windows |
 | `crates/history` | Saves, searches, reopens and deletes chats | When a chat may be added to or deleted is proven in the core. The rest, such as removing every file, is tested, also with the real `claude`, on Windows and Linux |
 | `crates/memory` | Keeps the notes that a project's chats share, and works out what each running chat should be told next | Which notes may reach a chat is proven in the core. The rest is tested, on Windows and Linux |
 | `crates/testkit` | The stand-ins | Not shipped |

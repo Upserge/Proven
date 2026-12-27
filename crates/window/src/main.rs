@@ -5,9 +5,11 @@ mod ui {
     slint::include_modules!();
 }
 use proven_link::{open, Author, Message, Note, OpenError, Sender, Status};
+use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{short_folder, summary, Chat, Item, Model};
 use proven_window::notes::Notes;
+use proven_window::prefs::{Appearance, Prefs};
 use slint::{ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -17,10 +19,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use ui::{Entry, Kind, Main, Row, Shared};
+use ui::{Choice, Entry, Kind, Main, Row, Shared};
 
 /// The least time between two drawings while a reply arrives.
 const FRAME: Duration = Duration::from_millis(33);
+
+/// The names that `claude` knows its models by, what the person sees, and what each is for.
+const MODELS: [(&str, &str, &str); 5] = [
+    ("default", "Default model", "What your account or settings choose"),
+    ("opus", "Opus", "For most coding and other work with many steps"),
+    ("sonnet", "Sonnet", "For lighter tasks with a clear goal"),
+    ("haiku", "Haiku", "Fast, for simple tasks"),
+    ("fable", "Fable", "For the hardest and longest tasks"),
+];
 
 enum News {
     Connected(Sender, u32),
@@ -41,6 +52,7 @@ struct Shown {
 struct App {
     window: slint::Weak<Main>,
     model: RefCell<Model>,
+    prefs: RefCell<Prefs>,
     sender: RefCell<Option<Sender>>,
     news: Receiver<News>,
     /// News is waiting, and somebody has been told.
@@ -75,6 +87,7 @@ fn run() -> Result<(), String> {
     let app = Rc::new(App {
         window: window.as_weak(),
         model: RefCell::default(),
+        prefs: RefCell::new(proven_link::home().map(|h| Prefs::load(&h)).unwrap_or_default()),
         sender: RefCell::default(),
         news: incoming,
         told: Arc::clone(&told),
@@ -89,7 +102,6 @@ fn run() -> Result<(), String> {
         drawn: Cell::new(Instant::now()),
     });
     window.set_rows(ModelRc::from(app.rows.clone()));
-    window.set_can_browse(cfg!(windows));
     if !cfg!(windows) {
         window.global::<ui::Look>().set_mono("DejaVu Sans Mono".into());
     }
@@ -242,11 +254,51 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         a.to_end();
     });
     let a = Rc::clone(app);
+    w.on_step(move |by| {
+        let list = order(&a.model.borrow().chats, &a.prefs.borrow());
+        a.model.borrow_mut().step(by, &list, Instant::now());
+        a.follow.set(true);
+        a.refresh();
+        a.to_end();
+    });
+    let a = Rc::clone(app);
     w.on_set_folder(move |f| {
-        let mut m = a.model.borrow_mut();
-        if let Some(id) = m.selected {
-            m.folder(id, &f);
+        let id = a.model.borrow().selected;
+        if let Some(id) = id {
+            a.model.borrow_mut().folder(id, &f);
         }
+        a.refresh();
+    });
+    let a = Rc::clone(app);
+    w.on_set_model(move |name| {
+        let mut m = a.model.borrow_mut();
+        // A new chat without a model also follows the person's settings. One that goes on would keep the old one.
+        let none = name == "default" && m.chat().is_some_and(Chat::fresh);
+        m.choose_model((!none).then(|| name.into()));
+        drop(m);
+        a.refresh();
+    });
+    let a = Rc::clone(app);
+    w.on_pin(move |id| {
+        let saved =
+            a.model.borrow().chats.iter().find(|c| c.id.to_string() == id.as_str()).and_then(|c| c.saved);
+        if let Some(saved) = saved {
+            a.prefer(|p| p.pin(saved));
+        }
+    });
+    let a = Rc::clone(app);
+    w.on_set_by_folder(move |yes| a.prefer(|p| p.by_folder = yes));
+    let a = Rc::clone(app);
+    w.on_set_narrow(move |yes| a.prefer(|p| p.narrow = yes));
+    let a = Rc::clone(app);
+    w.on_set_appearance(move |i| {
+        a.prefer(|p| {
+            p.look = match i {
+                1 => Appearance::Light,
+                2 => Appearance::Dark,
+                _ => Appearance::System,
+            }
+        })
     });
     let a = Rc::clone(app);
     w.on_browse(move || a.browse());
@@ -272,6 +324,12 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_scrolled(move || {
         a.end.stop();
         a.follow.set(a.window.upgrade().is_some_and(|w| w.invoke_at_end()));
+    });
+    let a = Rc::clone(app);
+    w.on_resized(move || {
+        if a.follow.get() {
+            a.to_end();
+        }
     });
     let a = Rc::clone(app);
     w.on_open_tool(move |i| {
@@ -329,6 +387,17 @@ impl App {
     }
     #[cfg(not(windows))]
     fn browse(&self) {}
+
+    /// Changes how the window is, and keeps that for the next time.
+    fn prefer(self: &Rc<Self>, f: impl FnOnce(&mut Prefs)) {
+        f(&mut self.prefs.borrow_mut());
+        let home = proven_link::home().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
+        if let Err(e) = home.and_then(|h| self.prefs.borrow().save(&h)) {
+            self.model.borrow_mut().problem =
+                Some(format!("Your choice could not be saved for the next time: {e}"));
+        }
+        self.refresh();
+    }
 
     /// The window is gone. What the person confirmed is still carried out.
     fn finish(&self) {
@@ -405,14 +474,21 @@ impl App {
         self.drawn.set(Instant::now());
         let Some(w) = self.window.upgrade() else { return };
         let m = self.model.borrow();
-        let entries = m.chats.iter().rev().map(|c| Entry {
+        let prefs = self.prefs.borrow();
+        let entry = |c: &Chat| Entry {
             id: c.id.to_string().into(),
             title: c.title().into(),
             folder: short_folder(&c.folder).into(),
             status: status(c).into(),
             waiting: c.status == Status::Waiting && c.thread.is_some(),
+            working: c.starting
+                || (c.thread.is_some() && matches!(c.status, Status::Working | Status::Starting)),
             current: Some(c.id) == m.selected,
-        });
+            saved: c.saved.is_some(),
+            pinned: c.saved.is_some_and(|s| prefs.pins.contains(&s)),
+            heading: false,
+        };
+        let list = lines(&m.chats, &prefs);
         let found = m.found.iter().map(|f| Entry {
             id: format!("saved/{}", f.chat.chat).into(),
             title: f.chat.title.as_str().into(),
@@ -420,11 +496,25 @@ impl App {
                 Some((_, around)) => around.split_whitespace().collect::<Vec<_>>().join(" ").into(),
                 None => short_folder(&f.chat.folder).into(),
             },
-            current: m.chat().is_some_and(|c| c.saved == Some(f.chat.chat)),
             ..Entry::default()
         });
-        let entries = if m.words.is_empty() { entries.collect() } else { found.collect() };
-        same_or_set(&w.get_chats(), entries, |v| w.set_chats(v));
+        // Until something is looked for, the newest chats are there to go to.
+        let newest = m.chats.iter().rev().filter(|c| !c.fresh()).take(30).map(entry);
+        let results = if m.words.is_empty() { newest.collect() } else { found.collect() };
+        same_or_set(&w.get_results(), results, |v| w.set_results(v));
+        let entries = list.iter().map(|l| match l {
+            Line::Heading(h) => Entry { title: (*h).into(), heading: true, ..Entry::default() },
+            Line::Chat(c) => entry(c),
+        });
+        same_or_set(&w.get_chats(), entries.collect(), |v| w.set_chats(v));
+        w.set_by_folder(prefs.by_folder);
+        w.set_narrow(prefs.narrow);
+        w.set_appearance(match prefs.look {
+            Appearance::System => 0,
+            Appearance::Light => 1,
+            Appearance::Dark => 2,
+        });
+        w.set_active(m.chats.iter().any(|c| c.thread.is_some() || c.starting));
         w.set_connected(m.connected);
         w.set_stopped(m.stopped);
         let trouble = [&m.problem, &m.trouble].into_iter().flatten().cloned().collect::<Vec<_>>().join("\n");
@@ -439,7 +529,12 @@ impl App {
         });
         w.set_has_notes(!c.fresh());
         w.set_chat_notes_waiting(m.notes_waiting.get(&c.folder).map_or(0, |n| *n as i32));
-        w.set_status(if m.connected { status(c) } else { "Connecting" }.into());
+        w.set_status(match status(c) {
+            _ if !m.connected => "Connecting".into(),
+            // Nothing to say about a chat that waits for the person's next message.
+            "Ready" => SharedString::new(),
+            s => s.into(),
+        });
         w.set_working(matches!(c.status, Status::Working | Status::Waiting) && c.thread.is_some());
         w.set_running(c.thread.is_some());
         w.set_choosing(c.fresh());
@@ -447,12 +542,35 @@ impl App {
         w.set_chat(c.id.to_string().into());
         w.set_nothing_found(m.searched && m.found.is_empty());
         w.set_can_delete(m.connected && c.may_delete());
-        if w.get_folder() != c.folder.as_str() {
-            w.set_folder(c.folder.as_str().into());
-        }
-        same_or_set(&w.get_recent(), m.trusted.iter().take(6).map(SharedString::from).collect(), |v| {
-            w.set_recent(v)
+        w.set_pinned(entry(c).pinned);
+        w.set_folder(c.folder.trim().into());
+        w.set_folder_name(short_folder(c.folder.trim()).into());
+        let known = m.trusted.iter().take(8).map(|f| Choice {
+            id: f.into(),
+            text: short_folder(f).into(),
+            hint: f.into(),
+            on: *f == c.folder,
+            off: false,
         });
+        let browse = cfg!(windows).then(|| Choice {
+            id: "browse".into(),
+            text: "Open folder…".into(),
+            ..Choice::default()
+        });
+        same_or_set(&w.get_folders(), known.chain(browse).collect(), |v| w.set_folders(v));
+        // What a chat from an earlier time runs with is not known here.
+        let model = c.model.as_deref().or((c.fresh() || c.usual).then_some("default"));
+        let name = MODELS.iter().find(|(id, ..)| Some(*id) == model).map_or("Model", |(_, name, _)| name);
+        w.set_model_name(name.into());
+        w.set_may_model(m.may_choose_model());
+        let models = MODELS.iter().map(|(id, name, hint)| Choice {
+            id: (*id).into(),
+            text: (*name).into(),
+            hint: (*hint).into(),
+            on: Some(*id) == model,
+            off: false,
+        });
+        same_or_set(&w.get_models(), models.collect(), |v| w.set_models(v));
 
         w.set_asking(c.look.is_some());
         if let Some(l) = &c.look {

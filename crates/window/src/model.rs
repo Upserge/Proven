@@ -79,6 +79,10 @@ pub struct Chat {
     pub draft: String,
     /// Goes up when the draft changes in another way than by typing, so that the box takes it over.
     pub given_back: u64,
+    /// The model that the person chose for it, by the name `claude` knows it by.
+    pub model: Option<String>,
+    /// It began here without one, so `claude` chose.
+    pub usual: bool,
     /// The last reply is finished, so the next text begins a new one.
     over: bool,
     /// Claude is told about shared notes with the next message.
@@ -187,6 +191,8 @@ pub struct Model {
     pub chats: Vec<Chat>,
     pub selected: Option<u64>,
     pub trusted: Vec<String>,
+    /// The model for new chats.
+    pub model: Option<String>,
     /// "Stop everything" is in force.
     pub stopped: bool,
     /// Since when "Resume" is there.
@@ -351,6 +357,8 @@ impl Model {
             seen: now,
             draft: String::new(),
             given_back: 0,
+            model: None,
+            usual: false,
             over: false,
             told: false,
             first: None,
@@ -371,9 +379,26 @@ impl Model {
             Some(id) => id,
             None => {
                 let folder = self.chat().map(|c| c.folder.clone()).unwrap_or_default();
-                self.add(folder, None, now)
+                let id = self.add(folder, None, now);
+                let model = self.model.clone();
+                if let Some(c) = self.get(id) {
+                    c.model = model;
+                }
+                id
             }
         });
+    }
+
+    /// Goes to the chat that many places further in this list, and around at its ends.
+    pub fn step(&mut self, by: i32, list: &[u64], now: Instant) {
+        let at = list.iter().position(|id| Some(*id) == self.selected);
+        let next = match at {
+            Some(at) => (at as i64 + i64::from(by)).rem_euclid(list.len() as i64) as usize,
+            None => 0,
+        };
+        if let Some(id) = list.get(next) {
+            self.select(*id, now);
+        }
     }
 
     pub fn select(&mut self, id: u64, now: Instant) {
@@ -529,6 +554,33 @@ impl Model {
     pub fn folder(&mut self, id: u64, folder: &str) {
         if let Some(c) = self.get(id).filter(|c| c.fresh()) {
             folder.clone_into(&mut c.folder);
+        }
+    }
+
+    /// Can the model of the selected chat be chosen now? One that runs has to end first, so Claude may not
+    /// be busy in it, and it must be saved to go on.
+    pub fn may_choose_model(&self) -> bool {
+        self.chat().is_some_and(|c| {
+            let idle = c.saved.is_some() && c.status == Status::Idle && c.cards.is_empty() && self.connected;
+            !c.starting && !c.doomed && (c.thread.is_none() || idle)
+        })
+    }
+
+    /// Chooses the model of the selected chat. Without one, `claude` decides.
+    pub fn choose_model(&mut self, model: Option<String>) {
+        if !self.may_choose_model() {
+            return;
+        }
+        let Some(c) = self.selected.and_then(|id| self.get(id)) else { return };
+        if c.model == model {
+            return;
+        }
+        c.model.clone_from(&model);
+        if c.fresh() {
+            self.model = model;
+        } else {
+            // It goes on with the new model at the next message.
+            self.end();
         }
     }
 
@@ -760,6 +812,11 @@ impl Model {
             }
             (Why::Chats(skip), Reply::Chats(chats)) => {
                 let more = chats.len() as u32 >= PAGE && skip + PAGE < LISTED;
+                // A new chat begins in the folder that was used last, unless the person chose one.
+                let last = chats.first().filter(|_| skip == 0).map(|c| c.folder.clone());
+                if let Some(c) = self.chats.iter_mut().find(|c| c.fresh() && c.folder.is_empty()) {
+                    c.folder = last.unwrap_or_default();
+                }
                 for c in chats {
                     self.list(c, now);
                 }
@@ -894,11 +951,12 @@ impl Model {
 
     fn start(&mut self, id: u64) {
         let Some(c) = self.get(id) else { return };
-        let (folder, chat) = (c.folder.clone(), c.saved);
+        let (folder, chat, model) = (c.folder.clone(), c.saved, c.model.clone());
+        c.usual |= chat.is_none() && model.is_none();
         if chat.is_none() && !c.items.is_empty() {
             c.note("This chat is not saved, so Claude does not know what is above.");
         }
-        self.out.push((Request::Start { folder, chat, model: None }, Why::Start(id)));
+        self.out.push((Request::Start { folder, chat, model }, Why::Start(id)));
     }
 
     fn started(&mut self, id: u64, thread: u64, now: Instant) {

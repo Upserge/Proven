@@ -1363,3 +1363,16 @@ fn a_question_that_was_hidden_has_only_just_come_up() {
     t.m.close_notes(t.now);
     assert_eq!(t.m.deleting(t.now), None);
 }
+
+#[test]
+fn notes_opened_twice_work_when_one_request_is_refused() {
+    let mut t = Test::running();
+    t.m.open_notes(t.now);
+    let (first, _) = t.asks();
+    t.m.close_notes(t.now);
+    t.m.open_notes(t.now);
+    let (second, _) = t.asks();
+    t.answer(second, Err("Still busy with earlier requests. Try again."));
+    t.answer(first, Ok(Reply::Notes(vec![note(1, NoteStatus::Waiting, None)])));
+    assert!(!t.m.notes.failing() && t.m.may_change_notes(t.now + SETTLE));
+}

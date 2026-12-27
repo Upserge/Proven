@@ -301,7 +301,7 @@ impl Notes {
     pub fn listed(&mut self, folder: &str, all: Vec<Note>, now: Instant) -> Option<String> {
         let before = self.waiting().map(|(n, _)| n.clone());
         let p = self.page.as_mut().filter(|p| p.folder == folder)?;
-        (p.all, p.asked) = (Some(all), false);
+        (p.all, p.asked, p.failed) = (Some(all), false, false);
         if std::mem::take(&mut p.again) {
             self.ask();
         }

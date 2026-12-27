@@ -80,7 +80,8 @@ fn change(turn: u32) {
 }
 
 fn done(session: &str) {
-    out(json!({"type":"result","subtype":"success","is_error":false,"session_id":session}));
+    out(json!({"type":"result","subtype":"success","is_error":false,"session_id":session,
+        "modelUsage":{"demo":{"contextWindow":200_000}}}));
 }
 
 /// The session to go on with, or one that no other chat has.
@@ -112,14 +113,15 @@ fn main() {
                     m.clone_into(&mut mode);
                 }
                 out(json!({"type":"control_response","response":{"subtype":"success",
-                    "request_id":v["request_id"],"response":{"mode":mode,"applied":{"effort":effort},
-                    "totalTokens":21_000 + turn * 43_000,"maxTokens":200_000}}}));
+                    "request_id":v["request_id"],"response":{"mode":mode,"applied":{"effort":effort}}}}));
                 if v["request"]["subtype"] == "interrupt" {
                     done(&session);
                 }
             }
             Some("user") => {
                 turn += 1;
+                out(json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start",
+                    "message":{"model":"demo","usage":{"input_tokens":21_000 + turn * 43_000}}}}));
                 let hour = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()

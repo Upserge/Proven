@@ -919,7 +919,8 @@ export component Main inherits Window {
                     padding: 5px;
                     spacing: 5px;
                     list-of-choices := Choices {
-                        tight: root.height < 560px;
+                        // The longest one. What the others say below each choice matters.
+                        tight: menu == "model" && root.height < 560px;
                         items: menu == "folder" ? folders
                             : menu == "model" ? models
                             : menu == "mode" ? modes

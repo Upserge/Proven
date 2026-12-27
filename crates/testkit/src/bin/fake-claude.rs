@@ -18,7 +18,12 @@ fn ask(id: &str, command: &str) {
 fn say(t: &str) {
     out(json!({"type":"stream_event","parent_tool_use_id":null,
         "event":{"type":"content_block_delta","delta":{"type":"text_delta","text":t}}}));
-    out(json!({"type":"result","subtype":"success","is_error":false,"session_id":"s1"}));
+    let mut result = json!({"type":"result","subtype":"success","is_error":false,"session_id":"s1"});
+    if std::path::Path::new("tells").exists() {
+        result["modelUsage"] =
+            json!({"other":{"contextWindow":9},"some-model[1m]":{"contextWindow":200_000}});
+    }
+    out(result);
 }
 
 /// Tries to press "Allow" itself, as a program that claude runs could.
@@ -83,7 +88,6 @@ fn main() {
                     }
                 }
                 let about = match v["request"]["subtype"].as_str() {
-                    Some("get_context_usage") => json!({"totalTokens":said * 1000,"maxTokens":200_000}),
                     Some("get_settings") => json!({"effective":{},"applied":{"effort":effort}}),
                     Some("apply_flag_settings") => {
                         let new = v["request"]["settings"]["effortLevel"].as_str().unwrap();
@@ -124,6 +128,20 @@ fn main() {
             }
             Some("user") => {
                 said += 1;
+                if std::path::Path::new("tells").exists() {
+                    let start = |parent: Value, n: u64| {
+                        out(
+                            json!({"type":"stream_event","parent_tool_use_id":parent,"event":{"type":"message_start",
+                            "message":{"model":"some-model","usage":{"input_tokens":n,"cache_read_input_tokens":n * 2,
+                            "cache_creation_input_tokens":n}}}}),
+                        );
+                    };
+                    start(Value::Null, said * 200);
+                    out(json!({"type":"stream_event","parent_tool_use_id":null,
+                        "event":{"type":"message_delta","usage":{"output_tokens":said * 200}}}));
+                    // One of a helper agent, which does not count.
+                    start("helper".into(), 90_000);
+                }
                 let content = &v["message"]["content"];
                 // What this app puts in front of the person's words is a part of its own.
                 let before = content[0]["text"].as_str().unwrap_or_default();

@@ -3388,6 +3388,7 @@ dependencies = [
 name = "proven-window"
 version = "0.1.0"
 dependencies = [
+ "proven-history",
  "proven-link",
  "rfd",
  "serde_json",

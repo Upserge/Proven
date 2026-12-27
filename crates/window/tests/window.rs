@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 use proven_link::{Card, Event, Look, Message, Reply, Request, State, Status, Thread};
 use proven_window::markdown::{blocks, web, Block};
-use proven_window::model::{summary, Item, Model, SETTLE};
+use proven_window::model::{summary, Item, Model, GONE, SETTLE};
 use std::time::Instant;
 
 struct Test {
@@ -524,7 +524,7 @@ fn a_chat_that_could_not_be_saved_says_so_when_it_goes_on() {
     let (id, _) = t.asks();
     t.answer(id, Ok(Reply::Look(look(true))));
     assert!(matches!(t.asks().1, Request::Start { chat: None, .. }));
-    assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.contains("could not be saved")));
+    assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.contains("is not saved")));
 }
 
 #[test]
@@ -539,5 +539,59 @@ fn a_reply_that_claude_will_not_remember_is_said_so() {
     let (id, _) = t.asks();
     t.answer(id, Ok(Reply::Look(look(true))));
     assert!(matches!(t.asks().1, Request::Start { chat: None, .. }));
-    assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.contains("could not be saved")));
+    assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.contains("is not saved")));
+}
+
+#[test]
+fn a_chat_that_is_gone_goes_on_as_a_new_one() {
+    // "Said" tells whether there is anything above that Claude no longer knows.
+    for said in [false, true] {
+        let mut t = Test::running();
+        if !said {
+            t.m.chats[0].items.clear();
+        }
+        t.event(7, Event::Ended { code: Some(1) });
+        t.m.say("more");
+        let (id, _) = t.asks();
+        t.answer(id, Ok(Reply::Look(look(true))));
+        let (id, r) = t.asks();
+        assert!(matches!(r, Request::Start { chat: Some(70), .. }));
+        t.answer(id, Err(GONE));
+        assert_eq!((t.m.problem.as_ref(), t.m.chat().unwrap().draft.as_str()), (None, ""));
+        let warned = matches!(t.items().last(), Some(Item::Note(n)) if n.contains("is not saved"));
+        assert_eq!(warned, said);
+        let (id, r) = t.asks();
+        assert!(matches!(r, Request::Start { chat: None, .. }));
+        t.answer(id, Ok(Reply::Started { thread: 8, chat: Some(71) }));
+        assert_eq!(t.asks().1, Request::Say { thread: 8, text: "more".into() });
+        assert_eq!(t.m.chat().unwrap().saved, Some(71));
+    }
+    // Any other refusal leaves the chat as it is.
+    let mut t = Test::running();
+    t.event(7, Event::Ended { code: Some(1) });
+    t.m.say("more");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Err("Everything is stopped."));
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.saved, c.draft.as_str()), (Some(70), "more"));
+    assert!(t.m.out.is_empty());
+}
+
+#[test]
+fn the_history_says_that_a_chat_is_gone_in_these_words() {
+    use proven_history::{ChatId, Claude, History};
+    let folder = std::env::temp_dir().join(format!("proven-window-gone-{}", std::process::id()));
+    let claude = Claude { home: folder.join("claude"), temp: None };
+    let mut h = History::open(&folder.join("history"), claude).unwrap();
+    let chat = h.begin(1, None, &folder).unwrap();
+    h.record(1, proven_history::Event::Ended).unwrap();
+    h.delete(chat).unwrap();
+    for id in [chat, ChatId(99)] {
+        assert_eq!(h.reopen(id, &folder).unwrap_err().to_string(), GONE);
+        assert_eq!(h.recover(id).unwrap_err().to_string(), GONE);
+    }
+    drop(h);
+    std::fs::remove_dir_all(&folder).unwrap();
 }

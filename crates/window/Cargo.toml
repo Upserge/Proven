@@ -13,6 +13,9 @@ slint = { version = "=1.19.1", default-features = false, features = ["compat-1-2
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.15", default-features = false }
 
+[dev-dependencies]
+proven-history = { path = "../history" }
+
 [build-dependencies]
 slint-build = "=1.19.1"
 

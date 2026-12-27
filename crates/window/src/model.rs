@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 /// before it, or for something else, would allow this one. The same goes for trust and for "Resume".
 pub const SETTLE: Duration = Duration::from_millis(600);
 
+/// What the chat history says about a chat that it does not have.
+pub const GONE: &str = "This chat no longer exists.";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
     Said(String),
@@ -441,7 +444,7 @@ impl Model {
         let Some(c) = self.get(id) else { return };
         let (folder, chat) = (c.folder.clone(), c.saved);
         if chat.is_none() && c.items.iter().any(|i| !matches!(i, Item::Note(_))) {
-            c.note("This chat could not be saved, so Claude does not know what is above.");
+            c.note("This chat is not saved, so Claude does not know what is above.");
         }
         self.out.push((Request::Start { folder, chat, model: None }, Why::Start(id)));
     }
@@ -472,6 +475,13 @@ impl Model {
     }
 
     fn failed(&mut self, why: Why, problem: String) {
+        if let (Why::Start(id), GONE) = (&why, problem.as_str()) {
+            // It was deleted, or it ended before anything was said in it. The person still wants an answer
+            // to what they wrote, so it goes on as a new chat, which says that Claude knows nothing.
+            if self.get(*id).is_some_and(|c| c.saved.take().is_some()) {
+                return self.start(*id);
+            }
+        }
         match why {
             Why::Look(id) | Why::Trust(id) | Why::Start(id) => self.give_back(id),
             Why::Say(id, text) => {

@@ -1,6 +1,6 @@
 //! Input from outside: nothing may crash, and only a complete tool request may become a card.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use proven_harness::protocol::{parse, Incoming, Read};
+use proven_harness::protocol::{knows_summary, parse, Incoming, Read};
 use proven_harness::{locate, text, trust};
 
 fn random(seed: &mut u64) -> u64 {
@@ -59,6 +59,16 @@ fn the_room_is_that_of_the_model_that_answered() {
     }
     // One without a name is not known to be any of them.
     assert_eq!(read("new").room(&[(String::new(), 5), ("[1m]".into(), 5)]), None);
+}
+
+#[test]
+fn an_old_claude_is_not_asked_how_full_a_conversation_is() {
+    for v in ["2.1.352", "2.1.358", "2.2.0", "3.0.0"] {
+        assert!(knows_summary(v), "{v}");
+    }
+    for v in ["2.1.128", "2.1.351", "1.9.999", "2.1", "0", "", "new", "2.1.352-x"] {
+        assert!(!knows_summary(v), "{v}");
+    }
 }
 
 #[test]

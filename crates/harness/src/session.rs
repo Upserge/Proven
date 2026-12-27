@@ -219,6 +219,8 @@ struct State {
     asked: Vec<Asked>,
     /// For each tool in use that edits files: what it will have changed.
     edits: HashMap<String, String>,
+    /// `claude` can say how full the conversation is.
+    knows: bool,
     /// The newest answer of the model service, and how long it is.
     read: Option<(protocol::Read, u64)>,
     /// Lines for `claude`. `None` once closed.
@@ -380,7 +382,10 @@ impl Shared {
                     None => {}
                 }
             }
-            Incoming::Response { request, effort, .. } if request == ABOUT => {
+            Incoming::Response { request, context, effort, .. } if request == ABOUT => {
+                if let Some((used, most)) = context {
+                    self.tell(Update::Context { used, most });
+                }
                 if let Some(effort) = effort {
                     self.tell(Update::Effort(effort));
                 }
@@ -388,6 +393,7 @@ impl Shared {
             Incoming::Limits(limits) => self.tell(Update::Limits(limits)),
             Incoming::Init { session, version, mode } => {
                 self.in_mode(&mode);
+                lock(&self.state).knows = protocol::knows_summary(&version);
                 self.tell(Update::Loaded { session, version, mode });
             }
             Incoming::Mode(mode) => self.in_mode(&mode),
@@ -431,9 +437,13 @@ impl Shared {
                 let mut s = lock(&self.state);
                 // A command can have changed the effort too.
                 s.send(&protocol::applied(ABOUT));
-                // `claude` can also be asked for this, but then it sends much to the model service (seen with
-                // 2.1.128 and 2.1.358).
-                let context = s.read.take().and_then(|(read, written)| {
+                let read = s.read.take();
+                if s.knows {
+                    // It can use less than the model could take, so only it knows how much fits.
+                    s.send(&protocol::context(ABOUT));
+                    return;
+                }
+                let context = read.and_then(|(read, written)| {
                     Some((read.tokens.saturating_add(written), read.room(&room)?))
                 });
                 drop(s);
@@ -603,6 +613,7 @@ impl Session {
                 next_ask: 0,
                 asked: Vec::new(),
                 edits: HashMap::new(),
+                knows: false,
                 read: None,
                 out: Some(out),
             }),

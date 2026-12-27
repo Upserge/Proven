@@ -100,6 +100,8 @@ pub struct Chat {
     pub usual: bool,
     /// How much the person wants Claude to think before it answers.
     pub effort: Option<Effort>,
+    /// They chose it while it ran, and Claude has not said that it does so.
+    unconfirmed: bool,
     /// How much it does while it runs, and how full the conversation is, as Claude says.
     doing: Option<Effort>,
     pub context: Option<(u64, u64)>,
@@ -207,7 +209,10 @@ impl Chat {
     fn stopped(&mut self) {
         self.over = true;
         // The next `claude` does not remember it, and the person was shown this one.
-        self.effort = self.doing.take().or(self.effort);
+        let doing = self.doing.take();
+        if !std::mem::take(&mut self.unconfirmed) {
+            self.effort = doing.or(self.effort);
+        }
         self.thread = None;
         self.cards.clear();
         self.starting = false;
@@ -441,6 +446,7 @@ impl Model {
             model: None,
             usual: false,
             effort: None,
+            unconfirmed: false,
             doing: None,
             context: None,
             mode: None,
@@ -738,6 +744,7 @@ impl Model {
         }
         if let Some(c) = self.selected.and_then(|id| self.get(id)) {
             c.effort = effort;
+            c.unconfirmed = c.thread.is_some();
         }
     }
 
@@ -1537,6 +1544,7 @@ impl Model {
             let Some(c) = self.get(id) else { continue };
             (c.folder, c.status) = (t.folder, t.status);
             (c.doing, c.context) = (t.effort, t.context.or(c.context));
+            c.unconfirmed &= c.doing != c.effort;
             c.is_in(t.mode);
             c.saved = t.chat.or(c.saved);
             self.only(id);

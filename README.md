@@ -21,6 +21,7 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 | `crates/link` | The connection between a window and the background process, and every message they exchange | The same tests |
 | `crates/window` | What you see. It reports what you press and never decides anything | Tests of everything it shows and asks for, and a run through the real window on Windows |
 | `crates/history` | Saves, searches, reopens and deletes chats | When a chat may be added to or deleted is proven in the core. The rest, such as removing every file, is tested, also with the real `claude`, on Windows and Linux |
+| `crates/memory` | Keeps the notes that a project's chats share, and works out what each running chat should be told next | Which notes may reach a chat is proven in the core. The rest is tested, on Windows and Linux |
 | `crates/testkit` | The stand-ins | Not shipped |
 
 The harness can only tell `claude` "allowed" by using up an `Approval`, and only the core can make one. The Rust compiler enforces that.
@@ -33,12 +34,14 @@ These checks stop scripts and accidents, not a determined attack: a program you 
 
 Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
 
+Shared notes: a note waits for you if its chat has read the web or a connected tool. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. This stops accidents, not a command built to get past it. The mark belongs to one chat: if that chat writes web text to a file and another chat reads the file, the other chat is not marked. Text that looks like a password or key is refused, but no such check finds every secret.
+
 ## Checks
 
 ```
 cargo test
 proofs/tools.sh && proofs/check.sh      # Linux
-python3 proofs/mutants.py               # breaks the core 27 ways; every one must be caught
+python3 proofs/mutants.py               # breaks the core 39 ways; every one must be caught
 CLAUDE_BIN=/path/to/claude cargo test -p testkit -p proven-history --test real -- --ignored
 ```
 

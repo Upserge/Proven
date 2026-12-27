@@ -2,7 +2,7 @@
 //! Lean proves the rules about the source. This would catch a compiler or translation mistake.
 //! Each expected answer is worked out from the whole history, not from the core's own state.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use proven_core::{approval, chats, history, memory, project};
+use proven_core::{approval, chats, facts, history, memory, project};
 
 struct Rng(u64);
 impl Rng {
@@ -138,6 +138,73 @@ fn memory_and_chats() {
             }
         }
     });
+}
+
+#[test]
+fn facts_reach_chats() {
+    use facts::{step, Action, Event as E};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Now {
+        Waits(u64),
+        InUse(u64),
+    }
+    let (mut given, mut replaced) = (0, 0);
+    sequences(|r| {
+        let mut s = facts::new();
+        let mut outside = std::collections::HashSet::new();
+        // One state for each number is enough, because saving a number again ends its earlier use.
+        let mut now = std::collections::HashMap::new();
+        for _ in 0..40 {
+            let (kind, chat, fact, other, project) =
+                (r.below(12), r.below(3), r.below(3), r.below(3), r.below(2));
+            let in_use = |f| now.get(&f) == Some(&Now::InUse(project));
+            let (e, want) = match kind {
+                0 => (E::ReadOutside { chat }, 0),
+                1..=3 => (E::ChatSaves { chat, fact, project }, if outside.contains(&chat) { 2 } else { 1 }),
+                4 => (E::UserSaves { fact, project }, 1),
+                5 | 6 => {
+                    let ok = now.get(&fact) == Some(&Now::Waits(project));
+                    (E::UserApproves { fact, project }, if ok { 1 } else { 5 })
+                }
+                7 => (E::Remove { fact }, 0),
+                8 | 9 => {
+                    let ok = fact != other && in_use(fact) && in_use(other);
+                    (E::Replace { old: fact, new: other, project }, if ok { 3 } else { 5 })
+                }
+                _ => {
+                    let read = memory::Event::Read { reader: project, owner: project };
+                    let (_, memory::Action::Read(permit)) = memory::step(memory::new(), read) else {
+                        panic!("a project reads its own memory")
+                    };
+                    (E::Give { fact, permit }, if in_use(fact) { 4 } else { 5 })
+                }
+            };
+            let (s2, a) = step(s, e);
+            s = s2;
+            let got = match a {
+                Action::Nothing => 0,
+                Action::Shared => 1,
+                Action::Waits => 2,
+                Action::Replaced => 3,
+                Action::Give(p) => {
+                    assert_eq!(p.fact(), fact);
+                    4
+                }
+                Action::Refuse => 5,
+            };
+            assert_eq!(got, want);
+            match (kind, want) {
+                (0, _) => drop(outside.insert(chat)),
+                (_, 1) => drop(now.insert(fact, Now::InUse(project))),
+                (_, 2) => drop(now.insert(fact, Now::Waits(project))),
+                (7, _) | (_, 3) => drop(now.remove(&fact)),
+                _ => {}
+            }
+            given += u32::from(want == 4);
+            replaced += u32::from(want == 3);
+        }
+    });
+    assert!(given > 10_000 && replaced > 1_000, "the test must reach these decisions");
 }
 
 #[test]

@@ -29,7 +29,7 @@ MUTANTS = [
     ("anyone can close a chat", C, "open: remove(open, chat, holder)", "open: crate::pairs::remove_first(open, chat)"),
     ("any thread can save to any chat", H, "if has(&running, chat, thread) {", "if has_first(&running, chat) {"),
     ("saving works after the thread ended", H, "running: remove(running, chat, thread), deleted", "running, deleted"),
-    ("a chat is deleted while claude runs it", H, "if has_first(&running, chat) {\n                (History { running, deleted }, Action::Refuse)\n            } else {\n                (History { running, deleted: add", "if has_first(&deleted, chat) {\n                (History { running, deleted }, Action::Refuse)\n            } else {\n                (History { running, deleted: add"),
+    ("a chat is deleted while claude runs it", H, "UserDelete { chat } => {\n            if has_first(&running, chat) {", "UserDelete { chat } => {\n            if has(&running, chat, chat) {"),
     ("a deleted chat can come back", H, "has_first(&deleted, chat) || has_first(&running, chat)", "has_first(&running, chat)"),
     ("two threads can run one chat", H, "has_first(&deleted, chat) || has_first(&running, chat)", "has_first(&deleted, chat)"),
     ("some chats cannot be started", H, "has_first(&deleted, chat) || has_first(&running, chat)", "chat == 0 || has_first(&deleted, chat) || has_first(&running, chat)"),

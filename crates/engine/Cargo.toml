@@ -3,6 +3,7 @@ name = "proven-engine"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lib]
 name = "proven_engine"

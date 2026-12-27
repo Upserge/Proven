@@ -31,12 +31,13 @@ fn turn(s: &Session, rx: &Receiver<Update>, allow: bool) -> (u32, String, String
     loop {
         match next(rx) {
             Update::Card { card, tool, details, .. } => {
-                assert_eq!(tool, "Write");
+                assert!(tool == "Write" || tool == "Edit");
                 assert!(details.contains("hello.txt"));
                 cards += 1;
                 assert!(if allow { s.allow(card) } else { s.deny(card, "The person said no.") });
             }
             Update::Text(t) => text.push_str(&t),
+            Update::Changed { change, .. } => text.push_str(&change),
             Update::TurnEnded { session, ok, .. } => return (cards, text, session, ok),
             Update::Ended { code } => panic!("claude ended early: {code:?}"),
             _ => {}
@@ -94,8 +95,16 @@ fn full_conversation() {
     assert!(cards == 1 && !file.exists(), "a denied write must not happen");
 
     s.say(&write);
-    let (cards, _, id, ok) = turn(&s, &rx, true);
+    let (cards, text, id, ok) = turn(&s, &rx, true);
     assert!(cards == 1 && ok && file.exists(), "an allowed write must happen");
+    let change = format!("+1 -0 {}\n@@ -0,0 +1,1 @@\n+hi", file.display());
+    assert!(text.starts_with(&change), "{text}");
+    s.say(&format!(
+        "DO {}",
+        serde_json::json!({ "call": ["Edit", {"file_path":file,"old_string":"hi","new_string":"ho"}] })
+    ));
+    let (_, text, _, _) = turn(&s, &rx, true);
+    assert!(text.contains("hello.txt\n@@ -1,1 +1,1 @@\n-hi\n+ho"), "{text}");
 
     // Files outside the folder that the person names go with the message, pictures as pictures.
     let (words, picture) = (root.join("some words.txt"), root.join("a picture.png"));

@@ -187,6 +187,14 @@ fn main() {
                         );
                         say("used");
                     }
+                    "edit" => {
+                        let patch = json!([{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-old","+new"]}]);
+                        out(
+                            json!({"type":"user","tool_use_result":{"filePath":rest,"structuredPatch":patch},
+                            "message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"done"}]}}),
+                        );
+                        say("edited");
+                    }
                     "compact" => {
                         out(json!({"type":"system","subtype":"compact_boundary"}));
                         say("compacted");

@@ -1165,3 +1165,24 @@ fn deleting_a_chat_deletes_its_pasted_pictures() {
     w.ask(Request::DeleteChat { chat }).unwrap();
     assert_eq!(files.map(|f| f.exists()), [false, true, true, true, true]);
 }
+
+/// Also when nobody was asked, so that it can still be looked at later.
+#[test]
+fn what_claude_changed_is_saved_with_the_chat() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let t = w.start(&p);
+    w.say(t, "edit /work/a b.rs");
+    let change = w.event(t, "change", |e| match e {
+        Event::Changed { change, .. } => Some(change.clone()),
+        _ => None,
+    });
+    assert_eq!(change, "+1 -1 /work/a b.rs\n@@ -1,1 +1,1 @@\n-old\n+new");
+    w.close(t);
+    let chat = w.chats()[0].chat;
+    let Ok(Reply::Entries(all)) = w.ask(Request::Entries { chat, before: None, most: 9 }) else {
+        panic!("no answer")
+    };
+    assert_eq!((all[1].kind, &all[1].text), (proven_link::Kind::Changed, &change));
+}

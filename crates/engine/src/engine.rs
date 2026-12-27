@@ -960,6 +960,7 @@ impl Engine {
                 return;
             }
             Update::ToolDone { call, ok, result } => Event::ToolDone { call, ok, result },
+            Update::Changed { call, change } => Event::Changed { call, change },
             Update::Compacted => Event::ContextLost {},
             // Nobody can answer it any more.
             Update::Card { .. } if t.ending => return,
@@ -1104,6 +1105,7 @@ fn shown_entry(e: proven_history::Entry) -> proven_link::Entry {
         Kind::Tool(Some(Answer::Allowed)) => Shown::Allowed,
         Kind::Tool(Some(Answer::Denied)) => Shown::Denied,
         Kind::Tool(Some(Answer::Cancelled) | None) => Shown::Unanswered,
+        Kind::Changed => Shown::Changed,
     };
     proven_link::Entry { entry: e.id, kind, at: millis(e.at), text: text::reveal(&e.text) }
 }

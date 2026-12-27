@@ -32,6 +32,51 @@ fn used(call: &str, bad: bool, text: &str) {
         {"type":"tool_result","tool_use_id":call,"is_error":bad,"content":text}]}}));
 }
 
+/// A file that was changed, with what `claude` says about it.
+fn changed(call: &str, file: &str, mut how: Value) {
+    use_tool(call, "Edit", &json!({"file_path":file,"old_string":"…","new_string":"…"}));
+    how["filePath"] = json!(file);
+    out(json!({"type":"user","tool_use_result":how,"message":{"content":[
+        {"type":"tool_result","tool_use_id":call,"content":"The file has been updated."}]}}));
+}
+
+/// Changes two files, one of them twice.
+fn change(turn: u32) {
+    let folder = std::env::current_dir().unwrap_or_default();
+    let at = |name: &str| folder.join(name).display().to_string();
+    let part = |old: u32, new: u32, lines: &[&str]| {
+        let count = |but: char| lines.iter().filter(|l| !l.starts_with(but)).count();
+        json!({"oldStart":old,"oldLines":count('+'),"newStart":new,"newLines":count('-'),"lines":lines})
+    };
+    let first = part(
+        11,
+        11,
+        &[
+            " fn export(name: &str, data: &[u8]) -> io::Result<()> {",
+            "-    dialog.close();",
+            "-    let _ = write(name, data);",
+            "+    let mut file = File::create(name)?;",
+            "+    file.write_all(data)?;",
+            "+    dialog.close();",
+            "     Ok(())",
+            " }",
+        ],
+    );
+    let second = part(
+        40,
+        41,
+        &[" // Buttons", "-const EXPORT: &str = \"Export\";", "+const EXPORT: &str = \"Export…\";"],
+    );
+    changed(&format!("a{turn}"), &at("export.rs"), json!({"structuredPatch":[first, second]}));
+    let more = part(1, 1, &["+use std::fs::File;", " use std::io::{self, Write};"]);
+    changed(&format!("b{turn}"), &at("export.rs"), json!({"structuredPatch":[more]}));
+    let test =
+        "#[test]\nfn an_empty_list_can_be_exported() {\n    export(\"list.csv\", b\"\").unwrap();\n}\n";
+    let new = json!({"type":"create","content":test,"structuredPatch":[]});
+    changed(&format!("c{turn}"), &at("docs/tests.rs"), new);
+    write("I changed two files.");
+}
+
 fn done(session: &str) {
     out(json!({"type":"result","subtype":"success","is_error":false,"session_id":session}));
 }
@@ -72,8 +117,9 @@ fn main() {
                     done(&session);
                     continue;
                 }
-                // Notes can stand above it.
-                let text = text.lines().last().unwrap_or_default();
+                // Notes can stand above it, and files below it.
+                let words = text.lines().rfind(|l| !l.is_empty() && !l.starts_with("@\""));
+                let text = words.unwrap_or_default();
                 // Notes: ones that can be shared at once, and ones from a chat that read the web.
                 if text.contains("remember") {
                     if text.contains("web") {
@@ -92,6 +138,11 @@ fn main() {
                         used(&call, false, "Saved.");
                     }
                     write("I saved that for the other chats.");
+                    done(&session);
+                    continue;
+                }
+                if text.contains("edit") {
+                    change(turn);
                     done(&session);
                     continue;
                 }

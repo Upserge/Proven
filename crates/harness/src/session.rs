@@ -137,6 +137,11 @@ pub enum Update {
         /// The start of what came back, safe to show.
         result: String,
     },
+    /// A tool changed a file. Says what, as in `change`. Safe to show.
+    Changed {
+        call: String,
+        change: String,
+    },
     /// claude replaced the conversation so far with a summary.
     Compacted,
     TurnEnded {
@@ -289,7 +294,11 @@ impl Shared {
             Incoming::ToolsDone(done) => {
                 for d in done {
                     let result = reveal(&short(&d.result, MAX_RESULT));
-                    self.tell(Update::ToolDone { call: line(&d.call), ok: d.ok, result });
+                    let call = line(&d.call);
+                    self.tell(Update::ToolDone { call: call.clone(), ok: d.ok, result });
+                    if let Some(change) = d.change {
+                        self.tell(Update::Changed { call, change });
+                    }
                 }
             }
             Incoming::Compacted => self.tell(Update::Compacted),

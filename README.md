@@ -34,6 +34,8 @@ These checks stop scripts and accidents, not a determined attack: a program you 
 
 Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
 
+The page with changes lists what Claude's own editing tools changed in a chat, as `claude` reports it. What a command changed is not in it.
+
 Files that you add to a message are read by `claude` itself, wherever they are, because you named them. Pictures that you paste are kept in the app's own folder until you delete the chat.
 
 Shared notes: Claude may save and read them without asking, through two tools that the app carries itself. Every other tool goes through `claude`'s usual questions. A note waits for you if its chat has read the web or a connected tool. The window lists those, and shows each one in full before you can share it. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. This stops accidents, not a command built to get past it. So does a chat that got a command other than a few of `claude`'s own, one that went on outside the app, and one that was running when the background process was killed, because nobody noticed what those read. The mark belongs to one chat: if that chat writes web text to a file and another chat reads the file, the other chat is not marked. Text that looks like a password or key is refused, but no such check finds every secret.

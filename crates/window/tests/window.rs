@@ -799,9 +799,11 @@ fn a_chat_that_goes_on_without_this_window_is_shown_whole() {
     t.event(9, Event::TurnEnded { ok: false, reason: "tired".into() });
     let (id, _) = t.asks();
     t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "new"), said(3, "newer")])));
-    let expected = ["old", "new", "newer"].map(|s| Item::Said(s.into()));
-    assert_eq!(t.items()[..3], expected);
-    assert_eq!(t.items()[3..], [Item::Note("Stopped: tired".into())]);
+    let one = |s: &str| Item::Said(s.into());
+    // The reply that this window heard is kept, although the answer above left it out.
+    assert!(matches!(&t.items()[2], Item::Reply { text, .. } if text == "reply"));
+    assert_eq!((&t.items()[..2], &t.items()[3]), (&[one("old"), one("new")][..], &one("newer")));
+    assert_eq!(t.items()[4..], [Item::Note("Stopped: tired".into())]);
 }
 
 #[test]
@@ -875,4 +877,41 @@ fn a_chat_continued_before_it_was_loaded_shows_nothing_twice() {
     let (id, _) = t.asks();
     t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "more")])));
     assert_eq!(t.items(), [Item::Said("old".into()), Item::Said("more".into())]);
+}
+
+#[test]
+fn what_a_state_skips_is_loaded_again() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "one")])));
+    let mut now = thread(vec![]);
+    now.chat = Some(5);
+    t.event = 1;
+    t.state(vec![now.clone()]);
+    // An old page is on its way when this window misses something.
+    t.m.chats.iter_mut().find(|c| c.saved == Some(5)).unwrap().items.insert(0, Item::Earlier(1));
+    t.m.open_tool(0);
+    let (old, _) = t.asks();
+    t.event = 9;
+    t.state(vec![now]);
+    let (id, _) = t.asks();
+    t.answer(old, Ok(Reply::Entries(vec![said(0, "zero")])));
+    assert!(!t.items().contains(&Item::Said("zero".into())), "too old");
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "one"), said(2, "two")])));
+    assert_eq!(t.items(), [Item::Said("one".into()), Item::Said("two".into())]);
+}
+
+#[test]
+fn a_deletion_that_was_cut_short_is_known() {
+    let mut t = Test::running();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    assert!(t.m.busy_deleting());
+    t.asks();
+    t.m.disconnect();
+    assert!(!t.m.busy_deleting());
+    assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.starts_with("This chat was not deleted.")));
 }

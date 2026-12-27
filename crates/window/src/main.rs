@@ -108,6 +108,7 @@ fn run() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let done = window.run().map_err(|e| e.to_string());
     HERE.with(|h| h.borrow_mut().take());
+    app.finish();
     app.sender.take(); // Says goodbye. Threads carry on.
     done
 }
@@ -296,6 +297,19 @@ impl App {
     }
     #[cfg(not(windows))]
     fn browse(&self) {}
+
+    /// The window is gone. What the person confirmed is still carried out.
+    fn finish(&self) {
+        let until = Instant::now() + Duration::from_secs(10);
+        self.post();
+        while self.sender.borrow().is_some() && self.model.borrow().busy_deleting() {
+            match self.news.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(News::Message(m)) => self.model.borrow_mut().receive(m, Instant::now()),
+                _ => return,
+            }
+            self.post();
+        }
+    }
 
     /// Takes in all news that has arrived.
     fn hear(self: &Rc<Self>) {

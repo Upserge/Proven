@@ -12,6 +12,8 @@ pub const SETTLE: Duration = Duration::from_millis(600);
 pub const PAGE: u32 = 200;
 /// Stands for what is not loaded.
 const EARLIER: &str = "The earlier part of this chat is not shown yet.";
+const RUNNING: &str = "This chat was already running. What came before is not shown.";
+const MISSED: &str = "Some of what happened here is not shown, because this window fell behind.";
 /// More chats than this are only found by searching.
 const LISTED: u32 = 2000;
 
@@ -58,6 +60,10 @@ pub struct Chat {
     /// Goes up with every event, and what it was when its contents were asked for.
     live: u64,
     asked: u64,
+    /// The number of the last request for its contents. Answers to earlier ones are too old.
+    request: u64,
+    /// Something in the middle was missed.
+    holes: bool,
     pub items: Vec<Item>,
     pub status: Status,
     /// Open cards, oldest first, and when the first of them came up.
@@ -161,7 +167,7 @@ pub enum Why {
     Chats(u32),
     Search(String),
     /// What was said before this entry, or last.
-    Entries(u64, Option<u64>),
+    Entries(u64, Option<u64>, u64),
     Rename(u64, String),
     Delete(u64),
     /// Ending a thread to delete its chat.
@@ -266,6 +272,8 @@ impl Model {
             loaded: Loaded::Yes,
             live: 0,
             asked: 0,
+            request: 0,
+            holes: false,
             items: vec![],
             status: Status::Starting,
             cards: vec![],
@@ -314,8 +322,10 @@ impl Model {
         if let (Some(chat), Loaded::No, true) = (c.saved, c.loaded, quiet) {
             c.loaded = Loaded::Soon;
             c.asked = c.live;
-            let id = c.id;
-            self.out.push((Request::Entries { chat, before: None, most: PAGE }, Why::Entries(id, None)));
+            c.request += 1;
+            let (id, request) = (c.id, c.request);
+            self.out
+                .push((Request::Entries { chat, before: None, most: PAGE }, Why::Entries(id, None, request)));
         }
     }
 
@@ -383,6 +393,11 @@ impl Model {
 
     pub fn keep(&mut self) {
         self.deleting = None;
+    }
+
+    /// Is a deletion that the person confirmed still under way?
+    pub fn busy_deleting(&self) -> bool {
+        self.chats.iter().any(|c| c.doomed)
     }
 
     /// Is the person being asked, and for long enough to mean the answer?
@@ -570,9 +585,11 @@ impl Model {
             if let (Some(Item::Earlier(before)), Some(chat), Loaded::Yes) =
                 (c.items.get(item), c.saved, c.loaded)
             {
-                let (id, before) = (c.id, Some(*before));
+                let (id, before, request) = (c.id, Some(*before), c.request + 1);
+                c.request = request;
                 c.loaded = Loaded::Soon;
-                self.out.push((Request::Entries { chat, before, most: PAGE }, Why::Entries(id, before)));
+                self.out
+                    .push((Request::Entries { chat, before, most: PAGE }, Why::Entries(id, before, request)));
                 return;
             }
             if let Some(Item::Tool { open, .. }) = c.items.get_mut(item) {
@@ -620,13 +637,16 @@ impl Model {
     }
 
     fn gap(&mut self) {
-        for c in self.chats.iter_mut().filter(|c| c.thread.is_some()) {
+        for c in &mut self.chats {
             c.version += 1;
-            c.over = true;
             if c.saved.is_some() {
-                c.loaded = Loaded::No;
+                // It can have gone on in another window, even if it does not run now.
+                (c.loaded, c.holes) = (Loaded::No, true);
             }
-            c.note("Some of what happened here is not shown, because this window fell behind.");
+            if c.thread.is_some() {
+                c.over = true;
+                c.note(MISSED);
+            }
         }
     }
 
@@ -667,7 +687,11 @@ impl Model {
                     self.look_for();
                 }
             }
-            (Why::Entries(id, before), Reply::Entries(entries)) => self.entries(id, before, entries),
+            (Why::Entries(id, before, request), Reply::Entries(entries)) => {
+                if self.get(id).is_some_and(|c| c.request == request) {
+                    self.entries(id, before, entries);
+                }
+            }
             (Why::Rename(id, title), _) => {
                 if let Some(c) = self.get(id) {
                     c.name = title;
@@ -697,25 +721,32 @@ impl Model {
     fn entries(&mut self, id: u64, before: Option<u64>, entries: Vec<proven_link::Entry>) {
         use proven_link::Kind;
         let Some(c) = self.get(id).filter(|c| c.loaded == Loaded::Soon) else { return };
-        let mut kept = Vec::new();
+        let first = entries.first().map(|e| e.entry).filter(|_| entries.len() as u32 >= PAGE);
+        let mut entries = entries;
+        let mut here = std::mem::take(&mut c.items);
         if before.is_some() {
-            if matches!(c.items.first(), Some(Item::Earlier(_))) {
-                c.items.remove(0);
+            if matches!(here.first(), Some(Item::Earlier(_))) {
+                here.remove(0);
             }
         } else if c.live != c.asked {
             // Something happened since, which may or may not be in this answer.
-            c.loaded = Loaded::No;
+            (c.items, c.loaded) = (here, Loaded::No);
             return self.load();
         } else {
-            // Notes are not saved. Those at the end say how things are now.
-            let end = c.items.iter().rposition(|i| !matches!(i, Item::Note(_))).map_or(0, |i| i + 1);
-            kept = c.items.split_off(end);
-            kept.retain(|i| *i != Item::Note(EARLIER.into()));
-            c.items.clear();
-            c.over = true;
+            here.retain(|i| !matches!(i, Item::Note(n) if [EARLIER, RUNNING, MISSED].contains(&n.as_str())));
+            if let Some((saved, live)) = overlap(&entries, &here).filter(|_| !c.holes) {
+                // What happened while this window was looking says more than what is saved.
+                entries.truncate(saved);
+                here.drain(..live);
+            } else {
+                // Notes are not saved. Those at the end say how things are now.
+                let end = here.iter().rposition(|i| !matches!(i, Item::Note(_))).map_or(0, |i| i + 1);
+                here.drain(..end);
+                c.over = true;
+            }
+            c.holes = false;
         }
         c.loaded = Loaded::Yes;
-        let first = entries.first().map(|e| e.entry).filter(|_| entries.len() as u32 >= PAGE);
         let old = entries.into_iter().map(|e| {
             let tool = |allowed| {
                 let (tool, details) = e.text.split_once('\n').unwrap_or((&e.text, ""));
@@ -730,8 +761,7 @@ impl Model {
                 Kind::Unanswered => tool(None),
             }
         });
-        c.items.splice(0..0, first.map(Item::Earlier).into_iter().chain(old).collect::<Vec<_>>());
-        c.items.extend(kept);
+        c.items = first.map(Item::Earlier).into_iter().chain(old).chain(here).collect();
     }
 
     fn start(&mut self, id: u64) {
@@ -788,8 +818,9 @@ impl Model {
                     }
                 }
             }
-            Why::Entries(id, before) => {
-                if let Some(c) = self.get(id).filter(|c| c.loaded == Loaded::Soon) {
+            Why::Entries(id, before, request) => {
+                let same = |c: &&mut Chat| c.loaded == Loaded::Soon && c.request == request;
+                if let Some(c) = self.get(id).filter(same) {
                     // Pressing it again tries again.
                     c.loaded = if before.is_some() { Loaded::Yes } else { Loaded::No };
                 }
@@ -802,6 +833,8 @@ impl Model {
             Why::End(id) | Why::Delete(id) => {
                 if let Some(c) = self.get(id) {
                     c.doomed = false;
+                    // Stays, unlike a problem with the connection, which goes when that is back.
+                    c.note(format!("This chat was not deleted. {problem}"));
                 }
             }
             Why::Answer(_) | Why::Other | Why::Chats(_) | Why::Rename(..) => {}
@@ -942,7 +975,7 @@ impl Model {
                 self.selected = Some(id);
             }
             if let Some(c) = self.get(id) {
-                c.loaded = Loaded::No;
+                (c.loaded, c.holes) = (Loaded::No, true);
                 c.name = old.name;
                 if !old.draft.is_empty() {
                     c.given_back += 1;
@@ -958,6 +991,8 @@ impl Model {
         if s.number < self.last {
             // Numbers never go down, so this is another process that was given the same process number.
             self.another();
+        } else if s.number > self.last && self.last > 0 {
+            self.gap();
         }
         self.last = s.number;
         self.halted = if s.stopped { self.halted.or(Some(now)) } else { None };
@@ -987,7 +1022,7 @@ impl Model {
                 None => {
                     let id = self.beginning_unknown(t.thread, now);
                     if let Some(c) = self.get(id) {
-                        c.note("This chat was already running. What came before is not shown.");
+                        c.note(RUNNING);
                     }
                     id
                 }
@@ -1045,6 +1080,18 @@ impl Chat {
         }
         Some(card)
     }
+}
+
+/// Where the first thing the person said in `live` is in `saved`, and where in `live`. None unless both
+/// go on with the same words from there.
+fn overlap(saved: &[proven_link::Entry], live: &[Item]) -> Option<(usize, usize)> {
+    let said = |i: &Item| if let Item::Said(s) = i { Some(s.clone()) } else { None };
+    let words: Vec<_> = live.iter().filter_map(said).collect();
+    let all: Vec<_> = saved.iter().enumerate().filter(|(_, e)| e.kind == proven_link::Kind::Said).collect();
+    let same = all.get(all.len().checked_sub(words.len())?..)?;
+    let equal = same.iter().zip(&words).all(|((_, e), w)| e.text == *w);
+    let at = same.first().filter(|_| equal)?.0;
+    Some((at, live.iter().position(|i| matches!(i, Item::Said(_)))?))
 }
 
 /// One line that says what a tool is doing: the first text in its request.

@@ -215,6 +215,9 @@ fn chats_share_notes_and_go_on_later() {
     {}
     let (again, _) = start(&mut r, chat);
     assert_eq!(talk(&s, &mut r, again, r#"DO {"find": "purple elephant"}"#), "found");
+    // Nothing else touched it meanwhile, so what it saves is shared at once.
+    let said = talk(&s, &mut r, again, &remember.replace("5000", "6000"));
+    assert!(said.contains("Other chats"), "{said}");
     drop(_engine);
     let _ = std::fs::remove_dir_all(&root);
 }

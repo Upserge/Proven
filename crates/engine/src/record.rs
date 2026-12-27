@@ -122,20 +122,6 @@ impl Removal {
     }
 }
 
-/// Was `claude` run by this thread without the notes, so that nobody reported what it read?
-pub fn ran_without_notes(home: &Path, thread: u64) -> io::Result<bool> {
-    let file = match File::open(folder(home).join(format!("{thread}.jsonl"))) {
-        Ok(f) => f,
-        // The record comes first, so nothing was started.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    };
-    let mut first = Vec::new();
-    BufReader::new(file).read_until(b'\n', &mut first)?;
-    let first: Value = serde_json::from_slice(&first).unwrap_or_default();
-    Ok(first.pointer("/what/started/notes") != Some(&Value::Bool(true)))
-}
-
 fn list(home: &Path) -> io::Result<Vec<PathBuf>> {
     match std::fs::read_dir(folder(home)) {
         Ok(d) => d.map(|e| Ok(e?.path())).collect(),

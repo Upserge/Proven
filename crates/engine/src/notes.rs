@@ -4,14 +4,13 @@
 //! that a message from the person never waits for a disk.
 use crate::engine::Engine;
 use crate::files::{private_folder, Projects};
-use crate::record;
 use proven_core::memory::{self, Action, Grants, ReadPermit};
 use proven_link::{Author, NoteStatus};
 use proven_memory::{Chat, Error, Fact, Memory, Saved, Status, Update};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Weak;
 use std::time::{Duration, Instant};
 
@@ -27,6 +26,9 @@ pub struct Todo(Receiver<Job>);
 /// How long to wait for a background process that is just ending to let go of the file.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+/// How long to wait before something is tried again.
+const AGAIN: Duration = Duration::from_secs(5);
+
 /// A name that no tool has. The memory counts what it does not know as reading from outside.
 const UNKNOWN: &str = "unknown";
 
@@ -38,9 +40,18 @@ struct Host {
     grants: Option<Grants>,
     projects: Projects,
     engine: Weak<Engine>,
-    /// Chats, by number, that used a tool which could not be written down. They may have read something
-    /// from outside, so until it is written down they save nothing.
-    unsaid: BTreeMap<u64, Chat>,
+    /// What could not be written down yet, by chat.
+    owed: BTreeMap<u64, Owed>,
+    /// What went wrong beside the job itself.
+    problem: Option<Error>,
+}
+
+struct Owed {
+    chat: Chat,
+    /// It may have read something from outside. Until that is written down, it saves nothing.
+    mark: bool,
+    /// It no longer remembers what it was told.
+    forgotten: bool,
 }
 
 /// The chats that a change is about.
@@ -78,17 +89,27 @@ impl Todo {
             };
             let engine = Weak::clone(&engine);
             let grants = Some(memory::new());
-            let mut host = Host { home, memory, grants, projects, engine, unsaid: BTreeMap::new() };
+            let mut host =
+                Host { home, memory, grants, projects, engine, owed: BTreeMap::new(), problem: None };
             let mut failed = false;
             let folders: Vec<_> = host.projects.all().map(|(_, n)| n).collect();
             let first: Job = Box::new(move |h| folders.into_iter().try_for_each(|n| h.count(n)));
-            for job in std::iter::once(first).chain(self.0) {
-                match host.catch_up().and(job(&mut host)) {
+            let mut next = Some(first);
+            loop {
+                let job = match next.take().map_or_else(|| self.0.recv_timeout(AGAIN), Ok) {
+                    Ok(job) => job,
+                    Err(RecvTimeoutError::Timeout) if failed => Box::new(|_: &mut Host| Ok(())),
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                };
+                host.catch_up();
+                let done = job(&mut host);
+                match done.and(host.problem.take().map_or(Ok(()), Err)) {
                     Err(e) => {
                         failed = true;
                         tell(Some(format!("The shared notes have a problem: {e}")));
                     }
-                    Ok(()) if failed && host.unsaid.is_empty() => {
+                    Ok(()) if failed && host.owed.is_empty() => {
                         failed = false;
                         tell(None);
                     }
@@ -106,16 +127,28 @@ fn broken(e: &Error) -> bool {
 }
 
 impl Host {
-    /// Writes down what could not be written down before.
-    fn catch_up(&mut self) -> Result<()> {
-        for (n, chat) in std::mem::take(&mut self.unsaid) {
-            if let Err(e) = self.memory.used_tool(chat, UNKNOWN, &Value::Null) {
-                self.unsaid.insert(n, chat);
-                // The job itself may still work, and says so if it does not.
-                drop(e);
+    /// Writes down what could not be written down before. What is still owed keeps the problem in sight.
+    fn catch_up(&mut self) {
+        for (n, mut o) in std::mem::take(&mut self.owed) {
+            let done = self.change(Of::Chat(o.chat), |h| {
+                if o.mark {
+                    h.memory.used_tool(o.chat, UNKNOWN, &Value::Null)?;
+                    o.mark = false;
+                }
+                if o.forgotten {
+                    h.memory.context_lost(o.chat)?;
+                    o.forgotten = false;
+                }
+                Ok(())
+            });
+            if done.is_err() {
+                self.owed.insert(n, o);
             }
         }
-        Ok(())
+    }
+
+    fn owe(&mut self, chat: Chat) -> &mut Owed {
+        self.owed.entry(chat.id).or_insert(Owed { chat, mark: false, forgotten: false })
     }
 
     /// Makes a change, and works out again what the running chats that it is about should be told. In the
@@ -127,18 +160,22 @@ impl Host {
             Of::Chat(one) => *c == one,
         });
         let done = f(self);
-        let mut problem = Ok(());
         for (thread, chat) in chats {
             match self.next(chat) {
                 Ok(update) => engine.give_notes(thread, update),
-                Err(e) => problem = Err(e),
+                // The change itself may be done, so this is not its result.
+                Err(e) => {
+                    self.problem = Some(e);
+                    self.owe(chat);
+                }
             }
         }
         if let Of::Project(p) = of {
-            problem = problem.and(self.count(p));
+            if let Err(e) = self.count(p) {
+                self.problem = Some(e);
+            }
         }
-        let done = done?;
-        problem.map(|()| done)
+        done
     }
 
     /// Shows the person how many notes of a project wait for them.
@@ -160,7 +197,7 @@ impl Host {
     fn used(&mut self, chat: Chat, tool: &str, input: &Value) -> Result<()> {
         let said = self.memory.used_tool(chat, tool, input);
         if said.is_err() {
-            self.unsaid.insert(chat.id, chat);
+            self.owe(chat).mark = true;
         }
         said
     }
@@ -170,7 +207,7 @@ impl Host {
         let sorry = |engine: &Engine| {
             engine.reply(thread, ask, "The project's notes cannot be used at the moment.", true);
         };
-        if self.unsaid.contains_key(&chat.id) {
+        if self.owed.get(&chat.id).is_some_and(|o| o.mark) {
             sorry(&engine);
             return Ok(());
         }
@@ -185,6 +222,10 @@ impl Host {
             self.change(Of::Chat(chat), |h| h.memory.delivered(answer))?;
         }
         Ok(())
+    }
+
+    fn seal(&self, chat: u64) -> PathBuf {
+        self.home.join("memory").join("closed").join(chat.to_string())
     }
 
     fn project(&self, folder: &str) -> Result<u64> {
@@ -205,10 +246,25 @@ fn may_read(grants: &mut Option<Grants>, reader: u64, owner: u64) -> Option<Read
 pub struct Past {
     /// The first thread that ran it. Unlike a saved chat's number, a thread's is never used again.
     pub first: u64,
-    /// Other threads that ran it.
-    pub threads: Vec<u64>,
+    /// For a chat that goes on: what its transcripts look like now, or `None` if that is not known.
+    pub transcripts: Option<Option<String>>,
     /// `claude` will not remember what was said.
     pub forgotten: bool,
+}
+
+/// Commands of `claude`'s own that bring nothing into a chat from outside.
+const COMMANDS: &[&str] = &["/clear", "/compact", "/context", "/cost", "/usage"];
+
+/// Can this message bring something into the chat that no tool use tells of? A command can run programs
+/// or ask a connected tool server, and so can a mention such as `@server:page`.
+pub fn brings_more(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let mention = |word: &str| {
+        let name = word.split_once('@').and_then(|(_, rest)| rest.split_once(':')).map(|(name, _)| name);
+        // `@C:\file` is a file.
+        name.is_some_and(|n| n.len() > 1)
+    };
+    (first.starts_with('/') && !COMMANDS.contains(&first)) || text.split_whitespace().any(mention)
 }
 
 impl Notes {
@@ -239,23 +295,55 @@ impl Notes {
         let _ = self.0.send(Box::new(job));
     }
 
-    /// A chat is about to start in this folder. Returns what to tell it first.
-    pub fn begin(&self, folder: &str, past: Past) -> std::result::Result<(Chat, Option<Update>), String> {
+    /// A chat is about to start in this folder. Once it has, `refresh` works out what to tell it.
+    pub fn begin(&self, folder: &str, past: Past) -> std::result::Result<Chat, String> {
         let folder = folder.to_owned();
         self.ask(move |h| {
+            let seal = h.seal(past.first);
+            let before = std::fs::read_to_string(&seal).ok();
+            match std::fs::remove_file(&seal) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(Error::Storage(e.to_string()))
+                }
+                _ => {}
+            }
             let project = h.projects.number(&folder, &h.home).map_err(|e| Error::Storage(e.to_string()))?;
             let chat = Chat { id: past.first, project };
-            for t in past.threads {
-                // If that cannot be found out, it counts too.
-                if record::ran_without_notes(&h.home, t).unwrap_or(true) {
-                    h.memory.used_tool(chat, UNKNOWN, &Value::Null)?;
-                }
+            let untouched = past.transcripts.is_none_or(|now| now.is_some() && now == before);
+            if !untouched {
+                h.memory.used_tool(chat, UNKNOWN, &Value::Null)?;
             }
-            if past.forgotten {
+            if past.forgotten || !untouched {
                 h.memory.context_lost(chat)?;
             }
-            Ok((chat, h.next(chat)?))
+            // Refused if the chat belongs to another folder.
+            h.next(chat).map(|_| chat)
         })
+    }
+
+    /// Works out what to tell this chat next, and waits for it.
+    pub fn refresh(&self, chat: Chat) {
+        // A problem is shown to the person by the other side.
+        let _ = self.ask(move |h| h.change(Of::Chat(chat), |_| Ok(())));
+    }
+
+    /// The chat has ended, and all it did is written down. If it is not like this when it goes on, then it
+    /// went on without this app, or this app ended before it could say so. Nobody knows what it read then.
+    pub fn seal(&self, chat: Chat, transcripts: String) {
+        self.tell(move |h| {
+            if h.owed.contains_key(&chat.id) {
+                return Ok(());
+            }
+            let seal = h.seal(chat.id);
+            let folder = seal.parent().unwrap_or(&h.home);
+            let written = private_folder(folder).and_then(|()| std::fs::write(&seal, transcripts));
+            written.map_err(|e| Error::Storage(e.to_string()))
+        });
+    }
+
+    /// Waits until everything so far is written down.
+    pub fn finish(&self) {
+        let _ = self.ask(|_| Ok(()));
     }
 
     /// Claude uses a tool that is not one of the memory's own.
@@ -275,7 +363,18 @@ impl Notes {
 
     /// `claude` no longer remembers what was said, or may not have received it.
     pub fn forgotten(&self, chat: Chat) {
-        self.tell(move |h| h.change(Of::Chat(chat), |h| h.memory.context_lost(chat)));
+        self.tell(move |h| {
+            let done = h.change(Of::Chat(chat), |h| h.memory.context_lost(chat));
+            if done.is_err() {
+                h.owe(chat).forgotten = true;
+            }
+            done
+        });
+    }
+
+    /// The person sent something that can bring more into the chat than its tools tell of.
+    pub fn brought_more(&self, chat: Chat) {
+        self.used(chat, UNKNOWN.into(), Value::Null);
     }
 
     /// Everything the person can look at.

@@ -31,8 +31,8 @@ pub struct Engine {
     changed: Condvar,
     history: Keeper,
     notes: Notes,
-    /// How `claude` saves and reads notes. `None` if that could not be set up.
-    tools: Option<Arc<Tools>>,
+    /// How `claude` saves and reads notes.
+    tools: Arc<Tools>,
 }
 
 /// Everything that changes. A slow disk or a new `claude` can hold this for a moment, but never a
@@ -88,6 +88,8 @@ struct Thread {
     member: Option<proven_memory::Chat>,
     /// What to tell it with the next message.
     notes: Option<proven_memory::Update>,
+    /// Messages that it may not have read yet.
+    unread: u32,
     ready: bool,
     working: bool,
     cards: Vec<Card>,
@@ -261,9 +263,8 @@ impl Engine {
         let tools = proven_memory::TOOLS.iter().map(|t| {
             Ok(Tool { name: t.name, description: t.description, input: serde_json::from_str(t.input)? })
         });
-        let tools = tools
-            .collect::<io::Result<_>>()
-            .and_then(|list| Tools::new("proven-memory", list, home.join("tools.json")));
+        let tools = tools.collect::<io::Result<_>>()?;
+        let tools = Arc::new(Tools::new("proven-memory", tools, home.join("tools.json")));
         let (decisions, trouble) = match Decisions::load(home) {
             Ok(d) => (d, None),
             // The person may have stopped everything, so that is what counts until they say otherwise.
@@ -296,7 +297,6 @@ impl Engine {
             quitting: false,
         };
         let (all, changed) = (Mutex::new(all), Condvar::new());
-        let tools = tools.ok().map(Arc::new);
         let me = Arc::new(Self { home: home.to_owned(), all, changed, history, notes, tools });
         todo.run(home.join("history"), Arc::downgrade(&me))?;
         notes_todo.run(home.to_owned(), Arc::downgrade(&me))?;
@@ -325,6 +325,7 @@ impl Engine {
     pub fn save_all(&self) {
         // An error has been shown to the person already, if there was anyone to see it.
         let _ = self.history.ask(|h| h.flush());
+        self.notes.finish();
     }
 
     pub fn history_trouble(&self, problem: Option<String>) {
@@ -549,13 +550,21 @@ impl Engine {
         let answer = self.prepare(thread, chat, folder, &mut held).and_then(|mut from| {
             self.join_notes(thread, folder, &mut from);
             let new = from.chat.filter(|_| from.new);
+            let (saved, member) = (from.chat, from.member);
             let started = self.launch(thread, folder, from, model, &mut held);
+            if let (Ok(_), Some(chat)) = (&started, member) {
+                // Only now, because a change made before the thread was there would have missed it.
+                self.notes.refresh(chat);
+            }
             if started.is_err() {
                 // Nothing happened in it, so a new chat leaves no trace and an old one is free again.
                 let _ = self.history.ask(move |h| {
                     h.record(thread, proven_history::Event::Ended)?;
                     new.map_or(Ok(()), |c| h.delete(ChatId(c)).map(drop))
                 });
+                if let (Some(c), Some(member), None) = (saved, member, new) {
+                    self.history.seal(c, member, &self.notes);
+                }
             }
             started
         });
@@ -566,20 +575,20 @@ impl Engine {
 
     /// The chat takes part in the notes of its folder. It can go on without them. The person is told.
     fn join_notes(&self, thread: u64, folder: &str, from: &mut From) {
-        let past = match from.chat.filter(|_| !from.new) {
-            None => Ok(vec![]),
-            Some(c) => self.history.ask(move |h| h.threads_of(ChatId(c))),
+        let first = match from.chat.filter(|_| !from.new) {
+            None => Ok(None),
+            Some(c) => self.history.ask(move |h| h.first_thread(ChatId(c))),
         };
-        let joined = past.and_then(|all| {
-            if self.tools.is_none() {
-                return Err("The tools for it could not be set up.".into());
-            }
-            let threads: Vec<_> = all.into_iter().filter(|t| *t != thread).collect();
-            let first = threads.first().copied().unwrap_or(thread);
-            self.notes.begin(folder, Past { first, threads, forgotten: from.tell.is_some() })
+        let joined = first.and_then(|first| {
+            let past = Past {
+                first: first.unwrap_or(thread),
+                transcripts: first.map(|_| from.transcripts.take()),
+                forgotten: from.tell.is_some(),
+            };
+            self.notes.begin(folder, past)
         });
         match joined {
-            Ok((chat, notes)) => (from.member, from.notes) = (Some(chat), notes),
+            Ok(chat) => from.member = Some(chat),
             Err(e) => from.alone = Some(format!("This chat has no part in the project's notes. {e}")),
         }
     }
@@ -604,16 +613,19 @@ impl Engine {
             });
         };
         let retell = self.lock().retell.contains(&chat);
-        let reopened = self.history.ask(move |h| {
+        let (reopened, transcripts) = self.history.ask(move |h| {
             let id = ChatId(chat);
+            // Before anything here touches them.
+            let transcripts = h.transcripts(id).ok();
             let how = if retell { Reopen::Recover(h.recover(id)?) } else { h.reopen(id, &at)? };
             h.begin(thread, Some(id), &at)?;
-            Ok(how)
+            Ok((how, transcripts))
         })?;
-        Ok(match reopened {
-            Reopen::Resume(r) => From { chat: Some(chat), resume: Some(r), ..From::default() },
-            Reopen::Recover(t) => From { chat: Some(chat), tell: Some(t), ..From::default() },
-        })
+        let (resume, tell) = match reopened {
+            Reopen::Resume(r) => (Some(r), None),
+            Reopen::Recover(t) => (None, Some(t)),
+        };
+        Ok(From { chat: Some(chat), resume, tell, transcripts, ..From::default() })
     }
 
     fn delete(&self, chat: u64) -> Answer {
@@ -714,7 +726,7 @@ impl Engine {
             path,
             resume: from.resume.clone(),
             extra,
-            tools: self.tools.clone().filter(|_| from.member.is_some()),
+            tools: from.member.map(|_| Arc::clone(&self.tools)),
         };
         let session = record.add_for_sure(Entry::Event(&started)).and_then(|()| {
             let me = Arc::clone(self);
@@ -743,7 +755,8 @@ impl Engine {
             session_id: None,
             chats: std::mem::take(held),
             member: from.member,
-            notes: from.notes,
+            notes: None,
+            unread: 0,
             ready: false,
             working: false,
             cards: vec![],
@@ -760,7 +773,10 @@ impl Engine {
         }
         if let Some(words) = from.tell {
             // Not `Said`, because the person did not say it.
-            self.speak(&mut all, thread, &words);
+            if let Some(t) = all.threads.get_mut(&thread) {
+                t.working = t.session.say(&words);
+                t.unread = 1;
+            }
             let text = "This chat could not be reopened, so Claude was given its saved text.".into();
             all.emit(thread, Event::Notice { text });
         }
@@ -771,12 +787,16 @@ impl Engine {
     fn speak(&self, all: &mut All, thread: u64, text: &str) -> bool {
         let Some(t) = all.threads.get_mut(&thread) else { return false };
         // `claude` carries out a command such as "/clear" without reading what is in front of it.
-        let notes = if text.trim_start().starts_with('/') { None } else { t.notes.take() };
-        if !t.session.say_after(notes.as_ref().map(|n| n.text.as_str()), text) {
+        let update = if text.trim_start().starts_with('/') { None } else { t.notes.take() };
+        if !t.session.say_after(update.as_ref().map(|n| n.text.as_str()), text) {
             return false;
         }
         t.working = true;
-        if let (Some(n), Some(chat)) = (notes, t.member) {
+        t.unread += 1;
+        if let Some(chat) = t.member.filter(|_| notes::brings_more(text)) {
+            self.notes.brought_more(chat);
+        }
+        if let (Some(n), Some(chat)) = (update, t.member) {
             // Only the numbers, so that a note the person deletes is not kept here.
             all.emit(thread, Event::Notes { notes: n.numbers() });
             self.notes.delivered(chat, n);
@@ -898,7 +918,7 @@ impl Engine {
             }
             Update::Tool { call, tool, details, input } => {
                 t.working = true;
-                if let Some(chat) = t.member.filter(|_| !self.tools.as_ref().is_some_and(|o| o.has(&tool))) {
+                if let Some(chat) = t.member.filter(|_| !self.tools.has(&tool)) {
                     self.notes.used(chat, tool.clone(), input);
                 }
                 Event::Tool { call, tool, details }
@@ -928,16 +948,24 @@ impl Engine {
             }
             Update::TurnEnded { ok, reason, .. } => {
                 t.working = false;
+                // One turn can answer several messages, so this can stay above 0. That only means that some
+                // notes are given twice.
+                t.unread = t.unread.saturating_sub(1);
                 Event::TurnEnded { ok, reason: text::line(&reason) }
             }
             Update::Unknown(what) => Event::Unknown { what },
             Update::Complaint(text) => Event::Complaint { text },
             Update::Ended { code } => {
                 // It may have ended before it read the last message.
-                if let Some(chat) = t.member.filter(|_| t.working) {
+                if let Some(chat) = t.member.filter(|_| t.unread > 0) {
                     self.notes.forgotten(chat);
                 }
+                let (saved, member) = (t.chat, t.member);
                 all.ended(thread, code);
+                // Everything it did has been passed on by now.
+                if let (Some(c), Some(member)) = (saved, member) {
+                    self.history.seal(c, member, &self.notes);
+                }
                 return;
             }
         };
@@ -1002,9 +1030,10 @@ struct From {
     resume: Option<String>,
     /// Said to `claude` first, when there is nothing to resume.
     tell: Option<String>,
-    /// Its name in the project's notes, and what to tell it first.
+    /// What its transcripts looked like before it was reopened.
+    transcripts: Option<String>,
+    /// Its name in the project's notes.
     member: Option<proven_memory::Chat>,
-    notes: Option<proven_memory::Update>,
     /// Why it has no part in them.
     alone: Option<String>,
 }

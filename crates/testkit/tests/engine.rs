@@ -714,6 +714,95 @@ fn a_note_from_a_chat_that_read_the_web_waits_for_the_person() {
     assert!(remember(&mut w, again, "Three.").contains("only after the person approves it"));
 }
 
+/// What `claude` reads without using a tool, or while this app is not looking, counts too.
+#[test]
+fn a_chat_that_may_have_read_something_unseen_does_not_share_at_once() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let mut fact = 0;
+    let mut shares = |w: &mut Window, thread: u64| {
+        fact += 1;
+        let said = remember(w, thread, &format!("Fact {fact}."));
+        assert!(said.contains("Saved as note"), "{said}");
+        !said.contains("only after the person approves it")
+    };
+    for (text, unseen) in [
+        ("/clear", false),
+        ("see @C:\\notes.txt or @a.txt", false),
+        ("/news today", true),
+        ("see @tracker:issue/1", true),
+    ] {
+        let t = w.try_start(&folder, None).unwrap();
+        w.turn(t, text);
+        assert_eq!(shares(&mut w, t), !unseen, "{text}");
+        w.close(t);
+    }
+
+    let transcript = p.root.join("claude/projects/x").join(format!("{SESSION}.jsonl"));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let t = w.try_start(&folder, None).unwrap();
+    w.turn(t, &format!("load {SESSION}"));
+    w.close(t);
+    let chat = w.chats()[0].chat;
+    // Nothing happened in between.
+    let t = w.try_start(&folder, Some(chat)).unwrap();
+    assert!(shares(&mut w, t));
+    w.close(t);
+    // This background process was ended before it could write down all that happened.
+    let t = w.try_start(&folder, Some(chat)).unwrap();
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    let _ = t;
+    let t = w.try_start(&folder, Some(chat)).unwrap();
+    assert!(!shares(&mut w, t));
+    w.close(t);
+
+    // Another `claude` went on with it.
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let t = w.try_start(&folder, None).unwrap();
+    let other = "1ab4a47e-ba83-48f6-8502-d235d0c9d75c";
+    let transcript = transcript.with_file_name(format!("{other}.jsonl"));
+    std::fs::write(&transcript, "{}\n").unwrap();
+    w.turn(t, &format!("load {other}"));
+    w.close(t);
+    let chat = w.chats()[0].chat;
+    std::fs::write(&transcript, "{}\n{}\n").unwrap();
+    let t = w.try_start(&folder, Some(chat)).unwrap();
+    assert!(!shares(&mut w, t));
+}
+
+/// Changes to the notes while chats start: no chat gets one that is gone, or misses one.
+#[test]
+fn a_chat_that_starts_during_a_change_gets_the_newest_notes() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    for i in 0..12 {
+        let save = Request::SaveNote { folder: folder.clone(), text: format!("Old {i}."), replaces: None };
+        let Ok(Reply::NoteSaved { note }) = w.ask(save) else { panic!("not saved") };
+        let start = w.s.send(Request::Start { folder: folder.clone(), chat: None, model: None }).unwrap();
+        std::thread::sleep(Duration::from_millis(i));
+        w.ask(Request::RemoveNote { folder: folder.clone(), note, status: NoteStatus::InUse }).unwrap();
+        let save = Request::SaveNote { folder: folder.clone(), text: format!("New {i}."), replaces: None };
+        w.ask(save).unwrap();
+        let t = w.find("start", |m| match m {
+            Message::Answer { id, result: Ok(Reply::Started { thread, .. }) } if *id == start => {
+                Some(*thread)
+            }
+            _ => None,
+        });
+        let told = before(&mut w, t);
+        assert!(told.contains(&format!("New {i}.")) && !told.contains("Old"), "{told}");
+        w.close(t);
+    }
+}
+
 /// Nobody noticed what such a chat read, so it counts as having read from outside.
 #[test]
 fn a_chat_that_once_ran_without_the_notes_is_not_trusted_with_them() {

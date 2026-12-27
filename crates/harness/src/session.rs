@@ -52,11 +52,19 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// Writes a small file to `config`, which must be in a private folder. Neither the server's name nor
-    /// a tool's may have a comma or a space.
-    pub fn new(server: &'static str, list: Vec<Tool>, config: PathBuf) -> io::Result<Self> {
-        std::fs::write(&config, protocol::server_config(server).to_string())?;
-        Ok(Self { server, list, config })
+    /// `config` is a small file that is written when it is needed. It must be in a private folder. Neither
+    /// the server's name nor a tool's may have a comma or a space.
+    pub fn new(server: &'static str, list: Vec<Tool>, config: PathBuf) -> Self {
+        Self { server, list, config }
+    }
+
+    /// Only written when it is not there or not right, because another `claude` may be reading it.
+    fn write(&self) -> io::Result<()> {
+        let want = protocol::server_config(self.server).to_string();
+        match std::fs::read(&self.config) {
+            Ok(have) if have == want.as_bytes() => Ok(()),
+            _ => std::fs::write(&self.config, want),
+        }
     }
 
     /// Is this, as `claude` names it, one of these tools?
@@ -376,6 +384,7 @@ impl Session {
             cmd.arg(format!("--resume={id}"));
         }
         if let Some(tools) = &o.tools {
+            tools.write()?;
             cmd.args(tools.args());
         }
         cmd.args(&o.extra).current_dir(&o.folder);

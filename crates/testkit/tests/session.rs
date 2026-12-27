@@ -75,7 +75,7 @@ fn allow_sends_back_exactly_what_the_card_showed() {
 fn only_our_own_tools_are_carried() {
     let config = std::env::temp_dir().join(format!("proven-tools-{}.json", std::process::id()));
     let list = vec![Tool { name: "note", description: "d", input: serde_json::json!({"type":"object"}) }];
-    let tools = Tools::new("proven-memory", list, config.clone()).unwrap();
+    let tools = Tools::new("proven-memory", list, config.clone());
     assert!(tools.has("mcp__proven-memory__note"));
     for other in ["note", "mcp__proven-memory__other", "mcp__proven-memory-2__note", "mcp__x__note"] {
         assert!(!tools.has(other), "{other}");
@@ -292,7 +292,16 @@ fn a_project_cannot_supply_what_claude_runs() {
     let path =
         std::env::join_paths(std::iter::once(PathBuf::from(".")).chain(std::env::split_paths(&old))).unwrap();
     let o = Options { program, folder: project.clone(), path, resume: None, extra: vec![], tools: None };
-    let _s = Session::start(permit(), &o, tx).unwrap();
+    // On Linux, a program that another test is just starting holds the new file open for a moment.
+    let until = Instant::now() + Duration::from_secs(10);
+    let _s = loop {
+        match Session::start(permit(), &o, tx.clone()) {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            s => break s.unwrap(),
+        }
+    };
     while !matches!(rx.recv_timeout(Duration::from_secs(20)).expect("no end"), Update::Ended { .. }) {}
     assert!(tools.join("started").exists());
     assert!(!project.join("ran").exists());

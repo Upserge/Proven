@@ -466,11 +466,28 @@ impl History {
         Ok(id.map(|id| ChatId(id as u64)))
     }
 
-    /// Every thread that ran this chat, oldest first.
-    pub fn threads_of(&self, id: ChatId) -> Result<Vec<u64>> {
-        let mut q = self.db.prepare("SELECT id FROM threads WHERE chat = ? ORDER BY id")?;
-        let all = q.query_map([id.0 as i64], |r| Ok(r.get::<_, i64>(0)? as u64))?;
-        Ok(all.collect::<rusqlite::Result<_>>()?)
+    /// The first thread that ran this chat.
+    pub fn first_thread(&self, id: ChatId) -> Result<Option<u64>> {
+        let q = "SELECT min(id) FROM threads WHERE chat = ?";
+        Ok(self.db.query_row(q, [id.0 as i64], |r| r.get::<_, Option<i64>>(0))?.map(|n| n as u64))
+    }
+
+    /// Changes whenever something is added to a transcript of this chat, also by a `claude` that this app
+    /// did not start.
+    pub fn transcripts(&self, id: ChatId) -> Result<String> {
+        let mut all = String::new();
+        for s in self.sessions(id.0 as i64)? {
+            let working = self.working(id.0 as i64).join(format!("{}.jsonl", s.id()));
+            for f in
+                self.claude.transcript(&s)?.into_iter().chain([working].into_iter().filter(|p| p.is_file()))
+            {
+                let m = std::fs::metadata(&f).map_err(at(&f))?;
+                let changed = m.modified().map_err(at(&f))?;
+                let changed = changed.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+                all.push_str(&format!("{} {} {changed}\n", s.id(), m.len()));
+            }
+        }
+        Ok(all)
     }
 
     /// The newest entries of a chat older than `before`, in the order they happened.

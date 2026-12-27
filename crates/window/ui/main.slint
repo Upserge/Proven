@@ -2,7 +2,8 @@ import { ListView, ScrollView, AboutSlint } from "std-widgets.slint";
 import { Look, Press, Words, Panel, Reader, Unread, Field, Icon, IconPress, LinePress, ThemePress, Choice, Choices, Drawn } from "parts.slint";
 import { Kind, Row, RowView } from "rows.slint";
 import { Shared, SharedNotes } from "notes.slint";
-export { Look, Kind, Row, Shared, Choice }
+import { Changed, Changes, Line, Sign } from "changes.slint";
+export { Look, Kind, Row, Shared, Choice, Changed, Line, Sign }
 
 // A line in the list of chats: a chat, or a heading above some.
 export struct Entry {
@@ -47,6 +48,13 @@ export component Main inherits Window {
     in property <string> folder;
     in property <string> folder-name;
     in property <[Choice]> folders;
+    // Files that go with the next message.
+    in property <[string]> files;
+    in property <bool> may-add;
+    // Files that fit what follows the last "@". They can hide a part of a request.
+    in property <[string]> names;
+    property <int> name: 0;
+    changed names => { name = 0; }
     in property <string> model-name;
     in property <[Choice]> models;
     in property <bool> may-model;
@@ -104,6 +112,15 @@ export component Main inherits Window {
 
     // "settings", "shortcuts", "about", or nothing.
     property <string> page;
+    property <bool> setting: page != "" && page != "changes";
+    // What Claude changed in the files of this chat.
+    in property <[Changed]> changed-files;
+    in property <string> changed-lines;
+    in property <bool> earlier;
+    in property <int> file-shown;
+    in property <[Line]> file-lines;
+    callback show-file(int);
+    public function open-changes() { open-page("changes"); }
     // The menu that is open, where, and which chat it is for.
     property <string> menu;
     property <length> menu-x;
@@ -171,6 +188,13 @@ export component Main inherits Window {
     callback set-appearance(int);
     callback set-theme(int);
     callback browse();
+    callback add-files();
+    callback remove-file(int);
+    // Takes files or a picture from the clipboard. False if it has only text.
+    callback paste() -> bool;
+    callback at-cursor(string, int);
+    callback pick-name(int);
+    public function cursor-to(at: int) { box.focus(); box.set-selection-offsets(at, at); }
     callback send(string) -> bool;
     callback typed(string);
     callback interrupt();
@@ -250,6 +274,8 @@ export component Main inherits Window {
         }
     }
     property <string> picked;
+    // There is something to send.
+    property <bool> something: box.text != "" || files.length > 0;
     function say() {
         if (choosing && folder == "") { open-folders(); return; }
         if (root.send(box.text)) { root.draft = ""; }
@@ -271,6 +297,7 @@ export component Main inherits Window {
                 if (deleting) { second = !second; } else if (menu == "folder") { menu-field = !menu-field; }
                 return accept;
             }
+            if (page != "" && !front && e.text == Key.Escape) { close-page(); return accept; }
             if (deleting) {
                 if (e.text == Key.Escape) { root.keep(); root.uncovered(); to-box(); return accept; }
                 return reject;
@@ -372,7 +399,7 @@ export component Main inherits Window {
                     }
                     if !stopped && active: LinePress { text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
                     LinePress { text: "Search"; draws: Drawn.search; hint: "Ctrl+K"; clicked => { open-search(); } }
-                    LinePress { text: "Settings"; draws: Drawn.settings; on: page != ""; clicked => { if (page != "") { close-page(); } else { open-page("settings"); } } }
+                    LinePress { text: "Settings"; draws: Drawn.settings; on: setting; clicked => { if (setting) { close-page(); } else { open-page("settings"); } } }
                 }
             }
             VerticalLayout {
@@ -416,9 +443,17 @@ export component Main inherits Window {
                             open-menu("chat", self.absolute-position.x, self.absolute-position.y + 34px, false);
                         }
                     }
-                    if page != "": Text { text: "Settings"; font-weight: 600; color: Look.ink; vertical-alignment: center; }
+                    if page != "": Text { text: setting ? "Settings" : "Changes"; font-weight: 600; color: Look.ink; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; min-width: 0px; }
-                    Text { text: covered ? "" : status; color: Look.faint; font-size: 12px; vertical-alignment: center; }
+                    Text { text: covered && page != "changes" ? "" : status; color: Look.faint; font-size: 12px; vertical-alignment: center; }
+                    if (changed-files.length > 0 || earlier) && !asking && !covered: LinePress {
+                        height: 30px;
+                        width: self.preferred-width;
+                        draws: Drawn.file;
+                        text: earlier ? "Changes" : changed-lines;
+                        name: earlier ? "Changes" : "Changes: " + changed-lines;
+                        clicked => { renamed = ""; root.open-changes(); }
+                    }
                     if has-notes && !asking && !covered: LinePress {
                         height: 30px;
                         max-width: self.preferred-width;
@@ -447,7 +482,16 @@ export component Main inherits Window {
                         if bar.close: Press { text: "Close"; quiet: true; clicked => { if (i == 1) { root.close-problem(); } else { root.close-link(); } } }
                     }
                 }
-                if page != "": Rectangle {
+                if page == "changes": Changes {
+                    files: changed-files;
+                    file: file-shown;
+                    lines: file-lines;
+                    show-file(i) => { root.show-file(i); to-box(); }
+                    earlier: earlier;
+                    show-earlier => { root.open-tool(0); to-box(); }
+                    close => { close-page(); }
+                }
+                if setting: Rectangle {
                     vertical-stretch: 1;
                     min-height: 200px;
                     VerticalLayout {
@@ -507,6 +551,8 @@ export component Main inherits Window {
                                 { does: "New line", keys: "Shift+Enter" },
                                 { does: "Stop Claude's reply", keys: "Esc" },
                                 { does: "Choose the model", keys: "Ctrl+Shift+I" },
+                                { does: "Name a file in the folder", keys: "@" },
+                                { does: "Add a copied picture or file", keys: "Ctrl+V" },
                                 { does: "Permission mode", keys: "Ctrl+Shift+M" },
                                 { does: "Settings", keys: "Ctrl+," },
                                 { does: "Keyboard shortcuts", keys: "Ctrl+/" },
@@ -613,6 +659,7 @@ export component Main inherits Window {
                 Rectangle {
                     visible: !covered && !choosing && !asking;
                     vertical-stretch: self.visible ? 1 : 0;
+                    min-height: self.visible ? 50px : 0px;
                     preferred-height: 0px;
                     max-height: self.visible ? 100000px : 0px;
                     list := ListView {
@@ -674,9 +721,9 @@ export component Main inherits Window {
                                 alignment: LayoutAlignment.end;
                                 Unread { visible: !request.read; }
                                 Press { text: card-plan ? "Keep planning" : "Deny"; clicked => { root.answer(card, false); to-box(); } }
-                                if card-plan: Press { text: "Begin, accept edits"; enabled: may-allow && request.read && !front; clicked => { root.begin-plan(card, true); to-box(); } }
-                                if card-plan: Press { text: "Begin, ask before edits"; strong: true; enabled: may-allow && request.read && !front; clicked => { root.begin-plan(card, false); to-box(); } }
-                                if !card-plan: Press { text: "Allow once"; strong: true; enabled: may-allow && request.read && !front; clicked => { root.answer(card, true); to-box(); } }
+                                if card-plan: Press { text: "Begin, accept edits"; enabled: may-allow && request.read && !front && names.length == 0; clicked => { root.begin-plan(card, true); to-box(); } }
+                                if card-plan: Press { text: "Begin, ask before edits"; strong: true; enabled: may-allow && request.read && !front && names.length == 0; clicked => { root.begin-plan(card, false); to-box(); } }
+                                if !card-plan: Press { text: "Allow once"; strong: true; enabled: may-allow && request.read && !front && names.length == 0; clicked => { root.answer(card, true); to-box(); } }
                             }
                         }
                     }
@@ -686,13 +733,40 @@ export component Main inherits Window {
                     height: self.visible ? self.preferred-height : 0px;
                     padding-top: 10px;
                     alignment: center;
-                    Panel {
+                    box-panel := Panel {
                         width: wide;
                         border-radius: 16px;
-                        height: max(start ? 96px : 58px, min(220px, box.preferred-height + 28px));
+                        height: max(start ? 96px : 58px, min(220px, box.preferred-height + 28px)) + (files.length > 0 ? 38px : 0px);
+                        if files.length > 0: Flickable {
+                            x: 11px;
+                            y: 9px;
+                            width: parent.width - 22px;
+                            height: 30px;
+                            content-width: max(self.width, chips.preferred-width);
+                            content-height: self.height;
+                            chips := HorizontalLayout {
+                                spacing: 6px;
+                                alignment: LayoutAlignment.start;
+                                for f[i] in files: Rectangle {
+                                    background: Look.code;
+                                    border-radius: 8px;
+                                    accessible-role: groupbox;
+                                    accessible-label: "File: " + f;
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 2px;
+                                        spacing: 5px;
+                                        VerticalLayout { alignment: center; Icon { size: 16px; draws: Drawn.file; } }
+                                        Text { max-width: 220px; text: f; font-size: 13px; color: Look.ink; vertical-alignment: center; overflow: elide; }
+                                        VerticalLayout { alignment: center; IconPress { size: 24px; name: "Remove " + f; draws: Drawn.close; clicked => { root.remove-file(i); to-box(); } } }
+                                    }
+                                }
+                            }
+                        }
                         border-color: box.has-focus ? Look.accent : Look.line;
                         HorizontalLayout {
                             padding: 11px;
+                            padding-top: files.length > 0 ? 49px : 11px;
                             padding-left: 16px;
                             spacing: 8px;
                             scroll := Flickable {
@@ -713,14 +787,23 @@ export component Main inherits Window {
                                     text <=> root.draft;
                                     accessible-role: text-input;
                                     accessible-label: "Message";
-                                    edited => { root.typed(self.text); }
+                                    edited => { root.typed(self.text); root.at-cursor(self.text, self.cursor-position-byte-offset); }
+                                    changed cursor-position-byte-offset => { root.at-cursor(self.text, self.cursor-position-byte-offset); }
+                                    changed has-focus => { root.at-cursor(self.has-focus ? self.text : "", self.has-focus ? self.cursor-position-byte-offset : 0); }
                                     cursor-position-changed(c) => {
                                         if (c.y + scroll.content-y < 0) { scroll.content-y = -c.y; }
                                         if (c.y + 30px + scroll.content-y > scroll.height) { scroll.content-y = scroll.height - c.y - 30px; }
                                     }
                                     key-pressed(e) => {
+                                        if (names.length > 0 && !e.modifiers.control) {
+                                            if (e.text == Key.DownArrow) { name = mod(name + 1, names.length); return accept; }
+                                            if (e.text == Key.UpArrow) { name = mod(name - 1 + names.length, names.length); return accept; }
+                                            if (e.text == Key.Escape) { root.at-cursor("", 0); return accept; }
+                                            if ((e.text == Key.Return && !e.modifiers.shift) || e.text == Key.Tab) { if (!e.repeat) { root.pick-name(name); } return accept; }
+                                        }
+                                        if (e.modifiers.control && !e.modifiers.alt && !e.repeat && (e.text == "v" || e.text == "V") && root.paste()) { return accept; }
                                         if (e.text == Key.Return && !e.modifiers.shift) {
-                                            if (!e.repeat && self.text != "") { say(); }
+                                            if (!e.repeat && something) { say(); }
                                             return accept;
                                         }
                                         if (e.text == Key.Escape && root.working) { root.interrupt(); return accept; }
@@ -732,8 +815,8 @@ export component Main inherits Window {
                                 alignment: end;
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    if working: IconPress { size: 34px; name: "Stop"; draws: Drawn.stop; filled: true; strong: box.text == ""; clicked => { root.interrupt(); } }
-                                    if !working || box.text != "": IconPress { size: 34px; name: "Send"; draws: Drawn.up; strong: true; enabled: connected && box.text != ""; clicked => { say(); } }
+                                    if working: IconPress { size: 34px; name: "Stop"; draws: Drawn.stop; filled: true; strong: !something; clicked => { root.interrupt(); } }
+                                    if !working || something: IconPress { size: 34px; name: "Send"; draws: Drawn.up; strong: true; enabled: connected && something; clicked => { say(); } }
                                 }
                             }
                         }
@@ -748,6 +831,7 @@ export component Main inherits Window {
                     HorizontalLayout {
                         width: wide;
                         spacing: 2px;
+                        if may-add: VerticalLayout { alignment: center; IconPress { name: "Add files"; draws: Drawn.plus; clicked => { root.add-files(); } } }
                         folder-press := LinePress {
                             max-width: min(self.preferred-width, 260px);
                             height: 30px;
@@ -764,6 +848,36 @@ export component Main inherits Window {
                     }
                 }
                 Rectangle { visible: start; vertical-stretch: start ? 1.3 : 0; preferred-height: 0px; max-height: start ? 100000px : 0px; }
+            }
+        }
+
+        // Files to choose from while a name is typed after "@".
+        if names.length > 0 && !front && !covered && !asking: Panel {
+            x: box-panel.absolute-position.x;
+            y: start ? box-panel.absolute-position.y + box-panel.height + 4px : box-panel.absolute-position.y - self.height - 4px;
+            width: min(box-panel.width, 460px);
+            height: found-names.preferred-height;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000030;
+            drop-shadow-offset-y: 4px;
+            found-names := VerticalLayout {
+                padding: 5px;
+                for n[i] in names: Rectangle {
+                    height: 30px;
+                    border-radius: 6px;
+                    background: i == name || pick.has-hover ? Look.hover : transparent;
+                    accessible-role: button;
+                    accessible-label: n;
+                    accessible-action-default => { root.pick-name(i); }
+                    pick := TouchArea { clicked => { root.pick-name(i); } }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 7px;
+                        VerticalLayout { alignment: center; Icon { size: 16px; draws: Drawn.file; } }
+                        Text { accessible-role: none; text: n; font-size: 13px; color: Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    }
+                }
             }
         }
 

@@ -1,4 +1,5 @@
 //! The JSON lines `claude` writes and reads. Written from observed traffic.
+use crate::change::change;
 use proven_core::approval::Approval;
 use proven_core::modes::{Mode, ModePermit};
 use serde_json::{json, Map, Value};
@@ -75,6 +76,8 @@ pub struct Done {
     pub call: String,
     pub ok: bool,
     pub result: String,
+    /// What it changed in a file, line by line.
+    pub change: Option<String>,
 }
 
 /// The parts of a message that have this type.
@@ -150,7 +153,7 @@ pub fn parse(line: &str) -> Incoming {
             }
         }
         "user" => {
-            let done: Vec<_> = parts(&v, "tool_result")
+            let mut done: Vec<_> = parts(&v, "tool_result")
                 .map(|p| Done {
                     call: text(p, "tool_use_id"),
                     ok: p.get("is_error").and_then(Value::as_bool) != Some(true),
@@ -161,8 +164,13 @@ pub fn parse(line: &str) -> Incoming {
                         }
                         _ => String::new(),
                     },
+                    change: None,
                 })
                 .collect();
+            // It does not say which tool it is about, so only one can have finished.
+            if let [one] = &mut done[..] {
+                one.change = v.get("tool_use_result").filter(|_| one.ok).and_then(change);
+            }
             if done.is_empty() {
                 Incoming::Other(kind)
             } else {

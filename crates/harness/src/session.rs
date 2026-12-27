@@ -1,4 +1,5 @@
 //! One running `claude` program.
+use crate::change::asked;
 use crate::locate;
 use crate::process::Family;
 use crate::protocol::{self, Incoming};
@@ -156,6 +157,11 @@ pub enum Update {
     Mode(Mode),
     /// `claude` was in a mode that the person did not choose, so it was ended.
     WrongMode(String),
+    /// A tool changed a file. Says what, as in `change`. Safe to show.
+    Changed {
+        call: String,
+        change: String,
+    },
     /// claude replaced the conversation so far with a summary.
     Compacted,
     TurnEnded {
@@ -200,6 +206,8 @@ struct State {
     cards: HashMap<u64, Card>,
     next_ask: u64,
     asked: Vec<Asked>,
+    /// For each tool in use that edits files: what it will have changed.
+    edits: HashMap<String, String>,
     /// Lines for `claude`. `None` once closed.
     out: Option<Sender<String>>,
 }
@@ -371,13 +379,21 @@ impl Shared {
                         input => pretty(input),
                     };
                     let (call, tool) = (line(&c.call), line(&c.tool));
+                    if let Some(edit) = asked(&c.tool, &c.input) {
+                        lock(&self.state).edits.insert(c.call, edit);
+                    }
                     self.tell(Update::Tool { call, tool, details, input: c.input });
                 }
             }
             Incoming::ToolsDone(done) => {
                 for d in done {
+                    let edit = lock(&self.state).edits.remove(&d.call).filter(|_| d.ok);
                     let result = reveal(&short(&d.result, MAX_RESULT));
-                    self.tell(Update::ToolDone { call: line(&d.call), ok: d.ok, result });
+                    let call = line(&d.call);
+                    self.tell(Update::ToolDone { call: call.clone(), ok: d.ok, result });
+                    if let Some(change) = d.change.or(edit) {
+                        self.tell(Update::Changed { call, change });
+                    }
                 }
             }
             Incoming::Compacted => self.tell(Update::Compacted),
@@ -545,6 +561,7 @@ impl Session {
                 cards: HashMap::new(),
                 next_ask: 0,
                 asked: Vec::new(),
+                edits: HashMap::new(),
                 out: Some(out),
             }),
             family: Mutex::new(family),

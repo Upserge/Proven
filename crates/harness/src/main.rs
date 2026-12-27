@@ -185,7 +185,7 @@ fn run() -> Result<(), String> {
                         }
                     }
                     Update::Tool { tool, .. } => println!("[Claude is using {}]", text::short(&tool, 60)),
-                    Update::ToolDone { .. } => {}
+                    Update::ToolDone { .. } | Update::Changed { .. } => {}
                     // Only sent when there are tools of our own, and this program has none.
                     Update::Asked { ask, .. } => {
                         let _ = session.reply(ask, "This tool is not available.", true);

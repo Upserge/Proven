@@ -5,21 +5,24 @@ mod ui {
     slint::include_modules!();
 }
 use proven_link::{open, Author, Message, Mode, Note, OpenError, Sender, Status};
+use proven_window::changes::{self, Sign};
+use proven_window::files;
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{short_folder, summary, Chat, Item, Model, USUAL};
 use proven_window::notes::Notes;
 use proven_window::prefs::{Appearance, Prefs, Theme};
+use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use ui::{Choice, Entry, Kind, Main, Row, Shared};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use ui::{Changed, Choice, Entry, Kind, Main, Row, Shared};
 
 /// The least time between two drawings while a reply arrives.
 const FRAME: Duration = Duration::from_millis(33);
@@ -56,6 +59,19 @@ struct Shown {
     items: Vec<(Item, usize)>,
 }
 
+/// The files in one folder, to choose from after "@".
+#[derive(Default)]
+struct Names {
+    folder: String,
+    all: Vec<String>,
+    /// When they were looked up, or when that began.
+    since: Option<Instant>,
+    looking: bool,
+    /// What is in the message box, and where the cursor is.
+    text: String,
+    cursor: usize,
+}
+
 struct App {
     window: slint::Weak<Main>,
     model: RefCell<Model>,
@@ -72,6 +88,10 @@ struct App {
     frame: Timer,
     settle: Timer,
     end: Timer,
+    names: RefCell<Names>,
+    /// The file that the page with changes shows, and what its lines were made from.
+    file: RefCell<String>,
+    lines_of: RefCell<(u64, Option<changes::Changed>)>,
     /// The person is at the end of the conversation and wants to stay there.
     follow: Cell<bool>,
     drawn: Cell<Instant>,
@@ -107,6 +127,9 @@ fn run() -> Result<(), String> {
         frame: Timer::default(),
         settle: Timer::default(),
         end: Timer::default(),
+        names: RefCell::default(),
+        file: RefCell::default(),
+        lines_of: RefCell::default(),
         follow: Cell::new(true),
         drawn: Cell::new(Instant::now()),
     });
@@ -320,6 +343,33 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         })
     });
     let a = Rc::clone(app);
+    w.on_add_files(move || a.add_files());
+    let a = Rc::clone(app);
+    w.on_remove_file(move |i| {
+        let gone = a.model.borrow_mut().detach(i as usize);
+        gone.iter().for_each(|f| forget_picture(f));
+        a.refresh();
+    });
+    let a = Rc::clone(app);
+    w.on_paste(move || a.paste());
+    let a = Rc::clone(app);
+    w.on_at_cursor(move |text, cursor| {
+        {
+            let mut n = a.names.borrow_mut();
+            (n.text, n.cursor) = (text.into(), usize::try_from(cursor).unwrap_or_default());
+        }
+        a.suggest();
+    });
+    let a = Rc::clone(app);
+    w.on_pick_name(move |i| a.pick_name(i as usize));
+    let a = Rc::clone(app);
+    w.window().on_winit_window_event(move |_, e| {
+        if let WindowEvent::DroppedFile(f) = e {
+            a.attach(vec![f.clone()]);
+        }
+        EventResult::Propagate
+    });
+    let a = Rc::clone(app);
     w.on_browse(move || a.browse());
     let a = Rc::clone(app);
     w.on_send(move |t| {
@@ -328,7 +378,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         a.refresh();
         a.to_end();
         // If it could not be sent after all, the words are back in the box and must stay there.
-        taken && a.model.borrow().chat().is_some_and(|c| c.draft.is_empty())
+        taken && a.model.borrow().chat().is_some_and(|c| c.draft.is_empty() && c.files.is_empty())
     });
     let a = Rc::clone(app);
     w.on_typed(move |t| a.model.borrow_mut().draft(&t));
@@ -360,7 +410,26 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     });
     let a = Rc::clone(app);
     w.on_open_tool(move |i| {
-        a.model.borrow_mut().open_tool(i as usize);
+        let file = a.model.borrow().chat().and_then(|c| match c.items.get(i as usize) {
+            Some(Item::Tool { change: Some(change), .. }) => Some(change.file.clone()),
+            _ => None,
+        });
+        let Some(file) = file else {
+            a.model.borrow_mut().open_tool(i as usize);
+            return a.refresh();
+        };
+        *a.file.borrow_mut() = file;
+        a.refresh();
+        if let Some(w) = a.window.upgrade() {
+            w.invoke_open_changes();
+        }
+    });
+    let a = Rc::clone(app);
+    w.on_show_file(move |i| {
+        let all = a.model.borrow().chat().map(|c| changes::files(&c.items)).unwrap_or_default();
+        if let Some(f) = all.into_iter().nth(i as usize) {
+            *a.file.borrow_mut() = f.file;
+        }
         a.refresh();
     });
     let a = Rc::clone(app);
@@ -415,6 +484,158 @@ impl App {
     #[cfg(not(windows))]
     fn browse(&self) {}
 
+    #[cfg(windows)]
+    fn add_files(self: &Rc<Self>) {
+        let app = Rc::clone(self);
+        let Some((id, from)) = self.model.borrow().chat().map(|c| (c.id, c.folder.clone())) else { return };
+        let _ = slint::spawn_local(async move {
+            if let Some(all) = rfd::AsyncFileDialog::new().set_directory(from).pick_files().await {
+                app.attach_to(id, all.iter().map(|f| f.path().to_owned()).collect());
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    fn add_files(&self) {}
+
+    fn attach(self: &Rc<Self>, files: Vec<PathBuf>) {
+        let id = self.model.borrow().selected;
+        if let Some(id) = id {
+            self.attach_to(id, files);
+        }
+    }
+
+    fn attach_to(self: &Rc<Self>, id: u64, files: Vec<PathBuf>) {
+        let count = files.len();
+        let named: Vec<_> = files.into_iter().filter_map(|f| f.into_os_string().into_string().ok()).collect();
+        let all = named.len() == count;
+        named.iter().filter(|f| !files::may_attach(f)).for_each(|f| forget_picture(f));
+        {
+            let mut m = self.model.borrow_mut();
+            if !(m.attach(id, named) && all) {
+                m.problem = Some("Claude cannot read a file with a # or a quotation mark in its name, or in the name of a folder it is in. Move or rename it first.".into());
+            }
+        }
+        self.refresh();
+        if let Some(w) = self.window.upgrade() {
+            w.invoke_focus_box();
+        }
+    }
+
+    /// Takes files or a picture from the clipboard.
+    fn paste(self: &Rc<Self>) -> bool {
+        let Ok(mut c) = arboard::Clipboard::new() else { return false };
+        if let Ok(files) = c.get().file_list() {
+            if !files.is_empty() {
+                self.attach(files);
+                return true;
+            }
+        }
+        // Programs often put a picture of the text next to the text.
+        if c.get_text().is_ok_and(|t| !t.is_empty()) {
+            return false;
+        }
+        let Ok(picture) = c.get_image() else { return false };
+        match keep_picture(&picture) {
+            Ok(file) => self.attach(vec![file]),
+            Err(e) => {
+                self.model.borrow_mut().problem = Some(format!("The picture could not be saved: {e}"));
+                self.refresh();
+            }
+        }
+        true
+    }
+
+    /// Shows the files that fit what the person types after "@".
+    fn suggest(self: &Rc<Self>) {
+        let Some(w) = self.window.upgrade() else { return };
+        let folder = self.model.borrow().chat().map(|c| c.folder.trim().to_owned()).unwrap_or_default();
+        let mut n = self.names.borrow_mut();
+        let Some((_, word)) = files::asked(&n.text, n.cursor).filter(|_| !folder.is_empty()) else {
+            drop(n);
+            return self.show_names(&w, vec![]);
+        };
+        let known = n.folder == folder;
+        let fit = if known { files::fitting(&n.all, word, 8) } else { vec![] };
+        let fit: Vec<SharedString> = fit.into_iter().map(SharedString::from).collect();
+        let old = n.since.is_none_or(|t| t.elapsed() > Duration::from_secs(10));
+        if !n.looking && (!known || old) {
+            n.looking = true;
+            std::thread::spawn(move || {
+                let all = files::names(Path::new(&folder));
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(app) = HERE.with(|h| h.borrow().clone()) else { return };
+                    {
+                        let mut n = app.names.borrow_mut();
+                        (n.folder, n.all, n.since, n.looking) = (folder, all, Some(Instant::now()), false);
+                    }
+                    app.suggest();
+                });
+            });
+        }
+        drop(n);
+        self.show_names(&w, fit);
+    }
+
+    /// The files that Claude changed in this chat, and the lines of one of them.
+    fn show_changes(&self, w: &Main, c: &Chat) {
+        let all = changes::files(&c.items);
+        let (added, removed) =
+            all.iter().fold((0_u64, 0_u64), |(a, r), f| (a + u64::from(f.added), r + u64::from(f.removed)));
+        w.set_earlier(matches!(c.items.first(), Some(Item::Earlier(_))));
+        w.set_changed_lines(format!("+{added} \u{2212}{removed}").into());
+        let shown = all.iter().map(|f| {
+            let (name, place) = changes::place(&f.file, &c.folder);
+            let (added, removed) = (format!("+{}", f.added).into(), format!("\u{2212}{}", f.removed).into());
+            Changed { name: name.into(), place: place.into(), added, removed }
+        });
+        same_or_set(&w.get_changed_files(), shown.collect(), |v| w.set_changed_files(v));
+        // The first one, unless one of this chat was chosen.
+        let at = all.iter().position(|f| f.file == *self.file.borrow()).unwrap_or(0);
+        w.set_file_shown(at as i32);
+        let now = (c.id, all.get(at).cloned());
+        if *self.lines_of.borrow() == now {
+            return;
+        }
+        let number = |n: u32| if n == 0 { SharedString::new() } else { n.to_string().into() };
+        let lines = now.1.iter().flat_map(|f| changes::lines(&c.items, &f.file)).map(|l| ui::Line {
+            sign: match l.sign {
+                Sign::Same => ui::Sign::Same,
+                Sign::Added => ui::Sign::Added,
+                Sign::Removed => ui::Sign::Removed,
+                Sign::About => ui::Sign::About,
+            },
+            old: number(l.old),
+            new: number(l.new),
+            text: l.text.replace('\t', "    ").into(),
+        });
+        w.set_file_lines(Rc::new(VecModel::from_iter(lines)).into());
+        *self.lines_of.borrow_mut() = now;
+    }
+
+    fn show_names(self: &Rc<Self>, w: &Main, names: Vec<SharedString>) {
+        // They were in front of a request, which has only just come up again.
+        if names.is_empty() && w.get_names().row_count() > 0 {
+            self.model.borrow_mut().uncovered(Instant::now());
+            w.set_names(ModelRc::default());
+            return self.refresh();
+        }
+        same_or_set(&w.get_names(), names, |v| w.set_names(v));
+    }
+
+    fn pick_name(self: &Rc<Self>, i: usize) {
+        let Some(w) = self.window.upgrade() else { return };
+        let Some(file) = w.get_names().row_data(i) else { return };
+        let new = {
+            let n = self.names.borrow();
+            files::put(&n.text, n.cursor, &file)
+        };
+        if let Some((text, cursor)) = new {
+            self.model.borrow_mut().draft(&text);
+            w.set_draft(text.into());
+            w.invoke_cursor_to(cursor as i32);
+        }
+    }
+
     /// Changes how the window is, and keeps that for the next time.
     fn prefer(self: &Rc<Self>, f: impl Fn(&mut Prefs)) {
         let home = proven_link::home().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
@@ -431,6 +652,10 @@ impl App {
 
     /// The window is gone. What the person confirmed is still carried out.
     fn finish(&self) {
+        // Pictures that were pasted and never sent.
+        let m = self.model.borrow();
+        m.chats.iter().flat_map(Chat::unsent).chain(m.forgotten.clone()).for_each(|f| forget_picture(&f));
+        drop(m);
         let until = Instant::now() + Duration::from_secs(10);
         self.post();
         while self.sender.borrow().is_some() && self.model.borrow().busy_deleting() {
@@ -501,6 +726,8 @@ impl App {
 
     fn refresh(self: &Rc<Self>) {
         self.post();
+        let forgotten = std::mem::take(&mut self.model.borrow_mut().forgotten);
+        forgotten.iter().for_each(|f| forget_picture(f));
         let modes = std::mem::take(&mut self.model.borrow_mut().keep_modes);
         if !modes.is_empty() {
             return self.prefer(|p| p.modes.extend(modes.iter().cloned()));
@@ -580,6 +807,9 @@ impl App {
         w.set_can_delete(m.connected && c.may_delete());
         w.set_pinned(entry(c).pinned);
         w.set_folder(c.folder.trim().into());
+        w.set_may_add(cfg!(windows));
+        let files = c.files.iter().map(|f| files::label(f).into());
+        same_or_set(&w.get_files(), files.collect(), |v| w.set_files(v));
         w.set_folder_name(short_folder(c.folder.trim()).into());
         let known = m.trusted.iter().take(8).map(|f| Choice {
             id: f.into(),
@@ -669,11 +899,17 @@ impl App {
             let s = self.shown.borrow();
             s.chat != Some(c.id) || s.given_back != c.given_back
         };
+        self.show_changes(&w, c);
         let changed = self.show(c);
         if given_back {
             w.set_draft(c.draft.as_str().into());
+            // Names belong to what was being typed. The box says so again when something is.
+            self.names.borrow_mut().text.clear();
         }
         drop(m);
+        if given_back {
+            self.show_names(&w, vec![]);
+        }
         if changed && self.follow.get() {
             self.to_end();
         }
@@ -792,6 +1028,39 @@ impl App {
     }
 }
 
+/// Where pasted pictures are kept until their chat is deleted.
+fn pictures() -> Option<PathBuf> {
+    Some(proven_link::home()?.join(proven_link::PICTURES))
+}
+
+fn keep_picture(p: &arboard::ImageData) -> Result<PathBuf, String> {
+    let folder = pictures().ok_or("There is no folder for this app's own files.")?;
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let at = folder.join(format!("{time}.png"));
+    let file = std::fs::File::create_new(&at).map_err(|e| e.to_string())?;
+    let size = |n: usize| u32::try_from(n).map_err(|e| e.to_string());
+    let written = (|| {
+        let mut png = png::Encoder::new(std::io::BufWriter::new(file), size(p.width)?, size(p.height)?);
+        png.set_color(png::ColorType::Rgba);
+        let mut png = png.write_header().map_err(|e| e.to_string())?;
+        png.write_image_data(&p.bytes).map_err(|e| e.to_string())?;
+        png.finish().map_err(|e| e.to_string())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&at);
+    }
+    written.map(|()| at)
+}
+
+/// Deletes a picture that was pasted and is not used after all. Other files are the person's own.
+fn forget_picture(file: &str) {
+    let file = Path::new(file);
+    if pictures().is_some_and(|p| file.parent() == Some(&p)) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
 fn status(c: &Chat) -> &'static str {
     match c.status {
         _ if c.starting => "Starting",
@@ -826,7 +1095,11 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
     let row = |kind, words, s: &str| Row { kind, words, plain: s.into(), item: i as i32, ..Row::default() };
     let plain = |kind, s: &str| row(kind, StyledText::from_plain_text(s), s);
     match item {
-        Item::Said(s) => vec![plain(Kind::Said, s)],
+        Item::Said(s) => {
+            let (words, with) = files::split(s);
+            let with = with.into_iter().map(files::label).collect::<Vec<_>>().join("\n");
+            vec![Row { label: with.into(), ..plain(Kind::Said, words) }]
+        }
         Item::Note(s) => vec![plain(Kind::Note, s)],
         Item::Earlier(_) => vec![Row { label: "Show what was said earlier".into(), ..plain(Kind::Tool, "") }],
         Item::Reply { text, .. } => blocks(text)
@@ -839,7 +1112,7 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
                 Block::Code { language, text } => Row { label: language.into(), ..plain(Kind::Code, &text) },
             })
             .collect(),
-        Item::Tool { tool, details, allowed, done, open, .. } => {
+        Item::Tool { tool, details, allowed, done, change, open, .. } => {
             let outcome = match (allowed, done) {
                 (Some(false), _) => "You said no",
                 (Some(true), None) => "You allowed it",
@@ -857,7 +1130,9 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
             let head = Row {
                 label: name.into(),
                 detail: summary(details).into(),
-                outcome: outcome.into(),
+                outcome: change
+                    .as_ref()
+                    .map_or(outcome.into(), |c| format!("+{} \u{2212}{}", c.added, c.removed).into()),
                 ..plain(Kind::Tool, "")
             };
             let mut all = vec![head];

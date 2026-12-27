@@ -1,4 +1,4 @@
-import { Look, Words, IconPress, Drawn } from "parts.slint";
+import { Look, Words, Icon, IconPress, Drawn } from "parts.slint";
 
 export enum Kind { said, text, large, heading, quote, code, tool, note }
 
@@ -7,7 +7,7 @@ export struct Row {
     words: styled-text,
     // The same words for a screen reader.
     plain: string,
-    // The language of code, or the name of a tool.
+    // The language of code, the name of a tool, or the files that go with what the person said.
     label: string,
     // A tool: what it is doing, and how that went.
     detail: string,
@@ -29,11 +29,12 @@ export component RowView inherits Rectangle {
         padding-bottom: part.kind == Kind.said ? 12px : 6px;
         // What the person said stands on the right, as wide as its words.
         if part.kind == Kind.said: Rectangle {
-            height: words.preferred-height + 20px;
+            height: words.preferred-height + 20px + (part.label == "" ? 0px : with.preferred-height + (part.plain == "" ? 0px : 6px) - (part.plain == "" ? words.preferred-height : 0px));
             measure := Text { visible: false; accessible-role: none; text: part.plain; font-size: 15px; }
+            measure-files := Text { visible: false; accessible-role: none; text: part.label; font-size: 13px; }
             Rectangle {
                 x: parent.width - self.width;
-                width: min(parent.width * 0.85, measure.preferred-width + 34px);
+                width: min(parent.width * 0.85, max(measure.preferred-width + 34px, part.label == "" ? 0px : measure-files.preferred-width + 60px));
                 background: Look.mine;
                 border-radius: 14px;
                 words := Words {
@@ -44,6 +45,18 @@ export component RowView inherits Rectangle {
                     accessible-role: text;
                     accessible-label: part.plain;
                     link-clicked(l) => { root.open-link(l); }
+                }
+                if part.label != "": Icon { x: 14px; y: with.y - 1px; size: 18px; draws: Drawn.file; }
+                with := Text {
+                    x: 38px;
+                    y: parent.height - self.height - 10px;
+                    width: parent.width - 54px;
+                    height: part.label == "" ? 0px : self.preferred-height;
+                    visible: part.label != "";
+                    text: part.label;
+                    font-size: 13px;
+                    color: Look.faint;
+                    wrap: char-wrap;
                 }
             }
         }

@@ -1782,3 +1782,78 @@ fn the_mode_of_one_folder_is_not_used_in_another() {
     t.answer(ask, Ok(Reply::Look(look(true))));
     assert!(matches!(t.asks().1, Request::Start { mode: Mode::Ask, .. }));
 }
+
+#[test]
+fn files_go_with_a_message_and_come_back_with_it() {
+    let mut t = Test::new();
+    let id = t.m.selected.unwrap();
+    assert!(!t.m.say(" "), "there is nothing to send");
+    let file = |s: &str| s.to_owned();
+    assert!(!t.m.attach(id, vec![file("/a\nb"), file("/x/a b.png")]), "one of them cannot be named");
+    assert!(t.m.attach(id, vec![file("/x/a b.png"), file("/x/c")]));
+    assert_eq!(t.m.chat().unwrap().files, ["/x/a b.png", "/x/c"], "each of them once");
+    assert_eq!(t.m.detach(1).as_deref(), Some("/x/c"));
+    assert_eq!(t.m.detach(1), None);
+    t.m.draft("look ");
+    assert!(t.m.say("look "));
+    assert!(t.m.chat().unwrap().files.is_empty() && t.m.chat().unwrap().draft.is_empty());
+    let (ask, _) = t.asks();
+    t.answer(ask, Err("no"));
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.draft.as_str(), &c.files[..]), ("look", &[file("/x/a b.png")][..]), "given back");
+
+    // It was not sent, so it is known at every moment until the chat goes.
+    assert!(t.m.say("look"));
+    assert_eq!(t.m.chat().unwrap().unsent(), ["/x/a b.png"]);
+
+    let mut t = with_saved();
+    t.m.open(3, t.now);
+    let (ask, _) = t.asks();
+    t.answer(ask, Ok(Reply::Entries(vec![said(1, "hi")])));
+    let id = t.m.selected.unwrap();
+    t.m.attach(id, vec![file("/x/p")]);
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    let (ask, _) = t.asks();
+    t.answer(ask, Ok(Reply::Deleted { left: vec![] }));
+    assert_eq!(t.m.forgotten, ["/x/p"]);
+
+    let mut t = Test::running();
+    let id = t.m.selected.unwrap();
+    t.m.attach(id, vec![file("/x/c")]);
+    assert!(t.m.say(""), "a file is enough");
+    let Request::Say { text, .. } = t.asks().1 else { panic!("nothing was sent") };
+    assert_eq!(text, "@\"/x/c\"");
+}
+
+#[test]
+fn a_change_belongs_to_its_tool() {
+    let tool = |i: &Item| match i {
+        Item::Tool { tool, allowed, change, .. } => {
+            (tool.clone(), *allowed, change.as_ref().map(|c| (c.file.clone(), c.added)))
+        }
+        i => panic!("{i:?}"),
+    };
+    let change = || "+1 -0 C:\\w\\a.rs\n+x".to_owned();
+    let known = Some((r"C:\w\a.rs".to_owned(), 1));
+    let mut t = Test::running();
+    let (call, name) = ("c1".to_owned(), "Write".to_owned());
+    t.event(7, Event::Tool { call: call.clone(), tool: name, details: String::new() });
+    t.event(7, Event::ToolDone { call: call.clone(), ok: true, result: String::new() });
+    t.event(7, Event::Changed { call, change: change() });
+    let last = t.m.chat().unwrap().items.last().unwrap();
+    assert_eq!(tool(last), ("Write".into(), None, known.clone()));
+
+    // From a saved chat: one that was asked about, and one that was not.
+    let mut t = with_saved();
+    t.m.open(3, t.now);
+    let (id, _) = t.asks();
+    let entry = |entry, kind, text: String| proven_link::Entry { entry, kind, at: 0, text };
+    let asked = "Write\n{\n  \"file_path\": \"C:\\\\w\\\\a.rs\"\n}".to_owned();
+    use proven_link::Kind::{Allowed, Changed};
+    let all = vec![entry(1, Allowed, asked), entry(2, Changed, change()), entry(3, Changed, change())];
+    t.answer(id, Ok(Reply::Entries(all)));
+    let items: Vec<_> = t.m.chat().unwrap().items.iter().map(tool).collect();
+    assert_eq!(items, [("Write".into(), Some(true), known.clone()), ("Edit".into(), None, known)]);
+}

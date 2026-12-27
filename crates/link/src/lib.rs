@@ -20,7 +20,11 @@ use std::path::PathBuf;
 /// Goes up with every change to the messages. A window only works with a background process of the same
 /// version. `Hello`, `Welcome`, `Request::Quit` and `Answer` must stay readable by every version, so that a
 /// newer window in the same folder can ask an older background process to make way.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
+
+/// The folder in `home` for pictures that the person pasted. A message names each one as `@"path"`, and
+/// deleting its chat deletes it.
+pub const PICTURES: &str = "pictures";
 
 /// The person's private folder for this app. `PROVEN_HOME` replaces it.
 pub fn home() -> Option<PathBuf> {
@@ -281,6 +285,9 @@ pub enum Kind {
     Denied,
     /// It was never answered.
     Unanswered,
+    /// `claude` changed a file. The first line says how many lines are new and how many are gone, and
+    /// which file: `+2 -1 /work/app/main.rs`. Below it are the lines, as in `diff -u` without its head.
+    Changed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -366,6 +373,11 @@ pub enum Event {
         ok: bool,
         /// The start of what came back. It says how much is left out.
         result: String,
+    },
+    /// A tool changed a file. `change` says what, as an entry of kind `Changed` does.
+    Changed {
+        call: String,
+        change: String,
     },
     Card(Card),
     /// `claude` no longer needs an answer, or has ended.

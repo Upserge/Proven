@@ -140,6 +140,7 @@ impl Keeper {
             Event::CardGone { card } => {
                 then(thread, move |f| f(Saved::Answered { card, answer: Answer::Cancelled }))
             }
+            Event::Changed { change, .. } => then(thread, move |f| f(Saved::Changed(&change))),
             Event::TurnEnded { .. } => then(thread, |f| f(Saved::TurnEnded)),
             Event::Ended { .. } => then(thread, |f| f(Saved::Ended)),
             _ => return,

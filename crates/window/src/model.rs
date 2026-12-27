@@ -1,5 +1,7 @@
 //! Everything the window shows, and what each press asks for. It never decides what Claude may do: it
 //! reports presses to the background process and shows what that says.
+use crate::changes::Change;
+use crate::files;
 use crate::notes::{self, Notes};
 use proven_link::{Card, Event, Found, Look, Message, Mode, Reply, Request, State, Status};
 use std::collections::{BTreeMap, HashMap};
@@ -43,6 +45,8 @@ pub enum Item {
         /// What the person answered, if they were asked.
         allowed: Option<bool>,
         done: Option<(bool, String)>,
+        /// What it changed in a file.
+        change: Option<Change>,
         open: bool,
     },
     Note(String),
@@ -84,6 +88,8 @@ pub struct Chat {
     seen: Instant,
     /// Typed but not sent.
     pub draft: String,
+    /// Files that go with it.
+    pub files: Vec<String>,
     /// Goes up when the draft changes in another way than by typing, so that the box takes it over.
     pub given_back: u64,
     /// The model that the person chose for it, by the name `claude` knows it by.
@@ -153,7 +159,7 @@ impl Chat {
 
     pub fn title(&self) -> String {
         if !self.name.is_empty() {
-            return self.name.clone();
+            return named(&self.name);
         }
         let said = self.items.iter().find_map(|i| match i {
             Item::Said(s) => s.lines().map(str::trim).find(|l| !l.is_empty()),
@@ -161,6 +167,7 @@ impl Chat {
         });
         let first = || self.first.as_deref().and_then(|f| f.lines().next());
         match said.or_else(first) {
+            Some(s) if s.starts_with("@\"") => named(s),
             Some(s) if s.chars().count() > 60 => s.chars().take(60).chain(['…']).collect(),
             Some(s) => s.to_owned(),
             None if self.folder.is_empty() => "New chat".into(),
@@ -174,6 +181,18 @@ impl Chat {
         self.wanted = self.wanted.filter(|w| mode > *w);
     }
 
+    /// Files that go with what was not sent yet.
+    pub fn unsent(&self) -> Vec<String> {
+        let first = self.first.iter().flat_map(|f| files::split(f).1).map(str::to_owned);
+        self.files.iter().cloned().chain(first).collect()
+    }
+
+    /// The message box is empty again.
+    fn sent(&mut self) {
+        self.draft.clear();
+        self.files.clear();
+    }
+
     fn note(&mut self, text: impl Into<String>) {
         self.items.push(Item::Note(text.into()));
     }
@@ -184,6 +203,16 @@ impl Chat {
         self.cards.clear();
         self.starting = false;
         self.status = Status::Idle;
+    }
+}
+
+/// A chat that begins with only a file is called after that file.
+fn named(title: &str) -> String {
+    match title.strip_prefix("@\"") {
+        Some(path) => {
+            files::label(path.lines().next().unwrap_or(path).trim_end_matches(['"', '…'])).to_owned()
+        }
+        None => title.to_owned(),
     }
 }
 
@@ -239,6 +268,8 @@ pub struct Model {
     pub connected: bool,
     /// Requests to send now.
     pub out: Vec<(Request, Why)>,
+    /// Files that went with something that will never be sent.
+    pub forgotten: Vec<String>,
     /// What the person looks for, and what was found. Only the newest words are looked for.
     pub words: String,
     /// `found` is the answer to `words`.
@@ -392,6 +423,7 @@ impl Model {
             look: None,
             seen: now,
             draft: String::new(),
+            files: vec![],
             given_back: 0,
             model: None,
             usual: false,
@@ -602,6 +634,26 @@ impl Model {
         }
     }
 
+    /// These files go with the next message. Returns false if one of them cannot.
+    pub fn attach(&mut self, id: u64, files: Vec<String>) -> bool {
+        let Some(c) = self.get(id) else { return false };
+        let mut all = true;
+        for f in files {
+            if !files::may_attach(&f) {
+                all = false;
+            } else if !c.files.contains(&f) {
+                c.files.push(f);
+            }
+        }
+        all
+    }
+
+    /// Takes a file away again.
+    pub fn detach(&mut self, at: usize) -> Option<String> {
+        let c = self.selected.and_then(|id| self.get(id))?;
+        (at < c.files.len()).then(|| c.files.remove(at))
+    }
+
     /// Chooses the folder of a chat that has not begun. Kept as typed, because the person may not be done.
     pub fn folder(&mut self, id: u64, folder: &str) {
         if let Some(c) = self.get(id).filter(|c| c.fresh()) {
@@ -682,20 +734,24 @@ impl Model {
     /// Says something in the selected chat, and starts the chat first if it is not running. Returns
     /// false when it was not taken, so that the words stay where they are.
     pub fn say(&mut self, text: &str) -> bool {
-        let text = text.trim();
-        if !self.connected || text.is_empty() {
+        if !self.connected {
             return false;
         }
         let Some(c) = self.selected.and_then(|id| self.get(id)) else { return false };
+        let text = files::join(text.trim(), &c.files);
+        let text = text.as_str();
+        if text.is_empty() {
+            return false;
+        }
         let id = c.id;
         if c.restarting && !c.starting && !c.doomed {
             c.first = Some(text.to_owned());
-            c.draft.clear();
+            c.sent();
             c.starting = true;
             return true;
         }
         if let Some(thread) = c.thread.filter(|_| !c.doomed && !c.restarting) {
-            c.draft.clear();
+            c.sent();
             let request = Request::Say { thread, text: text.to_owned() };
             self.out.push((request, Why::Say(id, text.to_owned())));
             return true;
@@ -713,7 +769,7 @@ impl Model {
             return false;
         }
         c.first = Some(text.to_owned());
-        c.draft.clear();
+        c.sent();
         self.go_on(id);
         true
     }
@@ -762,7 +818,12 @@ impl Model {
             c.look = None;
             if let Some(first) = c.first.take() {
                 c.given_back += 1;
-                c.draft = if c.draft.is_empty() { first } else { format!("{first}\n{}", c.draft) };
+                let (words, files) = files::split(&first);
+                let files: Vec<_> = files.into_iter().map(str::to_owned).collect();
+                c.files.retain(|f| !files.contains(f));
+                c.files.splice(..0, files);
+                let parts = [words, c.draft.as_str()].into_iter().filter(|p| !p.is_empty());
+                c.draft = parts.collect::<Vec<_>>().join("\n");
             }
         }
         self.load();
@@ -993,7 +1054,10 @@ impl Model {
     fn remove(&mut self, id: u64, now: Instant) {
         let saved = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved);
         self.found.retain(|f| Some(f.chat.chat) != saved);
-        self.chats.retain(|c| c.id != id);
+        if let Some(at) = self.chats.iter().position(|c| c.id == id) {
+            let c = self.chats.remove(at);
+            self.forgotten.extend(c.unsent());
+        }
         if self.selected == Some(id) {
             self.selected = None;
             self.new_chat(now);
@@ -1014,12 +1078,12 @@ impl Model {
             return;
         }
         c.items.retain(|i| !is_ours(i));
-        if c.items.is_empty() && c.draft.is_empty() {
+        if c.items.is_empty() && c.draft.is_empty() && c.files.is_empty() {
             return self.remove(id, now);
         }
         (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
         if c.items.iter().any(|i| !matches!(i, Item::Note(_))) {
-            if c.draft.is_empty() {
+            if c.draft.is_empty() && c.files.is_empty() {
                 return self.remove(id, now);
             }
             // What the person is typing stays, and starts a new chat when it is sent.
@@ -1059,20 +1123,40 @@ impl Model {
             c.holes = false;
         }
         c.loaded = Loaded::Yes;
-        let old = entries.into_iter().map(|e| {
+        let mut old: Vec<Item> = vec![];
+        for e in entries {
             let tool = |allowed| {
                 let (tool, details) = e.text.split_once('\n').unwrap_or((&e.text, ""));
                 let (tool, details) = (tool.to_owned(), details.to_owned());
-                Item::Tool { call: String::new(), tool, details, allowed, done: None, open: false }
+                Item::Tool {
+                    call: String::new(),
+                    tool,
+                    details,
+                    allowed,
+                    done: None,
+                    change: None,
+                    open: false,
+                }
             };
-            match e.kind {
+            let item = match e.kind {
                 Kind::Said => Item::Said(e.text),
                 Kind::Reply => Item::Reply { began: 0, text: e.text },
                 Kind::Allowed => tool(Some(true)),
                 Kind::Denied => tool(Some(false)),
                 Kind::Unanswered => tool(None),
-            }
-        });
+                Kind::Changed => match Change::read(&e.text) {
+                    Some(new) => {
+                        if let Some(change) = asked_for(&mut old, &new.file) {
+                            *change = Some(new);
+                            continue;
+                        }
+                        changed(new)
+                    }
+                    None => continue,
+                },
+            };
+            old.push(item);
+        }
         c.items = first.map(Item::Earlier).into_iter().chain(old).chain(here).collect();
     }
 
@@ -1240,11 +1324,28 @@ impl Model {
             }
             Event::Tool { call, tool, details } => {
                 c.working();
-                c.items.push(Item::Tool { call, tool, details, allowed: None, done: None, open: false });
+                c.items.push(Item::Tool {
+                    call,
+                    tool,
+                    details,
+                    allowed: None,
+                    done: None,
+                    change: None,
+                    open: false,
+                });
             }
             Event::ToolDone { call, ok, result } => {
                 if let Some(Item::Tool { done, .. }) = c.tool(&call) {
                     *done = Some((ok, result));
+                }
+            }
+            Event::Changed { call, change } => {
+                if let Some(new) = Change::read(&change) {
+                    match c.tool(&call) {
+                        // A press shows the change from now on, so it could not be closed.
+                        Some(Item::Tool { change, open, .. }) => (*change, *open) = (Some(new), false),
+                        _ => c.items.push(changed(new)),
+                    }
                 }
             }
             Event::Card(card) => {
@@ -1328,6 +1429,7 @@ impl Model {
             if let Some(c) = self.get(id) {
                 (c.loaded, c.holes) = (Loaded::No, true);
                 c.name = old.name;
+                c.files.splice(..0, old.files);
                 if !old.draft.is_empty() {
                     c.given_back += 1;
                     c.draft =
@@ -1440,6 +1542,38 @@ impl Chat {
         }
         Some(card)
     }
+}
+
+/// A change that needed no answer, or whose tool is not here.
+fn changed(new: Change) -> Item {
+    let details = format!("{{\n  \"file_path\": {}\n}}", serde_json::json!(new.file));
+    let (call, tool) = (String::new(), "Edit".to_owned());
+    Item::Tool {
+        call,
+        tool,
+        details,
+        allowed: None,
+        done: Some((true, String::new())),
+        change: Some(new),
+        open: false,
+    }
+}
+
+/// The request about this file that the person allowed last, if what it changed is not known yet.
+fn asked_for<'a>(items: &'a mut [Item], file: &str) -> Option<&'a mut Option<Change>> {
+    let file = serde_json::json!(file).to_string();
+    items
+        .iter_mut()
+        .rev()
+        .find_map(|i| match i {
+            Item::Tool { tool, details, allowed: Some(true), change, .. }
+                if ["Edit", "Write", "NotebookEdit"].contains(&tool.as_str()) && details.contains(&file) =>
+            {
+                Some(change)
+            }
+            _ => None,
+        })
+        .filter(|c| c.is_none())
 }
 
 /// Is it a note about what this window does not know, which ends once it knows?

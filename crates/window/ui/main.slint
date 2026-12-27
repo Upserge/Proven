@@ -659,7 +659,7 @@ export component Main inherits Window {
                 Rectangle {
                     visible: !covered && !choosing && !asking;
                     vertical-stretch: self.visible ? 1 : 0;
-                    min-height: self.visible ? 50px : 0px;
+                    min-height: self.visible && cards == 0 ? 50px : 0px;
                     preferred-height: 0px;
                     max-height: self.visible ? 100000px : 0px;
                     list := ListView {

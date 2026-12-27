@@ -3385,6 +3385,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "proven-memory"
+version = "0.1.0"
+dependencies = [
+ "proven-core",
+ "proven-harness",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "proven-window"
 version = "0.1.0"
 dependencies = [

@@ -6,6 +6,7 @@ members = [
     "crates/harness",
     "crates/history",
     "crates/link",
+    "crates/memory",
     "crates/testkit",
     "crates/window",
 ]

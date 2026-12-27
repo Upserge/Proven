@@ -1,12 +1,23 @@
 //! Everything the window shows, and what each press asks for. It never decides what Claude may do: it
 //! reports presses to the background process and shows what that says.
-use proven_link::{Card, Event, Look, Message, Reply, Request, State, Status};
+use proven_link::{Card, Event, Found, Look, Message, Reply, Request, State, Status};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// A card that has only just come up cannot be allowed yet. Otherwise a press meant for the card
 /// before it, or for something else, would allow this one. The same goes for trust and for "Resume".
 pub const SETTLE: Duration = Duration::from_millis(600);
+
+/// How many saved chats, or parts of one, are asked for at a time.
+pub const PAGE: u32 = 200;
+/// Stands for what is not loaded.
+const EARLIER: &str = "The earlier part of this chat is not shown yet.";
+const RUNNING: &str = "This chat was already running. What came before is not shown.";
+const MISSED: &str = "Some of what happened here is not shown, because this window fell behind.";
+const UNSURE: &str = "It is not known whether this chat was deleted, because the connection was lost.";
+const LOST: &str = "Part of this chat is missing here. The chat no longer exists, so it cannot be shown.";
+/// More chats than this are only found by searching.
+const LISTED: u32 = 2000;
 
 /// What the chat history says about a chat that it does not have.
 pub const GONE: &str = "This chat no longer exists.";
@@ -29,6 +40,8 @@ pub enum Item {
         open: bool,
     },
     Note(String),
+    /// A press shows what was said before this entry.
+    Earlier(u64),
 }
 
 #[derive(Debug)]
@@ -42,6 +55,17 @@ pub struct Chat {
     pub folder: String,
     /// Its number in the chat history, by which it can go on after it ended.
     pub saved: Option<u64>,
+    /// What the chat history calls it.
+    name: String,
+    /// Is all of it here, or at least a way to show all of it?
+    pub loaded: Loaded,
+    /// Goes up with every event, and what it was when its contents were asked for.
+    live: u64,
+    asked: u64,
+    /// The number of the last request for its contents. Answers to earlier ones are too old.
+    request: u64,
+    /// Something in the middle was missed.
+    holes: bool,
     pub items: Vec<Item>,
     pub status: Status,
     /// Open cards, oldest first, and when the first of them came up.
@@ -60,12 +84,47 @@ pub struct Chat {
     first: Option<String>,
     /// A start is on its way, so that a second press does nothing.
     pub starting: bool,
+    /// To be deleted as soon as its thread has ended.
+    doomed: bool,
     /// Goes up when anything in it changes.
     pub version: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Loaded {
+    /// Only what happened while this window was looking is here, if anything.
+    No,
+    /// Asked for.
+    Soon,
+    Yes,
+}
+
 impl Chat {
+    /// Nothing has happened in it, so its folder can still be chosen.
+    pub fn fresh(&self) -> bool {
+        self.items.is_empty() && self.thread.is_none() && !self.starting && self.saved.is_none()
+    }
+
+    /// Not while Claude is doing something in it.
+    pub fn may_delete(&self) -> bool {
+        self.saved.is_some()
+            && !self.starting
+            && !self.doomed
+            && (self.thread.is_none() || self.status == Status::Idle)
+    }
+
+    /// A thread that another window started runs it.
+    fn join(&mut self, thread: u64) {
+        (self.thread, self.latest, self.status) = (Some(thread), Some(thread), Status::Starting);
+        if self.loaded != Loaded::Yes && self.items.is_empty() {
+            self.note(EARLIER);
+        }
+    }
+
     pub fn title(&self) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
         let said = self.items.iter().find_map(|i| match i {
             Item::Said(s) => s.lines().map(str::trim).find(|l| !l.is_empty()),
             _ => None,
@@ -106,6 +165,15 @@ pub enum Why {
     Say(u64, String),
     /// A press on a card.
     Answer(u64),
+    /// Saved chats after this many.
+    Chats(u32),
+    Search(String),
+    /// What was said before this entry, or last.
+    Entries(u64, Option<u64>, u64),
+    Rename(u64, String),
+    Delete(u64),
+    /// Ending a thread to delete its chat.
+    End(u64),
     Other,
 }
 
@@ -125,6 +193,13 @@ pub struct Model {
     pub connected: bool,
     /// Requests to send now.
     pub out: Vec<(Request, Why)>,
+    /// What the person looks for, and what was found. Only the newest words are looked for.
+    pub words: String,
+    /// `found` is the answer to `words`.
+    pub searched: bool,
+    pub found: Vec<Found>,
+    /// The chat that the person may want to delete, and since when they are asked.
+    deleting: Option<(u64, Instant)>,
     waiting: HashMap<u64, Why>,
     process: u32,
     last: u64,
@@ -141,6 +216,12 @@ impl Model {
             self.process = process;
             self.another();
         }
+        self.ask_chats(0);
+        self.look_for();
+    }
+
+    fn ask_chats(&mut self, skip: u32) {
+        self.out.push((Request::Chats { most: PAGE, skip }, Why::Chats(skip)));
     }
 
     /// Another background process counts its events from 1 again.
@@ -163,6 +244,14 @@ impl Model {
 
     /// A request got no answer and never will. Words go back to where they were typed.
     pub fn unsent(&mut self, why: Why) {
+        if let Why::Delete(id) = why {
+            // It may have been deleted all the same. Asking for what is in it tells.
+            if let Some(c) = self.get(id) {
+                (c.doomed, c.loaded, c.holes) = (false, Loaded::No, true);
+                c.note(UNSURE);
+            }
+            return;
+        }
         self.failed(why, "The background process stopped before it answered.".into());
     }
 
@@ -189,6 +278,12 @@ impl Model {
             latest: thread,
             folder,
             saved: None,
+            name: String::new(),
+            loaded: Loaded::Yes,
+            live: 0,
+            asked: 0,
+            request: 0,
+            holes: false,
             items: vec![],
             status: Status::Starting,
             cards: vec![],
@@ -200,6 +295,7 @@ impl Model {
             over: false,
             first: None,
             starting: false,
+            doomed: false,
             version: 0,
         });
         self.next
@@ -209,7 +305,7 @@ impl Model {
 
     /// Opens an empty chat, or the one that is already there.
     pub fn new_chat(&mut self, now: Instant) {
-        let empty = self.chats.iter().find(|c| c.items.is_empty() && c.thread.is_none() && !c.starting);
+        let empty = self.chats.iter().find(|c| c.fresh());
         self.selected = Some(match empty.map(|c| c.id) {
             Some(id) => id,
             None => {
@@ -221,7 +317,132 @@ impl Model {
 
     pub fn select(&mut self, id: u64, now: Instant) {
         self.selected = Some(id);
+        self.deleting = None;
         self.uncovered(now);
+        self.load();
+    }
+
+    /// Asks for what is in the selected chat, if that is not here yet. It replaces what is here, so this
+    /// waits until Claude does nothing in it.
+    fn load(&mut self) {
+        let Some(c) = self.selected.filter(|_| self.connected).and_then(|id| self.get(id)) else { return };
+        let quiet = !c.starting
+            && !c.doomed
+            && (c.thread.is_none() || (c.status == Status::Idle && c.cards.is_empty()));
+        if let (Some(chat), Loaded::No, true) = (c.saved, c.loaded, quiet) {
+            c.loaded = Loaded::Soon;
+            c.asked = c.live;
+            c.request += 1;
+            let (id, request) = (c.id, c.request);
+            self.out
+                .push((Request::Entries { chat, before: None, most: PAGE }, Why::Entries(id, None, request)));
+        }
+    }
+
+    /// Opens a saved chat, such as one that was found.
+    pub fn open(&mut self, saved: u64, now: Instant) {
+        let known = self.chats.iter().find(|c| c.saved == Some(saved)).map(|c| c.id);
+        let known = known.or_else(|| {
+            let found = self.found.iter().find(|f| f.chat.chat == saved)?.chat.clone();
+            Some(self.list(found, now))
+        });
+        if let Some(id) = known {
+            self.select(id, now);
+        }
+    }
+
+    /// Adds a saved chat, below those that are here. Returns the window's number for it.
+    fn list(&mut self, saved: proven_link::Chat, now: Instant) -> u64 {
+        if let Some(c) = self.chats.iter_mut().find(|c| c.saved == Some(saved.chat)) {
+            c.name = saved.title;
+            return c.id;
+        }
+        let id = self.add(saved.folder, None, now);
+        if let Some(mut c) = self.chats.pop() {
+            (c.saved, c.name, c.loaded, c.status) = (Some(saved.chat), saved.title, Loaded::No, Status::Idle);
+            self.chats.insert(0, c);
+        }
+        id
+    }
+
+    pub fn search(&mut self, words: &str) {
+        words.trim().clone_into(&mut self.words);
+        self.searched = false;
+        if self.words.is_empty() {
+            self.found.clear();
+        }
+        self.look_for();
+    }
+
+    /// One search at a time. The next one begins when the answer to the last one is here.
+    fn look_for(&mut self) {
+        let busy = |w: &Why| matches!(w, Why::Search(_));
+        if self.connected
+            && !self.words.is_empty()
+            && !self.waiting.values().chain(self.out.iter().map(|(_, w)| w)).any(busy)
+        {
+            let words = self.words.clone();
+            self.out.push((Request::Search { words: words.clone(), most: 50 }, Why::Search(words)));
+        }
+    }
+
+    pub fn rename(&mut self, title: &str) {
+        let title = title.trim();
+        if let Some((id, chat)) = self.chat().filter(|c| !c.doomed).and_then(|c| Some((c.id, c.saved?))) {
+            if self.connected && !title.is_empty() {
+                let request = Request::RenameChat { chat, title: title.to_owned() };
+                self.out.push((request, Why::Rename(id, title.to_owned())));
+            }
+        }
+    }
+
+    /// The person may want to delete the selected chat, and is asked first.
+    pub fn ask_delete(&mut self, now: Instant) {
+        self.deleting = self.chat().filter(|c| c.may_delete()).map(|c| (c.id, now));
+    }
+
+    pub fn keep(&mut self) {
+        self.deleting = None;
+    }
+
+    /// Is a deletion that the person confirmed still under way?
+    pub fn busy_deleting(&self) -> bool {
+        self.chats.iter().any(|c| c.doomed)
+    }
+
+    /// The window is closing, so nothing new begins.
+    pub fn start_nothing(&mut self) {
+        self.out.retain(|(_, why)| !matches!(why, Why::Start(_)));
+    }
+
+    /// Is the person being asked, and for long enough to mean the answer?
+    pub fn deleting(&self, now: Instant) -> Option<bool> {
+        let (id, since) = self.deleting?;
+        (self.selected == Some(id)).then(|| self.connected && now.duration_since(since) >= SETTLE)
+    }
+
+    pub fn delete(&mut self, now: Instant) {
+        if self.deleting(now) != Some(true) {
+            return;
+        }
+        self.deleting = None;
+        let Some(c) = self.selected.and_then(|id| self.get(id)).filter(|c| c.may_delete()) else { return };
+        // Until the answer is here, nothing else can be done with it.
+        c.doomed = true;
+        let (id, thread) = (c.id, c.thread);
+        if let Some(thread) = thread {
+            // Claude waits for the next message in it, so it has to end first.
+            self.out.push((Request::End { thread }, Why::End(id)));
+        } else {
+            self.delete_now(id);
+        }
+    }
+
+    fn delete_now(&mut self, id: u64) {
+        let Some(c) = self.get(id) else { return };
+        if let Some(chat) = c.saved {
+            self.out.push((Request::DeleteChat { chat }, Why::Delete(id)));
+        }
     }
 
     /// The selected chat was not on the screen until now. What it asks has only just come up, however
@@ -240,8 +461,7 @@ impl Model {
 
     /// Chooses the folder of a chat that has not begun. Kept as typed, because the person may not be done.
     pub fn folder(&mut self, id: u64, folder: &str) {
-        let empty = |c: &&mut Chat| c.thread.is_none() && !c.starting && c.items.is_empty();
-        if let Some(c) = self.get(id).filter(empty) {
+        if let Some(c) = self.get(id).filter(|c| c.fresh()) {
             folder.clone_into(&mut c.folder);
         }
     }
@@ -255,13 +475,13 @@ impl Model {
         }
         let Some(c) = self.selected.and_then(|id| self.get(id)) else { return false };
         let id = c.id;
-        if let Some(thread) = c.thread {
+        if let Some(thread) = c.thread.filter(|_| !c.doomed) {
             c.draft.clear();
             let request = Request::Say { thread, text: text.to_owned() };
             self.out.push((request, Why::Say(id, text.to_owned())));
             return true;
         }
-        if c.starting {
+        if c.starting || c.doomed || (c.loaded == Loaded::Soon && c.items.is_empty()) {
             return false;
         }
         if c.folder.trim().is_empty() {
@@ -316,6 +536,7 @@ impl Model {
                 c.draft = if c.draft.is_empty() { first } else { format!("{first}\n{}", c.draft) };
             }
         }
+        self.load();
     }
 
     /// The card that is shown, if it may be answered with "Allow" now.
@@ -377,6 +598,16 @@ impl Model {
     /// Shows or hides what a tool was given and what came back.
     pub fn open_tool(&mut self, item: usize) {
         if let Some(c) = self.selected.and_then(|id| self.get(id)) {
+            if let (Some(Item::Earlier(before)), Some(chat), Loaded::Yes) =
+                (c.items.get(item), c.saved, c.loaded)
+            {
+                let (id, before, request) = (c.id, Some(*before), c.request + 1);
+                c.request = request;
+                c.loaded = Loaded::Soon;
+                self.out
+                    .push((Request::Entries { chat, before, most: PAGE }, Why::Entries(id, before, request)));
+                return;
+            }
             if let Some(Item::Tool { open, .. }) = c.items.get_mut(item) {
                 *open = !*open;
             }
@@ -392,7 +623,18 @@ impl Model {
                 let Some(why) = self.waiting.remove(&id) else { return };
                 match result {
                     Ok(reply) => self.answered(why, reply, now),
-                    Err(e) => self.failed(why, e),
+                    // Someone else was faster, or nothing was ever said in it.
+                    Err(e) if e == GONE && matches!(why, Why::Delete(_)) => {
+                        self.answered(why, Reply::Deleted { left: vec![] }, now);
+                    }
+                    Err(e) => match why {
+                        Why::Entries(id, _, request) if e == GONE => {
+                            if self.get(id).is_some_and(|c| c.request == request) {
+                                self.gone(id, now);
+                            }
+                        }
+                        why => self.failed(why, e),
+                    },
                 }
             }
             Message::Event { number, thread, event } => {
@@ -410,11 +652,24 @@ impl Model {
         }
     }
 
+    /// Moves a chat above the others, which is the end of this list.
+    fn first(&mut self, id: u64) {
+        if let Some(at) = self.chats.iter().position(|c| c.id == id) {
+            self.chats[at..].rotate_left(1);
+        }
+    }
+
     fn gap(&mut self) {
-        for c in self.chats.iter_mut().filter(|c| c.thread.is_some()) {
+        for c in &mut self.chats {
             c.version += 1;
-            c.over = true;
-            c.note("Some of what happened here is not shown, because this window fell behind.");
+            if c.saved.is_some() {
+                // It can have gone on in another window, even if it does not run now.
+                (c.loaded, c.holes) = (Loaded::No, true);
+            }
+            if c.thread.is_some() {
+                c.over = true;
+                c.note(MISSED);
+            }
         }
     }
 
@@ -435,9 +690,135 @@ impl Model {
                 if let Some(c) = self.get(id) {
                     c.saved = chat.or(c.saved);
                 }
+                self.only(id);
+            }
+            (Why::Chats(skip), Reply::Chats(chats)) => {
+                let more = chats.len() as u32 >= PAGE && skip + PAGE < LISTED;
+                for c in chats {
+                    self.list(c, now);
+                }
+                if more {
+                    self.ask_chats(skip + PAGE);
+                }
+                // The selected one may have waited for a connection.
+                self.load();
+            }
+            (Why::Search(words), Reply::Found(found)) => {
+                if self.words == words {
+                    (self.found, self.searched) = (found, true);
+                } else {
+                    self.look_for();
+                }
+            }
+            (Why::Entries(id, before, request), Reply::Entries(entries)) => {
+                if self.get(id).is_some_and(|c| c.request == request) {
+                    self.entries(id, before, entries);
+                }
+            }
+            (Why::Rename(id, title), _) => {
+                if let Some(c) = self.get(id) {
+                    c.name = title;
+                }
+                self.look_for();
+            }
+            (Why::Delete(id), Reply::Deleted { left }) => {
+                if !left.is_empty() {
+                    self.problem = Some(format!(
+                        "The chat is deleted, but these could not be removed yet and will be tried again:\n{}",
+                        left.join("\n")
+                    ));
+                }
+                self.remove(id, now);
             }
             _ => {}
         }
+    }
+
+    /// The history no longer has this chat.
+    fn remove(&mut self, id: u64, now: Instant) {
+        let saved = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved);
+        self.found.retain(|f| Some(f.chat.chat) != saved);
+        self.chats.retain(|c| c.id != id);
+        if self.selected == Some(id) {
+            self.selected = None;
+            self.new_chat(now);
+        }
+    }
+
+    /// The same, found out by asking for what is in it.
+    fn gone(&mut self, id: u64, now: Instant) {
+        let Some(c) = self.get(id).filter(|c| c.loaded == Loaded::Soon) else { return self.load() };
+        if c.thread.is_some() || c.starting || c.live != c.asked {
+            // Something happened since, so this answer may be out of date.
+            let again = c.live != c.asked;
+            c.loaded = Loaded::No;
+            // Without news, the next event or a refused start asks again. Asking now could go on forever.
+            if again {
+                self.load();
+            }
+            return;
+        }
+        c.items.retain(|i| !is_ours(i));
+        if c.items.is_empty() && c.draft.is_empty() {
+            return self.remove(id, now);
+        }
+        (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
+        if c.items.iter().any(|i| !matches!(i, Item::Note(_))) {
+            if c.draft.is_empty() {
+                return self.remove(id, now);
+            }
+            // What the person is typing stays, and starts a new chat when it is sent.
+            c.items.clear();
+        }
+        // A chat that ended before anything was said in it is forgotten too. Its notes say why it ended.
+        c.note(GONE);
+    }
+
+    /// Puts what was said earlier above what is here.
+    fn entries(&mut self, id: u64, before: Option<u64>, entries: Vec<proven_link::Entry>) {
+        use proven_link::Kind;
+        let Some(c) = self.get(id).filter(|c| c.loaded == Loaded::Soon) else { return };
+        let first = entries.first().map(|e| e.entry).filter(|_| entries.len() as u32 >= PAGE);
+        let mut entries = entries;
+        let mut here = std::mem::take(&mut c.items);
+        if before.is_some() {
+            if matches!(here.first(), Some(Item::Earlier(_))) {
+                here.remove(0);
+            }
+        } else if c.live != c.asked {
+            // Something happened since, which may or may not be in this answer.
+            (c.items, c.loaded) = (here, Loaded::No);
+            return self.load();
+        } else {
+            here.retain(|i| !is_ours(i));
+            if let Some((saved, live)) = overlap(&entries, &here).filter(|_| !c.holes) {
+                // What happened while this window was looking says more than what is saved.
+                entries.truncate(saved);
+                here.drain(..live);
+            } else {
+                // Notes are not saved. Those at the end say how things are now.
+                let end = here.iter().rposition(|i| !matches!(i, Item::Note(_))).map_or(0, |i| i + 1);
+                here.drain(..end);
+                c.over = true;
+            }
+            c.holes = false;
+        }
+        c.loaded = Loaded::Yes;
+        let old = entries.into_iter().map(|e| {
+            let tool = |allowed| {
+                let (tool, details) = e.text.split_once('\n').unwrap_or((&e.text, ""));
+                let (tool, details) = (tool.to_owned(), details.to_owned());
+                Item::Tool { call: String::new(), tool, details, allowed, done: None, open: false }
+            };
+            match e.kind {
+                Kind::Said => Item::Said(e.text),
+                Kind::Reply => Item::Reply { began: 0, text: e.text },
+                Kind::Allowed => tool(Some(true)),
+                Kind::Denied => tool(Some(false)),
+                Kind::Unanswered => tool(None),
+            }
+        });
+        c.items = first.map(Item::Earlier).into_iter().chain(old).chain(here).collect();
     }
 
     fn start(&mut self, id: u64) {
@@ -478,11 +859,19 @@ impl Model {
         if let (Why::Start(id), GONE) = (&why, problem.as_str()) {
             // It was deleted, or it ended before anything was said in it. The person still wants an answer
             // to what they wrote, so it goes on as a new chat, which says that Claude knows nothing.
-            if self.get(*id).is_some_and(|c| c.saved.take().is_some()) {
+            if let Some(c) = self.get(*id).filter(|c| c.saved.is_some()) {
+                // What is here is all there is, so nothing that is saved later may replace it.
+                (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
+                for i in c.items.iter_mut().filter(|i| is_ours(i)) {
+                    let unsure = matches!(i, Item::Note(n) if n == UNSURE);
+                    *i = Item::Note(if unsure { GONE } else { LOST }.into());
+                }
                 return self.start(*id);
             }
         }
         match why {
+            // It has already ended by itself, and the deletion goes on.
+            Why::End(id) if self.get(id).is_none_or(|c| c.thread.is_none()) => return,
             Why::Look(id) | Why::Trust(id) | Why::Start(id) => self.give_back(id),
             Why::Say(id, text) => {
                 if let Some(c) = self.get(id) {
@@ -494,7 +883,26 @@ impl Model {
                     }
                 }
             }
-            Why::Answer(_) | Why::Other => {}
+            Why::Entries(id, before, request) => {
+                let same = |c: &&mut Chat| c.loaded == Loaded::Soon && c.request == request;
+                if let Some(c) = self.get(id).filter(same) {
+                    // Pressing it again tries again.
+                    c.loaded = if before.is_some() { Loaded::Yes } else { Loaded::No };
+                }
+            }
+            Why::Search(words) => {
+                if self.words != words {
+                    self.look_for();
+                }
+            }
+            Why::End(id) | Why::Delete(id) => {
+                if let Some(c) = self.get(id) {
+                    c.doomed = false;
+                    // Stays, unlike a problem with the connection, which goes when that is back.
+                    c.note(format!("This chat was not deleted. {problem}"));
+                }
+            }
+            Why::Answer(_) | Why::Other | Why::Chats(_) | Why::Rename(..) => {}
         }
         self.problem = Some(problem);
     }
@@ -507,26 +915,28 @@ impl Model {
                 let same = |c: &&mut Chat| c.thread.is_none() && chat.is_some() && c.saved == *chat;
                 match self.chats.iter_mut().find(same) {
                     Some(c) => {
-                        (c.thread, c.latest) = (Some(thread), Some(thread));
-                        c.status = Status::Starting;
+                        c.join(thread);
                         c.id
                     }
-                    None => self.add(String::new(), Some(thread), now),
+                    None => self.beginning_unknown(thread, now),
                 }
             }
             _ => {
-                let id = self.add(String::new(), Some(thread), now);
+                let id = self.beginning_unknown(thread, now);
                 if let Some(c) = self.get(id) {
-                    c.note("The earlier part of this chat is not shown.");
+                    c.note(EARLIER);
                 }
                 id
             }
         });
+        let ended = matches!(e, Event::TurnEnded { .. } | Event::Ended { .. });
         let Some(c) = self.get(id) else { return };
+        c.live += 1;
         match e {
             Event::Started { folder, chat, .. } => {
                 c.folder = folder;
                 c.saved = chat.or(c.saved);
+                self.only(id);
             }
             Event::Ready {} => {
                 if c.status == Status::Starting {
@@ -537,6 +947,7 @@ impl Model {
             Event::Said { text } => {
                 c.working();
                 c.items.push(Item::Said(text));
+                self.first(id);
             }
             Event::Text { text } => {
                 c.working();
@@ -600,6 +1011,42 @@ impl Model {
                     }
                     None => c.note("Claude was ended. Say something to continue."),
                 }
+                if c.doomed {
+                    self.delete_now(id);
+                }
+            }
+        }
+        if ended {
+            self.load();
+        }
+    }
+
+    /// Adds a chat that another window began. More may have been said in it than this window will hear.
+    fn beginning_unknown(&mut self, thread: u64, now: Instant) -> u64 {
+        let id = self.add(String::new(), Some(thread), now);
+        if let Some(c) = self.get(id) {
+            c.loaded = Loaded::No;
+        }
+        id
+    }
+
+    /// One saved chat is shown once. It can be there twice when its start was missed.
+    fn only(&mut self, id: u64) {
+        let Some(saved) = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved) else { return };
+        let other = |c: &Chat| c.id != id && c.saved == Some(saved) && c.thread.is_none() && !c.starting;
+        while let Some(at) = self.chats.iter().position(other) {
+            let old = self.chats.remove(at);
+            if self.selected == Some(old.id) {
+                self.selected = Some(id);
+            }
+            if let Some(c) = self.get(id) {
+                (c.loaded, c.holes) = (Loaded::No, true);
+                c.name = old.name;
+                if !old.draft.is_empty() {
+                    c.given_back += 1;
+                    c.draft =
+                        if c.draft.is_empty() { old.draft } else { format!("{}\n{}", old.draft, c.draft) };
+                }
             }
         }
     }
@@ -609,26 +1056,38 @@ impl Model {
         if s.number < self.last {
             // Numbers never go down, so this is another process that was given the same process number.
             self.another();
+        } else if s.number > self.last && self.last > 0 {
+            self.gap();
         }
         self.last = s.number;
         self.halted = if s.stopped { self.halted.or(Some(now)) } else { None };
         self.stopped = s.stopped;
         self.trusted = s.trusted;
         self.trouble = s.trouble;
+        let mut ended = Vec::new();
         for c in &mut self.chats {
             if c.thread.is_some_and(|t| !s.threads.iter().any(|x| x.thread == t)) {
                 c.version += 1;
                 c.stopped();
+                if c.doomed {
+                    ended.push(c.id);
+                }
                 c.note("Claude is no longer running here. Say something to continue.");
             }
         }
         for t in s.threads {
-            let id = match self.chats.iter().find(|c| c.thread == Some(t.thread)) {
-                Some(c) => c.id,
+            let here = self.chats.iter().position(|c| c.thread == Some(t.thread)).or_else(|| {
+                let same = |c: &Chat| c.thread.is_none() && c.saved.is_some() && c.saved == t.chat;
+                let at = self.chats.iter().position(same)?;
+                self.chats[at].join(t.thread);
+                Some(at)
+            });
+            let id = match here {
+                Some(at) => self.chats[at].id,
                 None => {
-                    let id = self.add(t.folder.clone(), Some(t.thread), now);
+                    let id = self.beginning_unknown(t.thread, now);
                     if let Some(c) = self.get(id) {
-                        c.note("This chat was already running. What came before is not shown.");
+                        c.note(RUNNING);
                     }
                     id
                 }
@@ -636,6 +1095,8 @@ impl Model {
             let Some(c) = self.get(id) else { continue };
             (c.folder, c.status) = (t.folder, t.status);
             c.saved = t.chat.or(c.saved);
+            self.only(id);
+            let Some(c) = self.get(id) else { continue };
             if c.cards.first() != t.cards.first() {
                 c.since = now;
             }
@@ -655,6 +1116,8 @@ impl Model {
         if self.selected.is_none() {
             self.selected = self.chats.last().map(|c| c.id);
         }
+        ended.into_iter().for_each(|id| self.delete_now(id));
+        self.load();
     }
 }
 
@@ -682,6 +1145,32 @@ impl Chat {
         }
         Some(card)
     }
+}
+
+/// Is it a note about what this window does not know, which ends once it knows?
+fn is_ours(i: &Item) -> bool {
+    matches!(i, Item::Note(n) if [EARLIER, RUNNING, MISSED, UNSURE].contains(&n.as_str()))
+}
+
+/// The letters and digits of a text. Saved text has hidden characters replaced with their numbers, such
+/// as `<U+FE0F>`, so it is not the same as what was heard.
+fn letters(s: &str) -> String {
+    let mut parts = s.split("<U+");
+    let first = parts.next().unwrap_or_default().to_owned();
+    let shown = parts.fold(first, |all, p| all + p.split_once('>').map_or(p, |(_, rest)| rest));
+    shown.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Where the first thing the person said in `live` is in `saved`, and where in `live`. None unless both
+/// go on with the same words from there.
+fn overlap(saved: &[proven_link::Entry], live: &[Item]) -> Option<(usize, usize)> {
+    let said = |i: &Item| if let Item::Said(s) = i { Some(s.clone()) } else { None };
+    let words: Vec<_> = live.iter().filter_map(said).collect();
+    let all: Vec<_> = saved.iter().enumerate().filter(|(_, e)| e.kind == proven_link::Kind::Said).collect();
+    let same = all.get(all.len().checked_sub(words.len())?..)?;
+    let equal = same.iter().zip(&words).all(|((_, e), w)| letters(&e.text) == letters(w));
+    let at = same.first().filter(|_| equal)?.0;
+    Some((at, live.iter().position(|i| matches!(i, Item::Said(_)))?))
 }
 
 /// One line that says what a tool is doing: the first text in its request.

@@ -10,6 +10,8 @@ pub enum Incoming {
         request: String,
         tool: String,
         input: Map<String, Value>,
+        /// Which use of a tool this is about. Empty if claude did not say.
+        call: String,
     },
     /// `claude` no longer needs an answer.
     RequestCancelled {
@@ -32,6 +34,11 @@ pub enum Incoming {
         mode: String,
     },
     Text(String),
+    /// Tools claude is using, whether or not it asks first.
+    Tools(Vec<Call>),
+    ToolsDone(Vec<Done>),
+    /// claude replaced the conversation so far with a summary.
+    Compacted,
     TurnEnded {
         session: String,
         ok: bool,
@@ -41,6 +48,27 @@ pub enum Incoming {
     Other(String),
     /// Not a message at all.
     Garbage,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub call: String,
+    pub tool: String,
+    pub input: Value,
+}
+
+/// A tool that has finished.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Done {
+    pub call: String,
+    pub ok: bool,
+    pub result: String,
+}
+
+/// The parts of a message that have this type.
+fn parts<'a>(v: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value> {
+    let all = v.pointer("/message/content").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    all.iter().filter(move |p| p.get("type").and_then(Value::as_str) == Some(kind))
 }
 
 fn field(v: &Value, k: &str) -> Option<String> {
@@ -59,7 +87,8 @@ pub fn parse(line: &str) -> Incoming {
             // Anything incomplete is refused, never shown as a half-filled card.
             match (kind.as_str(), field(body, "tool_name"), body.get("input").and_then(Value::as_object)) {
                 ("can_use_tool", Some(tool), Some(input)) => {
-                    Incoming::ToolRequest { request, tool, input: input.clone() }
+                    let call = text(body, "tool_use_id");
+                    Incoming::ToolRequest { request, tool, input: input.clone(), call }
                 }
                 _ => Incoming::OtherRequest { request, kind },
             }
@@ -80,6 +109,41 @@ pub fn parse(line: &str) -> Incoming {
             version: text(&v, "claude_code_version"),
             mode: text(&v, "permissionMode"),
         },
+        "system" if text(&v, "subtype") == "compact_boundary" => Incoming::Compacted,
+        "assistant" => {
+            let calls: Vec<_> = parts(&v, "tool_use")
+                .map(|p| Call {
+                    call: text(p, "id"),
+                    tool: text(p, "name"),
+                    input: p.get("input").cloned().unwrap_or(Value::Null),
+                })
+                .collect();
+            if calls.is_empty() {
+                Incoming::Other(kind)
+            } else {
+                Incoming::Tools(calls)
+            }
+        }
+        "user" => {
+            let done: Vec<_> = parts(&v, "tool_result")
+                .map(|p| Done {
+                    call: text(p, "tool_use_id"),
+                    ok: p.get("is_error").and_then(Value::as_bool) != Some(true),
+                    result: match p.get("content") {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(Value::Array(a)) => {
+                            a.iter().filter_map(|c| field(c, "text")).collect::<Vec<_>>().join("\n")
+                        }
+                        _ => String::new(),
+                    },
+                })
+                .collect();
+            if done.is_empty() {
+                Incoming::Other(kind)
+            } else {
+                Incoming::ToolsDone(done)
+            }
+        }
         "stream_event" => {
             // Text from a helper agent carries a parent id and does not belong in the main reply.
             let main = v.get("parent_tool_use_id").is_none_or(Value::is_null);

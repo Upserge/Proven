@@ -250,7 +250,7 @@ fn parts(command: &str, powershell: bool) -> Option<Vec<Vec<String>>> {
     let mut word = String::new();
     // The next word is a file to write to, not an argument.
     let mut to_file = false;
-    let mut add = |word: String, to_file: &mut bool, part: &mut Vec<String>| {
+    let add = |word: String, to_file: &mut bool, part: &mut Vec<String>| {
         if !std::mem::take(to_file) {
             part.push(word);
         } else if word != "/dev/null" && (word.contains("/dev/") || has_two_slashes(&word)) {

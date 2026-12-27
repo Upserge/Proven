@@ -1,0 +1,168 @@
+//! The window's end.
+use crate::{system, Ask, Conn, Hello, Message, Request, VERSION};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Longest message either way.
+const MOST: u64 = 512 * 1024 * 1024;
+
+/// Reads messages, one per line, up to a length limit.
+pub struct Lines<R> {
+    from: BufReader<R>,
+    most: u64,
+    line: Vec<u8>,
+}
+
+impl<R: Read> Lines<R> {
+    pub fn new(from: R, most: u64) -> Self {
+        Self { from: BufReader::with_capacity(1 << 16, from), most, line: Vec::new() }
+    }
+
+    /// The next line, or `None` at the end. A line cut short, or longer than the limit, is an error.
+    pub fn read(&mut self) -> io::Result<Option<&[u8]>> {
+        self.line.clear();
+        let n = self.from.by_ref().take(self.most).read_until(b'\n', &mut self.line)?;
+        match self.line.last() {
+            None => Ok(None),
+            Some(b'\n') => Ok(Some(&self.line[..n - 1])),
+            Some(_) => Err(io::Error::other("a message was cut short or too long")),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    /// A background process from another version of the app is running, and has threads open.
+    OtherVersion(u32),
+    Failed(io::Error),
+}
+
+impl From<io::Error> for OpenError {
+    fn from(e: io::Error) -> Self {
+        Self::Failed(e)
+    }
+}
+
+struct Out {
+    conn: Conn,
+    turn: Mutex<()>,
+    next: AtomicU64,
+}
+
+impl Out {
+    fn send(&self, request: Request) -> io::Result<u64> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut line = serde_json::to_vec(&Ask { id, request })?;
+        line.push(b'\n');
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        (&self.conn).write_all(&line)?;
+        Ok(id)
+    }
+}
+
+impl Drop for Out {
+    fn drop(&mut self) {
+        // If this fails, the background process has gone or will notice by itself.
+        let _ = self.send(Request::Bye {});
+    }
+}
+
+/// Sends requests. Copies share one connection, which closes when the last copy is dropped.
+#[derive(Clone)]
+pub struct Sender(Arc<Out>);
+
+impl Sender {
+    /// Returns the number that the answer will carry.
+    pub fn send(&self, request: Request) -> io::Result<u64> {
+        self.0.send(request)
+    }
+}
+
+pub struct Receiver {
+    lines: Lines<Conn>,
+    /// The background process's own process number.
+    pub process: u32,
+}
+
+impl Receiver {
+    /// Waits for the next message. `None` means the background process has ended or let go: open a
+    /// new connection, and forget any request that has no answer yet.
+    pub fn receive(&mut self) -> io::Result<Option<Message>> {
+        Ok(match self.lines.read()? {
+            Some(line) => Some(serde_json::from_slice(line)?),
+            None => None,
+        })
+    }
+}
+
+/// Connects to the background process, starting it from `program` if it is not running.
+pub fn open(home: &Path, program: &Path) -> Result<(Sender, Receiver), OpenError> {
+    let until = Instant::now() + Duration::from_secs(15);
+    let mut started: Option<Instant> = None;
+    loop {
+        let e = match connect(home) {
+            Ok((_, receiver, _)) if !beside(program, receiver.process) => {
+                io::Error::other("another program answered instead of the background process")
+            }
+            Ok((sender, receiver, VERSION)) => return Ok((sender, receiver)),
+            Ok((sender, mut receiver, other)) => {
+                sender.send(Request::Quit {})?;
+                match receiver.receive() {
+                    Ok(Some(Message::Answer { result: Err(_), .. })) => {
+                        return Err(OpenError::OtherVersion(other))
+                    }
+                    _ => io::Error::other("the older background process did not end"),
+                }
+            }
+            Err(e) => e,
+        };
+        if Instant::now() > until {
+            return Err(e.into());
+        }
+        // A second start is harmless: only one background process can hold the folder.
+        if started.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
+            launch(home, program)?;
+            started = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Does this process run a program from the same folder as `program`?
+fn beside(program: &Path, process: u32) -> bool {
+    let folder = program.parent().and_then(|f| f.canonicalize().ok());
+    folder.is_some() && system::program_folder(process).ok() == folder
+}
+
+/// Connects to a background process that is already running. Also returns its version.
+pub fn connect(home: &Path) -> io::Result<(Sender, Receiver, u32)> {
+    let conn = Conn::connect(home)?;
+    let process = conn.peer()?;
+    let mut hello = serde_json::to_vec(&Hello { version: VERSION })?;
+    hello.push(b'\n');
+    (&conn).write_all(&hello)?;
+    let mut receiver = Receiver { lines: Lines::new(conn.clone(), MOST), process };
+    let Some(Message::Welcome { version }) = receiver.receive()? else {
+        return Err(io::Error::other("the background process refused this window"));
+    };
+    let out = Out { conn, turn: Mutex::new(()), next: AtomicU64::new(1) };
+    Ok((Sender(Arc::new(out)), receiver, version))
+}
+
+/// Starts the background process so that it outlives this one.
+fn launch(home: &Path, program: &Path) -> io::Result<()> {
+    let mut cmd = Command::new(program);
+    // Not the current folder: a running program keeps its folder from being moved or deleted.
+    if let Some(folder) = program.parent().filter(|p| p.is_absolute()) {
+        cmd.current_dir(folder);
+    }
+    cmd.env("PROVEN_HOME", home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = system::spawn_apart(&mut cmd)?;
+    // On Unix an ended child stays listed until someone collects it.
+    std::thread::Builder::new().name("background-process".into()).spawn(move || child.wait())?;
+    Ok(())
+}

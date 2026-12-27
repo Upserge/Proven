@@ -1252,7 +1252,8 @@ impl Model {
             Event::Changed { call, change } => {
                 if let Some(new) = Change::read(&change) {
                     match c.tool(&call) {
-                        Some(Item::Tool { change, .. }) => *change = Some(new),
+                        // A press shows the change from now on, so it could not be closed.
+                        Some(Item::Tool { change, open, .. }) => (*change, *open) = (Some(new), false),
                         _ => c.items.push(changed(new)),
                     }
                 }
@@ -1449,7 +1450,6 @@ impl Chat {
     }
 }
 
-/// Is it a note about what this window does not know, which ends once it knows?
 /// A change that needed no answer, or whose tool is not here.
 fn changed(new: Change) -> Item {
     let details = format!("{{\n  \"file_path\": {}\n}}", serde_json::json!(new.file));
@@ -1472,7 +1472,9 @@ fn asked_for<'a>(items: &'a mut [Item], file: &str) -> Option<&'a mut Option<Cha
         .iter_mut()
         .rev()
         .find_map(|i| match i {
-            Item::Tool { details, allowed: Some(true), change, .. } if details.contains(&file) => {
+            Item::Tool { tool, details, allowed: Some(true), change, .. }
+                if ["Edit", "Write", "NotebookEdit"].contains(&tool.as_str()) && details.contains(&file) =>
+            {
                 Some(change)
             }
             _ => None,
@@ -1480,6 +1482,7 @@ fn asked_for<'a>(items: &'a mut [Item], file: &str) -> Option<&'a mut Option<Cha
         .filter(|c| c.is_none())
 }
 
+/// Is it a note about what this window does not know, which ends once it knows?
 fn is_ours(i: &Item) -> bool {
     matches!(i, Item::Note(n) if [EARLIER, RUNNING, MISSED, UNSURE].contains(&n.as_str()))
 }

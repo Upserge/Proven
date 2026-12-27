@@ -49,31 +49,35 @@ impl Change {
     }
 
     pub fn lines(&self) -> Vec<Line> {
-        let (mut old, mut new) = (0, 0);
+        // Both are 0 as long as it is not known which lines these are.
+        let (mut old, mut new) = (0_u32, 0_u32);
+        let mut step = 0;
         let about = |text: &str| Line { sign: Sign::About, old: 0, new: 0, text: text.to_owned() };
         self.patch
             .lines()
+            .filter(|l| *l != "@@ -0,0 +0,0 @@")
             .map(|l| {
                 if let Some(at) = l.strip_prefix("@@ -") {
                     // "2,3 +2,4 @@"
                     let mut starts = at.split(" +").map(|p| p.split(',').next().and_then(|n| n.parse().ok()));
                     let mut next = || starts.next().flatten().unwrap_or(0);
                     (old, new) = (next(), next());
+                    step = 1;
                     return about(&if new > 1 { format!("Line {new}") } else { "Start of the file".into() });
                 }
                 let text = l.get(1..).unwrap_or_default().to_owned();
                 match l.as_bytes().first() {
                     Some(b'+') => {
-                        new += 1;
-                        Line { sign: Sign::Added, old: 0, new: new - 1, text }
+                        new += step;
+                        Line { sign: Sign::Added, old: 0, new: new - step, text }
                     }
                     Some(b'-') => {
-                        old += 1;
-                        Line { sign: Sign::Removed, old: old - 1, new: 0, text }
+                        old += step;
+                        Line { sign: Sign::Removed, old: old - step, new: 0, text }
                     }
                     Some(b' ') => {
-                        (old, new) = (old + 1, new + 1);
-                        Line { sign: Sign::Same, old: old - 1, new: new - 1, text }
+                        (old, new) = (old + step, new + step);
+                        Line { sign: Sign::Same, old: old - step, new: new - step, text }
                     }
                     _ => about(text.trim()),
                 }

@@ -25,6 +25,10 @@ fn every_line_has_its_numbers() {
         line(Sign::About, 0, 0, "No newline at end of file"),
     ];
     assert_eq!(c.lines(), all);
+    let unknown = Change::read("+1 -1 /a\n@@ -0,0 +0,0 @@\n\\ Somewhere\n-x\n+y").unwrap();
+    let all =
+        [line(Sign::About, 0, 0, "Somewhere"), line(Sign::Removed, 0, 0, "x"), line(Sign::Added, 0, 0, "y")];
+    assert_eq!(unknown.lines(), all);
     for odd in ["", "+x -1 /a", "+1 /a", "3 -1 /a", "+1 -1"] {
         assert_eq!(Change::read(odd), None);
     }

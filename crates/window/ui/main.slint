@@ -111,6 +111,7 @@ export component Main inherits Window {
     // What Claude changed in the files of this chat.
     in property <[Changed]> changed-files;
     in property <string> changed-lines;
+    in property <bool> earlier;
     in property <int> file-shown;
     in property <[Line]> file-lines;
     callback show-file(int);
@@ -434,13 +435,13 @@ export component Main inherits Window {
                     }
                     if page != "": Text { text: setting ? "Settings" : "Changes"; font-weight: 600; color: Look.ink; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; min-width: 0px; }
-                    Text { text: covered ? "" : status; color: Look.faint; font-size: 12px; vertical-alignment: center; }
-                    if changed-files.length > 0 && !asking && !covered: LinePress {
+                    Text { text: covered && page != "changes" ? "" : status; color: Look.faint; font-size: 12px; vertical-alignment: center; }
+                    if (changed-files.length > 0 || earlier) && !asking && !covered: LinePress {
                         height: 30px;
                         width: self.preferred-width;
                         draws: Drawn.file;
-                        text: changed-lines;
-                        name: "Changes: " + changed-lines;
+                        text: earlier ? "Changes" : changed-lines;
+                        name: earlier ? "Changes" : "Changes: " + changed-lines;
                         clicked => { renamed = ""; root.open-changes(); }
                     }
                     if has-notes && !asking && !covered: LinePress {
@@ -476,6 +477,8 @@ export component Main inherits Window {
                     file: file-shown;
                     lines: file-lines;
                     show-file(i) => { root.show-file(i); to-box(); }
+                    earlier: earlier;
+                    show-earlier => { root.open-tool(0); to-box(); }
                     close => { close-page(); }
                 }
                 if setting: Rectangle {

@@ -84,7 +84,7 @@ struct App {
     names: RefCell<Names>,
     /// The file that the page with changes shows, and what its lines were made from.
     file: RefCell<String>,
-    lines_of: RefCell<(u64, String, usize)>,
+    lines_of: RefCell<(u64, Option<changes::Changed>)>,
     /// The person is at the end of the conversation and wants to stay there.
     follow: Cell<bool>,
     drawn: Cell<Instant>,
@@ -558,6 +558,7 @@ impl App {
         let all = changes::files(&c.items);
         let (added, removed) =
             all.iter().fold((0_u64, 0_u64), |(a, r), f| (a + u64::from(f.added), r + u64::from(f.removed)));
+        w.set_earlier(matches!(c.items.first(), Some(Item::Earlier(_))));
         w.set_changed_lines(format!("+{added} \u{2212}{removed}").into());
         let shown = all.iter().map(|f| {
             let (name, place) = changes::place(&f.file, &c.folder);
@@ -568,12 +569,12 @@ impl App {
         // The first one, unless one of this chat was chosen.
         let at = all.iter().position(|f| f.file == *self.file.borrow()).unwrap_or(0);
         w.set_file_shown(at as i32);
-        let now = all.get(at).map(|f| (c.id, f.file.clone(), f.changes)).unwrap_or_default();
+        let now = (c.id, all.get(at).cloned());
         if *self.lines_of.borrow() == now {
             return;
         }
         let number = |n: u32| if n == 0 { SharedString::new() } else { n.to_string().into() };
-        let lines = changes::lines(&c.items, &now.1).into_iter().map(|l| ui::Line {
+        let lines = now.1.iter().flat_map(|f| changes::lines(&c.items, &f.file)).map(|l| ui::Line {
             sign: match l.sign {
                 Sign::Same => ui::Sign::Same,
                 Sign::Added => ui::Sign::Added,
@@ -629,7 +630,9 @@ impl App {
     /// The window is gone. What the person confirmed is still carried out.
     fn finish(&self) {
         // Pictures that were pasted and never sent.
-        self.model.borrow().chats.iter().flat_map(Chat::unsent).for_each(|f| forget_picture(&f));
+        let m = self.model.borrow();
+        m.chats.iter().flat_map(Chat::unsent).chain(m.forgotten.clone()).for_each(|f| forget_picture(&f));
+        drop(m);
         let until = Instant::now() + Duration::from_secs(10);
         self.post();
         while self.sender.borrow().is_some() && self.model.borrow().busy_deleting() {

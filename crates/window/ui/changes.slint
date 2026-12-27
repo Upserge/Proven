@@ -24,6 +24,9 @@ export component Changes inherits Rectangle {
     in property <int> file;
     in property <[Line]> lines;
     callback show-file(int);
+    // Not all of the chat is here.
+    in property <bool> earlier;
+    callback show-earlier();
     callback close();
     vertical-stretch: 1;
     min-height: 200px;
@@ -65,6 +68,8 @@ export component Changes inherits Rectangle {
                     }
                 }
             }
+            if earlier: Text { text: "There may be more from before what is shown of this chat."; font-size: 11px; color: Look.faint; wrap: word-wrap; }
+            if earlier: Press { text: "Look further back"; clicked => { root.show-earlier(); } }
             Text { text: "What commands changed is not listed."; font-size: 11px; color: Look.faint; wrap: word-wrap; }
         }
         VerticalLayout {

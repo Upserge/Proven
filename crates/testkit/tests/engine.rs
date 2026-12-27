@@ -1179,6 +1179,12 @@ fn what_claude_changed_is_saved_with_the_chat() {
         _ => None,
     });
     assert_eq!(change, "+1 -1 /work/a b.rs\n@@ -1,1 +1,1 @@\n-old\n+new");
+    w.say(t, "helper /work/b.rs");
+    let helped = w.event(t, "change", |e| match e {
+        Event::Changed { call, change } => Some((call.clone(), change.clone())),
+        _ => None,
+    });
+    assert!(helped.0 == "h2" && helped.1.ends_with("\n-old\n+h2"), "only the one that worked: {helped:?}");
     w.close(t);
     let chat = w.chats()[0].chat;
     let Ok(Reply::Entries(all)) = w.ask(Request::Entries { chat, before: None, most: 9 }) else {

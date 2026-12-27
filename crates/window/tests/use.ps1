@@ -86,7 +86,7 @@ try {
   "Memory of the window: $([math]::Round($p.PrivateMemorySize64 / 1MB, 1)) MB"
   $p.Kill(); $p.WaitForExit()
   Open-Window
-  Find 'Ready' | Out-Null
+  Click 'Why does export fail*'
   Find '*Paragraph 60*' | Out-Null; Shot '6-reopened'
   Click 'Stop everything'
   Find 'Resume' | Out-Null

@@ -80,6 +80,9 @@ fn full_conversation() {
     let (home, work) = (root.join("home"), root.join("work with space"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&work).unwrap();
+    // `claude` asks about every file in a folder with a shortened name, such as `RUNNER~1`.
+    let work = work.canonicalize().unwrap().into_os_string().into_string().unwrap();
+    let work = PathBuf::from(work.strip_prefix(r"\\?\").unwrap_or(&work));
     let api = testkit::Api::start();
     // This file holds one test, so changing the environment here affects nothing else. A real
     // account can never be used: the key, the address and the home folder are all replaced.

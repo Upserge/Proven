@@ -1,7 +1,6 @@
 //! Starts `claude` so that everything it starts ends with it.
 use std::io;
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
 
 pub struct Family {
     child: Child,
@@ -102,7 +101,7 @@ impl Family {
 
     /// Has the program itself ended? On Unix the exit is left uncollected, so its group number
     /// cannot be reused before `finish` has signalled the group.
-    fn ended(&mut self) -> bool {
+    pub fn ended(&mut self) -> bool {
         #[cfg(unix)]
         {
             // SAFETY: `info` is plain data that the call fills in.
@@ -123,19 +122,25 @@ impl Family {
         }
     }
 
-    /// Give the program a moment to end by itself, end whatever is left, and return its exit code.
-    pub fn finish(&mut self, grace: Duration) -> Option<i32> {
+    /// Has everything it started ended too? On Unix that cannot be told, so this says yes.
+    pub fn empty(&self) -> bool {
+        #[cfg(unix)]
+        {
+            true
+        }
+        #[cfg(windows)]
+        {
+            self.job.empty()
+        }
+    }
+
+    /// End whatever is left and return the program's exit code.
+    pub fn finish(&mut self) -> Option<i32> {
         if self.done {
             return None;
         }
-        let until = Instant::now() + grace;
-        while !self.ended() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
-        }
         self.kill();
         self.done = true;
-        #[cfg(windows)]
-        self.job.wait_until_empty();
         self.child.wait().ok().and_then(|s| s.code())
     }
 }
@@ -150,7 +155,7 @@ fn parent_and_group(pid: u32) -> Option<(u32, u32)> {
 
 impl Drop for Family {
     fn drop(&mut self) {
-        self.finish(Duration::ZERO);
+        self.finish();
     }
 }
 
@@ -218,26 +223,19 @@ mod win {
             unsafe { TerminateJobObject(self.0, 1) };
         }
 
-        /// Windows ends programs in the background. This returns once they are gone, or after two
-        /// seconds.
-        pub fn wait_until_empty(&self) {
+        pub fn empty(&self) -> bool {
             let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-            for _ in 0..400 {
-                // SAFETY: the pointer and size describe `info`, which outlives the call.
-                let ok = unsafe {
-                    QueryInformationJobObject(
-                        self.0,
-                        JobObjectBasicAccountingInformation,
-                        std::ptr::from_mut(&mut info).cast(),
-                        std::mem::size_of_val(&info) as u32,
-                        std::ptr::null_mut(),
-                    )
-                };
-                if ok == 0 || info.ActiveProcesses == 0 {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
+            // SAFETY: the pointer and size describe `info`, which outlives the call.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    JobObjectBasicAccountingInformation,
+                    std::ptr::from_mut(&mut info).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            ok == 0 || info.ActiveProcesses == 0
         }
     }
 

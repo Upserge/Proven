@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A longer line than this ends the session instead of filling memory.
 const MAX_LINE: u64 = 256 * 1024 * 1024;
@@ -130,11 +130,9 @@ impl State {
         action
     }
 
-    fn send(&self, v: &Value) {
-        if let Some(out) = &self.out {
-            // A failed send means the program has ended, which the reader reports.
-            let _ = out.send(v.to_string());
-        }
+    /// Returns false if the program has ended or is closing. The reader reports that too.
+    fn send(&self, v: &Value) -> bool {
+        self.out.as_ref().is_some_and(|out| out.send(v.to_string()).is_ok())
     }
 
     fn number(&mut self, request: &str) -> u64 {
@@ -228,6 +226,14 @@ impl Shared {
         }
     }
 
+    /// Waits up to two seconds. The family is free in between, so that `end` and `owns` never wait.
+    fn wait_until(&self, done: impl Fn(&mut Family) -> bool) {
+        let until = Instant::now() + Duration::from_secs(2);
+        while !done(&mut lock(&self.family)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn ended(&self, complaints: &Receiver<()>) {
         let mut s = lock(&self.state);
         s.decide(Event::Crash);
@@ -235,7 +241,11 @@ impl Shared {
         let gone = s.drop_cards(None);
         drop(s);
         gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
-        let code = lock(&self.family).finish(Duration::from_secs(2));
+        // A moment to end by itself, then the order to end, then a moment for Windows to carry that out.
+        self.wait_until(Family::ended);
+        lock(&self.family).kill();
+        self.wait_until(|f| f.empty());
+        let code = lock(&self.family).finish();
         // The reason for a failed start is often the last thing written, so let it arrive first.
         let _ = complaints.recv_timeout(Duration::from_millis(500));
         self.tell(Update::Ended { code });
@@ -343,8 +353,9 @@ impl Session {
         Ok(me)
     }
 
-    pub fn say(&self, text: &str) {
-        lock(&self.shared.state).send(&protocol::user(text));
+    /// Returns false if it is too late to say anything.
+    pub fn say(&self, text: &str) -> bool {
+        lock(&self.shared.state).send(&protocol::user(text))
     }
 
     /// The person pressed Allow on this card. Returns false if the card was no longer valid.

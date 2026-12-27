@@ -369,6 +369,23 @@ fn claude_cannot_undo_stop_everything() {
 }
 
 #[test]
+fn one_stuck_thread_does_not_delay_stop_everything() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let (stuck, other) = (w.start(&p), w.start(&p));
+    let pid = child(&mut w, other);
+    w.say(stuck, "mute");
+    std::thread::sleep(Duration::from_millis(300));
+    let t = Instant::now();
+    w.ask(Request::StopEverything {}).unwrap();
+    assert!(t.elapsed() < Duration::from_secs(1), "it took {:?}", t.elapsed());
+    goes(pid, "a program that claude started");
+    w.ended(stuck);
+    w.ended(other);
+}
+
+#[test]
 fn nothing_is_said_or_allowed_once_a_thread_is_closing() {
     let p = Place::new();
     let _e = p.engine();

@@ -18,6 +18,7 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 | `crates/harness` | Starts `claude`, reads its messages, finds and checks programs and folders | Tests against a misbehaving stand-in and the real `claude`, on Windows and Linux |
 | `crates/engine` | The background process: runs several sessions at once, outlives the window, keeps the activity record | Tests with several windows, killed processes and a misbehaving `claude`, on Windows and Linux |
 | `crates/link` | The connection between a window and the background process, and every message they exchange | The same tests |
+| `crates/history` | Saves, searches, reopens and deletes chats | Tests, including the real `claude`, on Windows and Linux |
 | `crates/testkit` | The stand-ins | Not shipped |
 
 The harness can only tell `claude` "allowed" by using up an `Approval`, and only the core can make one. The Rust compiler enforces that.
@@ -36,7 +37,7 @@ Not proven: `claude` itself, the Rust compiler, the translator, the operating sy
 cargo test
 proofs/tools.sh && proofs/check.sh      # Linux
 python3 proofs/mutants.py               # breaks the core 20 ways; every one must be caught
-CLAUDE_BIN=/path/to/claude cargo test -p testkit --test real -- --ignored
+CLAUDE_BIN=/path/to/claude cargo test -p testkit -p proven-history --test real -- --ignored
 ```
 
 After changing `crates/core`, run `proofs/check.sh --update` and commit `proofs/ProvenCore.lean`.

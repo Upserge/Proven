@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 /// Goes up with every change to the messages. A window only works with a background process of the same
 /// version. `Hello`, `Welcome`, `Request::Quit` and `Answer` must stay readable by every version, so that a
-/// newer window can ask an older background process to make way.
+/// newer window in the same folder can ask an older background process to make way.
 pub const VERSION: u32 = 1;
 
 /// The person's private folder for this app. `PROVEN_HOME` replaces it.
@@ -124,7 +124,7 @@ pub struct Look {
     /// What `claude` would do by itself in this folder. Safe to show. All of it must be shown.
     pub findings: Vec<String>,
     pub seen: u64,
-    /// The person has trusted exactly this already.
+    /// The person has trusted this folder already, when the findings and the program were the same.
     pub trusted: bool,
 }
 

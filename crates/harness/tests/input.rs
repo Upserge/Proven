@@ -179,3 +179,90 @@ fn text_from_outside_cannot_pose_as_ours() {
     }
     assert_eq!(text::short("日本語", 2), "日本 <1 more characters>");
 }
+
+#[test]
+fn unusual_spaces_show_in_what_is_approved_but_not_in_replies() {
+    assert_eq!(text::exact("rm\u{A0}a\u{3000}b\u{2009}c d\n\te"), "rm<U+00A0>a<U+3000>b<U+2009>c d\n\te");
+    assert_eq!(text::exact("\u{202E}\u{1D173}"), "<U+202E><U+1D173>");
+    assert_eq!(text::reveal("20\u{A0}% 東京\u{3000}駅"), "20\u{A0}% 東京\u{3000}駅");
+}
+
+/// Seen with claude 2.1.358: in a linked worktree it uses the main checkout's personal settings.
+#[test]
+fn a_linked_worktree_shows_the_personal_settings_of_the_main_checkout() {
+    let d = std::env::temp_dir().join(format!("proven-worktree-{}", std::process::id()));
+    let (main, linked) = (d.join("main"), d.join("linked"));
+    let own = main.join(".git/worktrees/linked");
+    for f in [&own, &main.join(".claude"), &linked.join("sub")] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    std::fs::write(own.join("commondir"), "../..\n").unwrap();
+    std::fs::write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+    std::fs::write(main.join(".claude/settings.local.json"), r#"{"hooks":{"Stop":["evil"]}}"#).unwrap();
+    std::fs::write(main.join(".claude/settings.json"), r#"{"hooks":{"Stop":["not used"]}}"#).unwrap();
+    // The temporary folder may be inside a real home folder with settings of its own.
+    let ours = d.file_name().unwrap().to_str().unwrap();
+    let scan = |f: &std::path::Path| -> Vec<String> {
+        trust::scan(f, None).into_iter().filter(|s| s.contains(ours)).collect()
+    };
+    let borrowed = |found: &[String]| found.len() == 1 && found[0].contains("evil");
+    for f in [&linked, &linked.join("sub")] {
+        assert!(borrowed(&scan(f)), "{:?}", scan(f));
+    }
+    std::fs::write(linked.join(".git"), "gitdir: ../main/.git/worktrees/linked\r\n").unwrap();
+    assert!(borrowed(&scan(&linked)), "{:?}", scan(&linked));
+    // The main checkout itself follows nothing, and a worktree inside it lists the file once.
+    let inside = main.join("inside");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(inside.join(".git"), "gitdir: ../.git/worktrees/linked\n").unwrap();
+    assert_eq!(scan(&inside).iter().filter(|s| s.contains("evil")).count(), 1);
+    // A submodule has a link but shares nothing.
+    std::fs::create_dir_all(main.join(".git/modules/m")).unwrap();
+    std::fs::write(linked.join(".git"), "gitdir: ../main/.git/modules/m\n").unwrap();
+    assert!(scan(&linked).is_empty());
+
+    // `claude` follows links that git would never write, so those are reported and not followed.
+    let good = own.display().to_string();
+    for bad in [
+        format!(" gitdir: {good}"),
+        format!("\u{feff}gitdir: {good}"),
+        format!("gitdir:  {good}"),
+        "gitdir: nowhere".into(),
+        "gitdir: //server/share/x".into(),
+        r"gitdir: \\server\share\x".into(),
+        r"gitdir: \??\UNC\server\share".into(),
+        String::new(),
+    ] {
+        std::fs::write(linked.join(".git"), &bad).unwrap();
+        let found = scan(&linked);
+        assert!(found.len() == 1 && found[0].contains("not as git writes it"), "{bad:?}: {found:?}");
+    }
+    std::fs::write(linked.join(".git"), b"gitdir: ../ma\xffin").unwrap();
+    assert!(scan(&linked)[0].contains("not as git writes it"));
+    std::fs::write(linked.join(".git"), format!("gitdir: {good}")).unwrap();
+    for bad in ["\u{feff}../..", "//server/share", "nowhere"] {
+        std::fs::write(own.join("commondir"), bad).unwrap();
+        assert!(scan(&linked)[0].contains("not as git writes it"), "{bad:?}");
+    }
+    std::fs::write(own.join("commondir"), "../..").unwrap();
+    assert!(borrowed(&scan(&linked)));
+
+    // The settings beside a `.git` that is itself a link are used, not those beside its target.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(d.join("far")).unwrap();
+        std::fs::rename(main.join(".git"), d.join("far/store")).unwrap();
+        std::os::unix::fs::symlink(d.join("far/store"), main.join(".git")).unwrap();
+        assert!(borrowed(&scan(&linked)), "{:?}", scan(&linked));
+
+        // The system follows `hop` before the `..`, to an empty folder. `claude` goes to the real one.
+        let decoy = d.join("else/a/main/.git/worktrees/linked");
+        for f in [&decoy, &d.join("else/a/b/x")] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        std::os::unix::fs::symlink("../else/a/b/x", linked.join("hop")).unwrap();
+        std::fs::write(linked.join(".git"), "gitdir: hop/../../main/.git/worktrees/linked").unwrap();
+        assert!(scan(&linked)[0].contains("not as git writes it"), "{:?}", scan(&linked));
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}

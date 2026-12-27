@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 const ENGINE: &str = env!("CARGO_BIN_EXE_test-engine");
 const CLAUDE: &str = env!("CARGO_BIN_EXE_fake-claude");
-const CHAT: &str = "0ab4a47e-ba83-48f6-8502-d235d0c9d75c";
+const SESSION: &str = "0ab4a47e-ba83-48f6-8502-d235d0c9d75c";
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Private folders for one test.
@@ -30,7 +30,8 @@ impl Place {
     }
     fn engine(&self) -> Engine {
         let mut c = Command::new(ENGINE);
-        let e = Engine(c.env("PROVEN_HOME", &self.home).stdin(Stdio::null()).spawn().unwrap());
+        self.settle(&mut c);
+        let e = Engine(c.stdin(Stdio::null()).spawn().unwrap());
         // Otherwise the first window could start another one, which this test would not end.
         let until = Instant::now() + PATIENCE;
         while proven_link::Conn::connect(&self.home).is_err() {
@@ -38,6 +39,11 @@ impl Place {
             std::thread::sleep(Duration::from_millis(10));
         }
         e
+    }
+    /// Nothing may touch the real folders of whoever runs the tests.
+    fn settle(&self, c: &mut Command) {
+        c.env("PROVEN_HOME", &self.home).env("CLAUDE_CONFIG_DIR", self.root.join("claude"));
+        c.env("CLAUDE_CODE_TMPDIR", self.root.join("tmp"));
     }
     fn window(&self) -> Window {
         Window::new(&self.home)
@@ -125,10 +131,9 @@ impl Window {
         l.folder
     }
 
-    fn try_start(&mut self, folder: &str, resume: Option<&str>) -> Result<u64, String> {
-        let r = Request::Start { folder: folder.into(), resume: resume.map(Into::into), model: None };
-        match self.ask(r)? {
-            Reply::Started { thread } => Ok(thread),
+    fn try_start(&mut self, folder: &str, chat: Option<u64>) -> Result<u64, String> {
+        match self.ask(Request::Start { folder: folder.into(), chat, model: None })? {
+            Reply::Started { thread, .. } => Ok(thread),
             r => panic!("{r:?}"),
         }
     }
@@ -161,6 +166,26 @@ impl Window {
             Event::Text { text } => Some(text.clone()),
             _ => None,
         })
+    }
+
+    /// Says something and waits for the whole answer.
+    fn turn(&mut self, thread: u64, text: &str) -> String {
+        self.say(thread, text);
+        let answer = self.text(thread);
+        self.event(thread, "end of the turn", |e| matches!(e, Event::TurnEnded { .. }).then_some(()));
+        answer
+    }
+
+    fn close(&mut self, thread: u64) {
+        self.ask(Request::Close { thread }).unwrap();
+        self.ended(thread);
+    }
+
+    fn chats(&mut self) -> Vec<proven_link::Chat> {
+        match self.ask(Request::Chats { most: 100, skip: 0 }) {
+            Ok(Reply::Chats(c)) => c,
+            r => panic!("{r:?}"),
+        }
     }
 
     fn ended(&mut self, thread: u64) {
@@ -237,7 +262,8 @@ fn threads_run_side_by_side_and_answers_reach_the_right_one() {
 fn threads_survive_a_killed_window() {
     let p = Place::new();
     let mut c = Command::new(env!("CARGO_BIN_EXE_fake-window"));
-    c.args([ENGINE, CLAUDE, p.project.to_str().unwrap()]).env("PROVEN_HOME", &p.home);
+    c.args([ENGINE, CLAUDE, p.project.to_str().unwrap()]);
+    p.settle(&mut c);
     let mut first = c.stdout(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(first.stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -338,7 +364,8 @@ fn a_program_that_hides_where_it_came_from_is_still_not_our_window() {
     let beside = Path::new(ENGINE).parent().unwrap().canonicalize().unwrap();
     // The stand-in window sits next to the background process, and this test does not.
     let mut c = Command::new(ENGINE);
-    c.env("PROVEN_HOME", &p.home).env("TEST_WINDOWS", beside);
+    p.settle(&mut c);
+    c.env("TEST_WINDOWS", beside);
     let _e = Engine(c.spawn().unwrap());
     let mut press = Command::new(CLAUDE);
     press.args(["press", "1 1"]).env("PROVEN_HOME", &p.home);
@@ -462,23 +489,232 @@ fn one_thread_per_chat() {
     let _e = p.engine();
     let mut w = p.window();
     let folder = w.trust(&p);
-    for bad in ["", "/tmp/x.jsonl", "a name", "0ab4a47e-ba83-48f6-8502-d235d0c9d75c.jsonl"] {
-        assert!(w.try_start(&folder, Some(bad)).is_err(), "{bad}");
-    }
-    let a = w.try_start(&folder, Some(CHAT)).unwrap();
-    assert!(w.try_start(&folder, Some(&CHAT.to_uppercase())).is_err());
-    w.say(a, &format!("load {CHAT}"));
-    w.text(a);
-    // Another thread that turns out to be in the same chat is ended.
+    assert!(w.try_start(&folder, Some(99)).is_err(), "there is no such chat");
+    let a = w.try_start(&folder, None).unwrap();
+    w.turn(a, &format!("load {SESSION}"));
+    let chat = w.chats()[0].chat;
+    assert!(w.try_start(&folder, Some(chat)).unwrap_err().contains("running"));
+    assert!(w.ask(Request::DeleteChat { chat }).unwrap_err().contains("running"));
+    // Another thread that turns out to be in the same session is ended.
     let b = w.try_start(&folder, None).unwrap();
-    w.say(b, &format!("load {CHAT}"));
+    w.say(b, &format!("load {SESSION}"));
     w.ended(b);
     // The first one is not disturbed, and frees the chat when it ends.
-    w.say(a, "hello");
-    assert_eq!(w.text(a), "echo hello");
-    w.ask(Request::End { thread: a }).unwrap();
-    w.ended(a);
-    w.try_start(&folder, Some(CHAT)).unwrap();
+    assert_eq!(w.turn(a, "hello"), "echo hello");
+    w.close(a);
+    w.try_start(&folder, Some(chat)).unwrap();
+}
+
+#[test]
+fn chats_are_saved_found_continued_and_deleted() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let a = w.try_start(&folder, None).unwrap();
+    w.turn(a, &format!("load {SESSION}"));
+    w.turn(a, "the purple \u{202e}elephant");
+    w.say(a, "ask rm x");
+    let card = w.card(a).card;
+    w.ask(Request::Deny { thread: a, card, why: String::new() }).unwrap();
+    w.event(a, "end of the turn", |e| matches!(e, Event::TurnEnded { .. }).then_some(()));
+    // Never used, so it is not kept.
+    let empty = w.try_start(&folder, None).unwrap();
+    w.close(empty);
+    // A kill loses at most the last moment. This much has been quiet for longer.
+    std::thread::sleep(Duration::from_secs(1));
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+
+    let _e = p.engine();
+    let mut w = p.window();
+    let chats = w.chats();
+    assert_eq!(chats.len(), 1, "{chats:?}");
+    assert_eq!(chats[0].folder, folder);
+    let chat = chats[0].chat;
+    w.ask(Request::RenameChat { chat, title: "Animals".into() }).unwrap();
+    let Ok(Reply::Found(f)) = w.ask(Request::Search { words: "ELEPHANT purple".into(), most: 9 }) else {
+        panic!("no answer")
+    };
+    assert!(f.len() == 1 && f[0].chat.title == "Animals");
+    assert!(f[0].entry.as_ref().unwrap().1.contains("<U+202E>"));
+    let entries = |w: &mut Window| w.ask(Request::Entries { chat, before: None, most: 100 });
+    let Ok(Reply::Entries(all)) = entries(&mut w) else { panic!("no answer") };
+    use proven_link::Kind::{self as K, Denied, Said};
+    assert_eq!(
+        all.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [Said, K::Reply, Said, K::Reply, Said, Denied, K::Reply]
+    );
+
+    // claude still has its own transcript, so the session is resumed by its ID.
+    let projects = p.root.join("claude/projects/x");
+    std::fs::create_dir_all(&projects).unwrap();
+    let transcript = projects.join(format!("{SESSION}.jsonl"));
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let b = w.try_start(&folder, Some(chat)).unwrap();
+    assert!(w.turn(b, "args").contains(&format!("--resume={SESSION}")));
+    w.close(b);
+
+    // It ended by itself after it was resumed, so there is nothing wrong with its transcript.
+    std::fs::write(p.project.join("leave-when-ready"), "").unwrap();
+    let left = w.try_start(&folder, Some(chat)).unwrap();
+    w.ended(left);
+    std::fs::remove_file(p.project.join("leave-when-ready")).unwrap();
+    let again = w.try_start(&folder, Some(chat)).unwrap();
+    assert!(w.turn(again, "args").contains(&format!("--resume={SESSION}")));
+    w.close(again);
+
+    // If claude cannot resume it, the next start uses the saved text.
+    std::fs::write(p.project.join("refuse-resume"), "").unwrap();
+    let c = w.try_start(&folder, Some(chat)).unwrap();
+    w.event(c, "notice", |e| {
+        matches!(e, Event::Notice { text } if text.contains("Start it again")).then_some(())
+    });
+    w.ended(c);
+    let d = w.try_start(&folder, Some(chat)).unwrap();
+    assert!(w.text(d).contains("purple"), "claude is given the saved text");
+    w.close(d);
+
+    let record = |t: u64| p.home.join(format!("record/{t}.jsonl"));
+    assert!(record(a).exists() && record(d).exists());
+    assert_eq!(w.ask(Request::DeleteChat { chat }), Ok(Reply::Deleted { left: vec![] }));
+    assert!(w.chats().is_empty() && entries(&mut w).is_err());
+    assert!(!transcript.exists() && ![a, b, c, d].iter().any(|t| record(*t).exists()));
+    assert!(record(empty).exists(), "other records stay");
+    // A window that opens now is not told what was said in it.
+    let mut late = p.window();
+    let t = late.try_start(&folder, None).unwrap();
+    late.turn(t, "hello");
+    assert!(!format!("{:?}", late.kept).contains("purple"));
+    late.close(t);
+}
+
+#[test]
+fn a_record_that_could_not_be_removed_is_not_forgotten() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let t = w.start(&p);
+    w.turn(t, "hello");
+    w.close(t);
+    let chat = w.chats()[0].chat;
+    // The history no longer knows the chat, as after a first try that could not remove the record.
+    w.ask(Request::DeleteChat { chat }).unwrap();
+    let record = p.home.join(format!("record/{t}.jsonl"));
+    std::fs::write(&record, "{}\n").unwrap();
+    std::fs::write(p.home.join(format!("record/{chat}.deleting")), format!("[{t}]")).unwrap();
+    assert!(w.ask(Request::DeleteChat { chat }).unwrap_err().contains("no longer exists"));
+    assert!(!record.exists());
+}
+
+/// Without its history the numbers of chats start again, so an old record can name a new chat.
+#[test]
+fn deleting_a_chat_leaves_the_record_of_an_older_one_with_the_same_number() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let old = w.try_start(&folder, None).unwrap();
+    w.turn(old, "hello");
+    let number = w.chats()[0].chat;
+    w.close(old);
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    std::fs::remove_dir_all(p.home.join("history")).unwrap();
+
+    let _e = p.engine();
+    let mut w = p.window();
+    let new = w.try_start(&folder, None).unwrap();
+    w.turn(new, "hello");
+    w.close(new);
+    assert_eq!(w.chats()[0].chat, number);
+    w.ask(Request::DeleteChat { chat: number }).unwrap();
+    let record = |t: u64| p.home.join(format!("record/{t}.jsonl"));
+    assert!(record(old).exists() && !record(new).exists());
+}
+
+/// A problem stays in sight until it is gone, and what was missed is made up for.
+#[test]
+fn a_transcript_that_cannot_be_kept_is_reported_until_it_is() {
+    let p = Place::new();
+    let projects = p.root.join("claude/projects/x");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::write(projects.join(format!("{SESSION}.jsonl")), "{}\n").unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    let t = w.start(&p);
+    let kept = p.home.join("history/transcripts");
+    let _ = std::fs::remove_dir_all(&kept);
+    std::fs::write(&kept, "in the way").unwrap();
+    w.turn(t, &format!("load {SESSION}"));
+    let trouble = |m: &Message| match m {
+        Message::State(s) => Some(s.trouble.clone()),
+        _ => None,
+    };
+    w.find("trouble", |m| trouble(m).flatten());
+    // Long enough for it to be tried again at least once.
+    std::thread::sleep(Duration::from_secs(2));
+    let mut late = p.window();
+    assert!(late.state().trouble.is_some());
+    std::fs::remove_file(&kept).unwrap();
+    late.find("end of the trouble", |m| trouble(m).filter(Option::is_none));
+    let chat = late.chats()[0].chat;
+    assert!(kept.join(format!("{chat}/{SESSION}.jsonl")).exists());
+    late.close(t);
+}
+
+#[test]
+fn a_deletion_that_was_interrupted_is_finished_and_no_other_is() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let (kept, gone) = (w.try_start(&folder, None).unwrap(), w.try_start(&folder, None).unwrap());
+    w.turn(kept, "keep this");
+    w.turn(gone, "delete this");
+    w.close(kept);
+    w.close(gone);
+    let chat = |w: &mut Window, t: &str| w.chats().iter().find(|c| c.title == t).unwrap().chat;
+    let (kept_chat, gone_chat) = (chat(&mut w, "keep this"), chat(&mut w, "delete this"));
+    let record = p.home.join("record");
+    let copy = std::fs::read(record.join(format!("{gone}.jsonl"))).unwrap();
+    w.ask(Request::DeleteChat { chat: gone_chat }).unwrap();
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    // As if it was killed after the chat went and before the record did, and for the other chat before
+    // either went.
+    std::fs::write(record.join(format!("{gone}.jsonl")), copy).unwrap();
+    std::fs::write(record.join(format!("{gone_chat}.deleting")), format!("[{gone}]")).unwrap();
+    std::fs::write(record.join(format!("{kept_chat}.deleting")), format!("[{kept}]")).unwrap();
+    let _e = p.engine();
+    let until = Instant::now() + PATIENCE;
+    while std::fs::read_dir(&record).unwrap().count() > 1 {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(record.join(format!("{kept}.jsonl")).exists());
+}
+
+/// The history is a help, not a condition: work goes on without it.
+#[test]
+fn work_goes_on_when_chats_cannot_be_saved() {
+    let p = Place::new();
+    std::fs::create_dir_all(&p.home).unwrap();
+    std::fs::write(p.home.join("history"), "in the way").unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    let t = w.start(&p);
+    w.event(t, "notice", |e| {
+        matches!(e, Event::Notice { text } if text.contains("not being saved")).then_some(())
+    });
+    assert_eq!(w.turn(t, "hello"), "echo hello");
+    assert!(w.ask(Request::Chats { most: 9, skip: 0 }).is_err());
+    let trouble = w.find("trouble", |m| match m {
+        Message::State(s) => s.trouble.clone(),
+        _ => None,
+    });
+    assert!(trouble.contains("not being saved") || trouble.contains("not available"), "{trouble}");
+    w.close(t);
 }
 
 #[test]
@@ -585,7 +821,7 @@ fn requests_that_make_no_sense_are_refused() {
     let talk = |s: &str| {
         (&conn).write_all(format!("{s}\n").as_bytes()).unwrap();
     };
-    talk(r#"{"version":1,"later":"addition"}"#);
+    talk(&format!(r#"{{"version":{},"later":"addition"}}"#, proven_link::VERSION));
     for (line, id) in [
         (r#"{"id":7,"request":{"allow_all":{}}}"#, 7),
         (r#"{"id":8,"request":{"allow":{"thread":"all","card":1}}}"#, 8),
@@ -616,7 +852,7 @@ fn it_leaves_when_nobody_needs_it_and_only_one_runs() {
     let p = Place::new();
     let mut e = p.engine();
     let w = p.window();
-    let mut second = Engine(Command::new(ENGINE).env("PROVEN_HOME", &p.home).spawn().unwrap());
+    let mut second = Engine(Command::new(ENGINE).env("PROVEN_HOME", &p.home).spawn().unwrap()) /* leaves at once */;
     assert!(second.0.wait().unwrap().success(), "a second one steps aside");
     std::thread::sleep(Duration::from_secs(4));
     assert!(e.0.try_wait().unwrap().is_none(), "a window is open");

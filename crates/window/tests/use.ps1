@@ -146,7 +146,9 @@ try {
 
   # Another model, a pinned chat, the dark look and the shortcuts. The window remembers its look.
   Keys '^+i'; Click 'Haiku'
-  Find 'Model: Haiku' | Out-Null
+  Find 'Model: Haiku*' | Out-Null
+  Keys '^+e'; Click 'High'; Find 'Model: Haiku * High' | Out-Null
+  Click 'Conversation: *'; Find 'Weekly limit: 12% used*' | Out-Null; Shot '20-usage'; Keys '{ESC}'
   Click 'Chat: *'; Click 'Pin'
   Find 'Pinned' | Out-Null; Shot '14-pinned'
   Click 'Settings'; Click 'Dark'; Click 'Theme: Forest'; Shot '15-dark'; Click 'Keyboard shortcuts'

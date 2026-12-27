@@ -86,6 +86,8 @@ fn thread(cards: Vec<Card>) -> Thread {
     Thread {
         thread: 7,
         mode: Mode::Ask,
+        effort: None,
+        context: None,
         folder: "/work/app".into(),
         chat: Some(70),
         session: Some("s".into()),
@@ -250,7 +252,13 @@ fn a_chat_that_ended_continues_the_same_saved_chat() {
     let (id, r) = t.asks();
     assert_eq!(
         r,
-        Request::Start { folder: "/work/app".into(), chat: Some(70), model: None, mode: Mode::Ask }
+        Request::Start {
+            folder: "/work/app".into(),
+            chat: Some(70),
+            model: None,
+            effort: None,
+            mode: Mode::Ask
+        }
     );
     // The first events come before the answer that says whose they are.
     t.event(
@@ -1674,6 +1682,49 @@ fn a_chat_begins_in_the_mode_that_was_chosen_last_in_its_folder() {
     let (_, r) = t.asks();
     assert!(matches!(r, Request::Start { mode: Mode::Ask, .. }), "{r:?}");
     assert!(t.m.keep_modes.is_empty());
+}
+
+#[test]
+fn the_effort_is_what_claude_says_while_it_runs() {
+    use proven_link::Effort::{High, Low, Medium};
+    let effort = |t: &Test| Model::effort_of(t.m.chat().unwrap());
+    let mut t = Test::new();
+    t.m.choose_effort(Some(High));
+    assert!(t.m.out.is_empty() && effort(&t) == Some(High) && t.m.effort == Some(High));
+    t.m.choose_effort(None);
+    assert_eq!(effort(&t), None);
+    t.m.choose_effort(Some(High));
+    assert!(t.m.say("hello"));
+    assert!(!t.m.may_choose_effort(), "it is starting");
+    let (n, _) = t.asks();
+    t.answer(n, Ok(Reply::Look(look(true))));
+    assert!(matches!(t.asks().1, Request::Start { effort: Some(High), .. }));
+
+    let mut t = Test::running();
+    let says = |t: &mut Test, effort, context| {
+        t.state(vec![Thread { effort, context, ..thread(vec![]) }]);
+    };
+    says(&mut t, Some(Medium), Some((5, 10)));
+    t.m.choose_effort(None);
+    assert!(t.m.out.is_empty(), "a running claude cannot go back to its own choice");
+    t.m.choose_effort(Some(Low));
+    assert_eq!(t.asks().1, Request::SetEffort { thread: 7, effort: Low });
+    assert_eq!(effort(&t), Some(Medium), "not yet");
+    says(&mut t, Some(Low), None);
+    assert_eq!((effort(&t), t.m.chat().unwrap().context), (Some(Low), Some((5, 10))));
+    // Another window chose this one last, so the chat goes on with it.
+    says(&mut t, Some(High), None);
+    t.event(7, Event::ContextLost {});
+    assert_eq!(t.m.chat().unwrap().context, None);
+    t.event(7, Event::Ended { code: None });
+    assert_eq!(effort(&t), Some(High), "it goes on like that");
+
+    // It ends before Claude says that it does as the person chose.
+    let mut t = Test::running();
+    says(&mut t, Some(Medium), None);
+    t.m.choose_effort(Some(Low));
+    t.event(7, Event::Ended { code: None });
+    assert_eq!(effort(&t), Some(Low));
 }
 
 #[test]

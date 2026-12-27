@@ -2,7 +2,7 @@
 use crate::change::asked;
 use crate::locate;
 use crate::process::Family;
-use crate::protocol::{self, Incoming};
+use crate::protocol::{self, Incoming, Limit};
 use crate::text::{exact, line, reveal, short};
 use proven_core::approval::{self, Action, Approval, Event, Gate};
 use proven_core::modes::{self, Mode, ModePermit, Modes};
@@ -27,6 +27,8 @@ const HELLO: &str = "proven-hello";
 const STOP: &str = "proven-stop";
 /// The number of the choice follows.
 const MODE: &str = "proven-mode-";
+/// For questions about how things are now.
+const ABOUT: &str = "proven-about";
 
 pub struct Options {
     /// Checked by `locate::check`.
@@ -162,6 +164,15 @@ pub enum Update {
         call: String,
         change: String,
     },
+    /// How full the conversation is: what is used, and all there is.
+    Context {
+        used: u64,
+        most: u64,
+    },
+    /// How much `claude` thinks before it answers. Not safe to show.
+    Effort(String),
+    /// How much of the person's plan is used.
+    Limits(Vec<Limit>),
     /// claude replaced the conversation so far with a summary.
     Compacted,
     TurnEnded {
@@ -208,6 +219,10 @@ struct State {
     asked: Vec<Asked>,
     /// For each tool in use that edits files: what it will have changed.
     edits: HashMap<String, String>,
+    /// `claude` can say how full the conversation is.
+    knows: bool,
+    /// The newest answer of the model service, and how long it is.
+    read: Option<(protocol::Read, u64)>,
     /// Lines for `claude`. `None` once closed.
     out: Option<Sender<String>>,
 }
@@ -355,8 +370,9 @@ impl Shared {
             Incoming::OtherRequest { request, kind } => self.refuse(&request, &kind),
             Incoming::Response { request, ok, .. } if request == HELLO => {
                 self.tell(if ok { Update::Ready } else { Update::HandshakeFailed });
+                lock(&self.state).send(&protocol::applied(ABOUT));
             }
-            Incoming::Response { request, ok, mode } if request.starts_with(MODE) => {
+            Incoming::Response { request, ok, mode, .. } if request.starts_with(MODE) => {
                 let Ok(change) = request[MODE.len()..].parse() else { return };
                 lock(&self.state).decide_mode(modes::Event::Answered { change });
                 match mode {
@@ -366,8 +382,18 @@ impl Shared {
                     None => {}
                 }
             }
+            Incoming::Response { request, context, effort, .. } if request == ABOUT => {
+                if let Some((used, most)) = context {
+                    self.tell(Update::Context { used, most });
+                }
+                if let Some(effort) = effort {
+                    self.tell(Update::Effort(effort));
+                }
+            }
+            Incoming::Limits(limits) => self.tell(Update::Limits(limits)),
             Incoming::Init { session, version, mode } => {
                 self.in_mode(&mode);
+                lock(&self.state).knows = protocol::knows_summary(&version);
                 self.tell(Update::Loaded { session, version, mode });
             }
             Incoming::Mode(mode) => self.in_mode(&mode),
@@ -396,9 +422,34 @@ impl Shared {
                     }
                 }
             }
-            Incoming::Compacted => self.tell(Update::Compacted),
-            Incoming::TurnEnded { session, ok, reason } => {
-                self.tell(Update::TurnEnded { session, ok, reason })
+            Incoming::Compacted => {
+                lock(&self.state).read = None;
+                self.tell(Update::Compacted);
+            }
+            Incoming::Counted(read) => lock(&self.state).read = Some((read, 0)),
+            Incoming::Written(n) => {
+                if let Some((_, written)) = &mut lock(&self.state).read {
+                    *written = n;
+                }
+            }
+            Incoming::TurnEnded { session, ok, reason, room } => {
+                self.tell(Update::TurnEnded { session, ok, reason });
+                let mut s = lock(&self.state);
+                // A command can have changed the effort too.
+                s.send(&protocol::applied(ABOUT));
+                let read = s.read.take();
+                if s.knows {
+                    // It can use less than the model could take, so only it knows how much fits.
+                    s.send(&protocol::context(ABOUT));
+                    return;
+                }
+                let context = read.and_then(|(read, written)| {
+                    Some((read.tokens.saturating_add(written), read.room(&room)?))
+                });
+                drop(s);
+                if let Some((used, most)) = context.filter(|(used, _)| *used > 0) {
+                    self.tell(Update::Context { used, most });
+                }
             }
             Incoming::Garbage => {
                 lock(&self.state).decide(Event::Unknown);
@@ -562,6 +613,8 @@ impl Session {
                 next_ask: 0,
                 asked: Vec::new(),
                 edits: HashMap::new(),
+                knows: false,
+                read: None,
                 out: Some(out),
             }),
             family: Mutex::new(family),
@@ -672,6 +725,14 @@ impl Session {
     /// is too late.
     pub fn set_mode(&self, mode: Mode) -> bool {
         lock(&self.shared.state).choose(mode)
+    }
+
+    /// The person chose how much `claude` thinks before it answers, from the next message on.
+    /// `Update::Effort` says what it really does, because not every model can do all of them. Returns
+    /// false if it is too late.
+    pub fn set_effort(&self, level: &str) -> bool {
+        let s = lock(&self.shared.state);
+        s.send(&protocol::set_effort(ABOUT, level)) && s.send(&protocol::applied(ABOUT))
     }
 
     /// Stop the current reply. Open cards are cancelled by `claude`.

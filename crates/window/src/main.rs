@@ -4,7 +4,7 @@
 mod ui {
     slint::include_modules!();
 }
-use proven_link::{open, Author, Message, Mode, Note, OpenError, Sender, Status};
+use proven_link::{open, Author, Effort, Message, Mode, Note, OpenError, Sender, Status};
 use proven_window::changes::{self, Sign};
 use proven_window::files;
 use proven_window::list::{lines, order, Line};
@@ -12,6 +12,7 @@ use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{short_folder, summary, Chat, Item, Model, USUAL};
 use proven_window::notes::Notes;
 use proven_window::prefs::{Appearance, Prefs, Theme};
+use proven_window::usage;
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel};
 use std::cell::{Cell, RefCell};
@@ -22,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use ui::{Changed, Choice, Entry, Kind, Main, Row, Shared};
+use ui::{Changed, Choice, Entry, Kind, Main, Row, Shared, Used};
 
 /// The least time between two drawings while a reply arrives.
 const FRAME: Duration = Duration::from_millis(33);
@@ -34,6 +35,15 @@ const MODELS: [(&str, &str, &str); 5] = [
     ("sonnet", "Sonnet", "For lighter tasks with a clear goal"),
     ("haiku", "Haiku", "Fast, for simple tasks"),
     ("fable", "Fable", "For the hardest and longest tasks"),
+];
+
+/// How much Claude thinks before it answers, and what the person sees.
+const EFFORTS: [(Effort, &str); 5] = [
+    (Effort::Low, "Low"),
+    (Effort::Medium, "Medium"),
+    (Effort::High, "High"),
+    (Effort::Xhigh, "Extra high"),
+    (Effort::Max, "Max"),
 ];
 
 /// The modes in the order of the menu, what the person sees, and what each does.
@@ -304,9 +314,14 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     });
     let a = Rc::clone(app);
     w.on_set_model(move |name| {
-        a.model.borrow_mut().choose_model(&name);
+        // One menu has both.
+        match name.strip_prefix("effort/") {
+            Some(e) => a.model.borrow_mut().choose_effort(Effort::read(e)),
+            None => a.model.borrow_mut().choose_model(&name),
+        }
         a.refresh();
     });
+    w.on_look_at_usage(on(app, |_| {}));
     let a = Rc::clone(app);
     w.on_set_mode(move |id| {
         if let Some((mode, ..)) = MODES.iter().find(|m| m.1 == id.as_str()) {
@@ -821,6 +836,7 @@ impl App {
             hint: f.into(),
             on: *f == c.folder,
             off: false,
+            above: SharedString::new(),
         });
         let browse = cfg!(windows).then(|| Choice {
             id: "browse".into(),
@@ -831,16 +847,48 @@ impl App {
         // What a chat from an earlier time runs with is not known here.
         let model = c.model.as_deref().or((c.fresh() || c.usual).then_some(USUAL));
         let name = MODELS.iter().find(|(id, ..)| Some(*id) == model).map_or("Model", |(_, name, _)| name);
-        w.set_model_name(name.into());
-        w.set_may_model(m.may_choose_model());
+        let effort = Model::effort_of(c);
+        let shown = EFFORTS.iter().find(|(e, _)| Some(*e) == effort);
+        w.set_model_name(shown.map_or(name.into(), |(_, e)| format!("{name} · {e}").into()));
+        let (may_model, may_effort) = (m.may_choose_model(), m.may_choose_effort());
+        w.set_may_model(may_model);
+        w.set_may_effort(may_effort);
         let models = MODELS.iter().map(|(id, name, hint)| Choice {
             id: (*id).into(),
             text: (*name).into(),
             hint: (*hint).into(),
             on: Some(*id) == model,
-            off: false,
+            off: !may_model,
+            above: SharedString::new(),
         });
-        same_or_set(&w.get_models(), models.collect(), |v| w.set_models(v));
+        let level = |id: &str, name: &str, on| Choice {
+            id: format!("effort/{id}").into(),
+            text: name.into(),
+            on,
+            off: !may_effort,
+            ..Choice::default()
+        };
+        // Claude cannot be told to go back to its own choice while it runs.
+        let usual = c.thread.is_none().then(|| level("", "Usual effort", effort.is_none()));
+        let mut levels: Vec<_> = usual
+            .into_iter()
+            .chain(EFFORTS.iter().map(|(e, name)| level(e.name(), name, Some(*e) == effort)))
+            .collect();
+        if let Some(first) = levels.first_mut() {
+            first.above = "Effort: how much Claude thinks before it answers".into();
+        }
+        same_or_set(&w.get_models(), models.chain(levels).collect(), |v| w.set_models(v));
+        let context = c.context.map(|c| Used {
+            name: "Conversation".into(),
+            part: usage::part(c),
+            text: usage::context(c).into(),
+        });
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let limits = m.limits.iter().filter_map(|(span, l)| {
+            let (name, text) = (usage::name(*span).into(), usage::limit(*l, now)?.into());
+            Some(Used { name, part: l.percent as f32 / 100.0, text })
+        });
+        same_or_set(&w.get_usage(), context.into_iter().chain(limits).collect(), |v| w.set_usage(v));
 
         let mode = m.mode_of(c);
         let name = MODES.iter().find(|m| m.0 == mode).map_or("", |m| m.2);
@@ -852,6 +900,7 @@ impl App {
             hint: (*hint).into(),
             on: *m == mode,
             off: false,
+            above: SharedString::new(),
         });
         same_or_set(&w.get_modes(), modes.collect(), |v| w.set_modes(v));
 

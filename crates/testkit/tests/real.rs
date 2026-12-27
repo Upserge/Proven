@@ -133,6 +133,13 @@ fn full_conversation() {
     s.say(r#"DO {"find": "marmalade"}"#);
     assert_eq!(turn(&s, &rx, false).1, "found");
 
+    // After every turn the app knows how full the conversation is, and the effort can change in between.
+    // The stand-in counts 10 tokens and then 5. Newer versions guess for themselves.
+    let context = |u| matches!(u, Update::Context { used, most } if used >= 15 && most >= 200_000);
+    while !context(next(&rx)) {}
+    assert!(s.set_effort("low"));
+    while !matches!(next(&rx), Update::Effort(e) if e == "low") {}
+
     s.say(r#"DO {"slow": true}"#);
     while !matches!(next(&rx), Update::Text(t) if t.contains("tick")) {}
     let t = Instant::now();
@@ -302,7 +309,8 @@ fn chats_share_notes_and_go_on_later() {
     let folder = l.folder.clone();
     ask(&s, &mut r, Request::Trust { folder: l.folder, seen: l.seen });
     let start = |r: &mut _, chat| {
-        let what = Request::Start { folder: folder.clone(), chat, model: None, mode: Mode::Ask };
+        let what =
+            Request::Start { folder: folder.clone(), chat, model: None, effort: None, mode: Mode::Ask };
         let Reply::Started { thread, chat } = ask(&s, r, what) else { panic!("not started") };
         (thread, chat)
     };

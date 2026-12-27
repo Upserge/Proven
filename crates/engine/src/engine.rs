@@ -11,7 +11,9 @@ use proven_harness::look::{self, look};
 use proven_harness::session::{Options, Session, Tool, Tools, Update};
 use proven_harness::text;
 use proven_history::{ChatId, Reopen};
-use proven_link::{Card, Event, Found, Look, Message, Mode, Reading, Reply, Request, State, Status};
+use proven_link::{
+    Card, Effort, Event, Found, Limit, Look, Message, Mode, Reading, Reply, Request, Span, State, Status,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -57,6 +59,7 @@ pub struct All {
     /// Chats whose session could not be resumed. Next time their saved text is used instead.
     retell: HashSet<u64>,
     history: Keeper,
+    limits: BTreeMap<Span, Limit>,
     pub log: Log,
     /// Goes up when something changed that no event tells.
     pub version: u64,
@@ -95,13 +98,17 @@ struct Thread {
     run: u64,
     ready: bool,
     working: bool,
-    /// As `claude` last said.
+    /// As `claude` last said, like the two below.
     mode: Mode,
+    effort: Option<Effort>,
+    context: Option<(u64, u64)>,
     cards: Vec<Card>,
     reply: Option<Reading>,
     record: Record,
 }
 
+/// The model and the effort that the person chose.
+type How = (Option<String>, Option<Effort>);
 type Answer = Result<Reply, String>;
 
 const NOT_OPEN: &str = "That card is no longer open.";
@@ -235,11 +242,14 @@ impl All {
                     session: t.session_id.clone(),
                     status: status(t),
                     mode: t.mode,
+                    effort: t.effort,
+                    context: t.context,
                     cards: t.cards.clone(),
                     reply: t.reply.clone(),
                 })
                 .collect(),
             notes_waiting: self.notes_waiting.clone(),
+            limits: self.limits.clone(),
             trouble: {
                 let all = [&self.trouble, &self.history_trouble, &self.notes_trouble];
                 let all: Vec<_> = all.into_iter().flatten().map(String::as_str).collect();
@@ -295,6 +305,7 @@ impl Engine {
             history_trouble: None,
             notes_trouble: None,
             notes_waiting: BTreeMap::new(),
+            limits: BTreeMap::new(),
             retell: HashSet::new(),
             history: history.clone(),
             log: Log::new(LOG),
@@ -417,7 +428,14 @@ impl Engine {
                 all.decisions.trusted.remove(&folder);
                 all.save(&self.home).and(done)
             }
-            Request::Start { folder, chat, model, mode } => self.start(&folder, chat, model, mode),
+            Request::Start { folder, chat, model, effort, mode } => {
+                self.start(&folder, chat, (model, effort), mode)
+            }
+            Request::SetEffort { thread, effort } => {
+                let mut all = self.lock();
+                let t = all.running(thread)?;
+                t.session.set_effort(effort.name()).then_some(()).ok_or(NOT_RUNNING.into()).and(done)
+            }
             Request::SetMode { thread, mode } => self.set_mode(thread, mode).and(done),
             Request::Say { thread, text } => self.say(thread, text).and(done),
             Request::Allow { thread, card, then } => self.answer(thread, card, Ok(then)).and(done),
@@ -543,7 +561,7 @@ impl Engine {
         Ok(())
     }
 
-    fn start(self: &Arc<Self>, folder: &str, chat: Option<u64>, model: Option<String>, mode: Mode) -> Answer {
+    fn start(self: &Arc<Self>, folder: &str, chat: Option<u64>, how: How, mode: Mode) -> Answer {
         let mut all = self.lock();
         if !all.decisions.trusted.contains_key(folder) {
             return Err("You have not trusted this folder.".into());
@@ -563,7 +581,7 @@ impl Engine {
             self.join_notes(thread, folder, &mut from);
             let new = from.chat.filter(|_| from.new);
             let (member, run) = (from.member, from.runs + 1);
-            let started = self.launch(thread, folder, from, (model, mode), &mut held);
+            let started = self.launch(thread, folder, from, (how, mode), &mut held);
             if let (Ok(_), Some(chat)) = (&started, member) {
                 // Only now, because a change made before the thread was there would have missed it.
                 self.notes.refresh(chat);
@@ -690,7 +708,7 @@ impl Engine {
         thread: u64,
         folder: &str,
         from: From,
-        (model, mode): (Option<String>, Mode),
+        ((model, effort), mode): (How, Mode),
         held: &mut Vec<ChatPermit>,
     ) -> Answer {
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -744,7 +762,8 @@ impl Engine {
         };
         let (updates, from_claude) = channel();
         // One argument, so a name that starts with a dash cannot become an option.
-        let extra = model.map(|m| format!("--model={m}")).into_iter().collect();
+        let effort = effort.map(|e| format!("--effort={}", e.name()));
+        let extra = model.map(|m| format!("--model={m}")).into_iter().chain(effort).collect();
         let o = Options {
             program: found.program,
             folder: found.folder,
@@ -788,6 +807,8 @@ impl Engine {
             ready: false,
             working: false,
             mode,
+            effort: None,
+            context: None,
             cards: vec![],
             reply: None,
             record,
@@ -965,6 +986,7 @@ impl Engine {
                 if before.as_ref().is_some_and(|b| *b != session) {
                     // This is what "/clear" does.
                     cleared = true;
+                    all.now(thread, |t| t.context = None);
                     all.emit(thread, Event::ContextLost {});
                 }
                 if let Some(c) = chat {
@@ -998,7 +1020,27 @@ impl Engine {
             }
             Update::ToolDone { call, ok, result } => Event::ToolDone { call, ok, result },
             Update::Changed { call, change } => Event::Changed { call, change },
-            Update::Compacted => Event::ContextLost {},
+            Update::Compacted => {
+                all.now(thread, |t| t.context = None);
+                Event::ContextLost {}
+            }
+            // These say how things are now, so they are part of the state and not of what happened.
+            Update::Context { used, most } => return all.now(thread, |t| t.context = Some((used, most))),
+            Update::Effort(name) => return all.now(thread, |t| t.effort = Effort::read(&name)),
+            Update::Limits(limits) => {
+                for l in limits {
+                    let span = match l.name.as_str() {
+                        "five_hour" => Span::FiveHours,
+                        "seven_day" => Span::Week,
+                        _ => continue,
+                    };
+                    let new = Limit { percent: l.percent, resets: l.resets };
+                    if all.limits.insert(span, new) != Some(new) {
+                        all.version += 1;
+                    }
+                }
+                return;
+            }
             Update::Mode(mode) => {
                 let mode = shown_mode(mode);
                 if std::mem::replace(&mut t.mode, mode) == mode {
@@ -1055,6 +1097,16 @@ impl Engine {
 }
 
 impl All {
+    /// Something about a thread is different now. Every window gets a new state.
+    fn now(&mut self, thread: u64, change: impl FnOnce(&mut Thread)) {
+        let Some(t) = self.threads.get_mut(&thread) else { return };
+        let before = (t.effort, t.context);
+        change(t);
+        if (t.effort, t.context) != before {
+            self.version += 1;
+        }
+    }
+
     /// A thread turned out to be running this chat. If another thread already is, this one must end,
     /// because the two would lose each other's messages.
     fn hold(&mut self, thread: u64, session: &str) {

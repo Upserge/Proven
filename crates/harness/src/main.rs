@@ -170,7 +170,7 @@ fn run() -> Result<(), String> {
                         );
                     }
                     Update::Text(t) => print!("{}", reply.add(&t)),
-                    Update::Mode(_) => {}
+                    Update::Mode(_) | Update::Context { .. } | Update::Effort(_) | Update::Limits(_) => {}
                     Update::WrongMode(m) => println!(
                         "claude went into a mode that you did not choose ({}), so it was ended.",
                         text::short(&m, 60)

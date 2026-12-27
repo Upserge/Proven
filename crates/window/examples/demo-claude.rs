@@ -80,7 +80,8 @@ fn change(turn: u32) {
 }
 
 fn done(session: &str) {
-    out(json!({"type":"result","subtype":"success","is_error":false,"session_id":session}));
+    out(json!({"type":"result","subtype":"success","is_error":false,"session_id":session,
+        "modelUsage":{"demo":{"contextWindow":200_000}}}));
 }
 
 /// The session to go on with, or one that no other chat has.
@@ -100,21 +101,34 @@ fn main() {
     let mut turn = 0;
     let began = std::env::args().find_map(|a| a.strip_prefix("--permission-mode=").map(str::to_owned));
     let mut mode = began.unwrap_or_else(|| "default".into());
+    let mut effort = "medium".to_owned();
     for line in stdin().lock().lines().map_while(Result::ok) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         match v["type"].as_str() {
             Some("control_request") => {
+                if let Some(e) = v["request"]["settings"]["effortLevel"].as_str() {
+                    e.clone_into(&mut effort);
+                }
                 if let Some(m) = v["request"]["mode"].as_str() {
                     m.clone_into(&mut mode);
                 }
                 out(json!({"type":"control_response","response":{"subtype":"success",
-                    "request_id":v["request_id"],"response":{"mode":mode}}}));
+                    "request_id":v["request_id"],"response":{"mode":mode,"applied":{"effort":effort}}}}));
                 if v["request"]["subtype"] == "interrupt" {
                     done(&session);
                 }
             }
             Some("user") => {
                 turn += 1;
+                out(json!({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start",
+                    "message":{"model":"demo","usage":{"input_tokens":21_000 + turn * 43_000}}}}));
+                let hour = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                out(json!({"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{
+                    "five_hour":{"utilization":0.38,"resetsAt":hour + 9000},
+                    "seven_day":{"utilization":0.12,"resetsAt":hour + 300_000}}}}));
                 out(json!({"type":"system","subtype":"init","session_id":session,
                     "claude_code_version":"demo","permissionMode":mode}));
                 let text = said(&v["message"]["content"]);

@@ -37,7 +37,13 @@ pub enum Incoming {
         ok: bool,
         /// The mode that `claude` says it is in now, after a change of mode.
         mode: Option<String>,
+        /// How much of the conversation fits, if it was asked: what is used, and all there is.
+        context: Option<(u64, u64)>,
+        /// How much `claude` thinks before it answers, if it was asked.
+        effort: Option<String>,
     },
+    /// How much of the person's plan is used, for each limit that `claude` named.
+    Limits(Vec<Limit>),
     /// `claude` is in this mode now.
     Mode(String),
     /// A session began or a turn began. Lists what was loaded.
@@ -56,11 +62,59 @@ pub enum Incoming {
         session: String,
         ok: bool,
         reason: String,
+        /// How many tokens fit into a conversation with each model that was used.
+        room: Vec<(String, u64)>,
     },
+    /// The model service begins to answer in the main conversation.
+    Counted(Read),
+    /// The answer has this many tokens so far.
+    Written(u64),
     /// Known to be harmless, or new. Never treated as permission for anything.
     Other(String),
     /// Not a message at all.
     Garbage,
+}
+
+/// What the model service read for one answer, which is all of the conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Read {
+    pub model: String,
+    pub tokens: u64,
+}
+
+impl Read {
+    /// How many tokens fit. `claude` can add to the name of a model, such as "[1m]" or a date.
+    pub fn room(&self, all: &[(String, u64)]) -> Option<u64> {
+        let same = |name: &str| {
+            let name = name.split('[').next().unwrap_or_default();
+            !name.is_empty() && (self.model.starts_with(name) || name.starts_with(&self.model))
+        };
+        all.iter().filter(|(name, room)| *room > 0 && same(name)).map(|(_, room)| *room).max()
+    }
+}
+
+/// How much of a plan is used, as the model service counts it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Limit {
+    /// Such as "five_hour".
+    pub name: String,
+    pub percent: u32,
+    /// Seconds since 1970, when it begins again.
+    pub resets: u64,
+}
+
+/// Newer versions list every limit. Older ones name only the one that matters most (2.1.128).
+fn limits(v: &Value) -> Vec<Limit> {
+    let info = v.get("rate_limit_info").unwrap_or(&Value::Null);
+    let one = |name: &str, w: &Value| {
+        let used = w.get("utilization")?.as_f64().filter(|u| (0.0..100.0).contains(u))?;
+        let resets = w.get("resetsAt")?.as_u64()?;
+        Some(Limit { name: name.to_owned(), percent: (used * 100.0).round() as u32, resets })
+    };
+    match info.get("unifiedWindows").and_then(Value::as_object) {
+        Some(all) => all.iter().filter_map(|(name, w)| one(name, w)).collect(),
+        None => field(info, "rateLimitType").and_then(|name| one(&name, info)).into_iter().collect(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,10 +178,16 @@ pub fn parse(line: &str) -> Incoming {
                     request,
                     ok: text(r, "subtype") == "success",
                     mode: r.get("response").and_then(|r| field(r, "mode")),
+                    context: r.get("response").and_then(|r| {
+                        let n = |k: &str| r.get(k).and_then(Value::as_u64);
+                        Some((n("totalTokens")?, n("maxTokens").filter(|n| *n > 0)?))
+                    }),
+                    effort: r.pointer("/response/applied").and_then(|r| field(r, "effort")),
                 },
                 None => Incoming::Garbage,
             }
         }
+        "rate_limit_event" => Incoming::Limits(limits(&v)),
         "system" if text(&v, "subtype") == "init" => Incoming::Init {
             session: text(&v, "session_id"),
             version: text(&v, "claude_code_version"),
@@ -180,7 +240,22 @@ pub fn parse(line: &str) -> Incoming {
         "stream_event" => {
             // Text from a helper agent carries a parent id and does not belong in the main reply.
             let main = v.get("parent_tool_use_id").is_none_or(Value::is_null);
-            let delta = v.pointer("/event/delta").unwrap_or(&Value::Null);
+            let event = v.get("event").unwrap_or(&Value::Null);
+            let count = |at: &str| event.pointer(at).and_then(Value::as_u64);
+            match text(event, "type").as_str() {
+                "message_start" if main => {
+                    let parts = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
+                    let tokens = parts.iter().filter_map(|p| count(&format!("/message/usage/{p}")));
+                    let tokens = tokens.fold(0, u64::saturating_add);
+                    let model = event.get("message").map(|m| text(m, "model")).unwrap_or_default();
+                    return Incoming::Counted(Read { model, tokens });
+                }
+                "message_delta" if main => {
+                    return count("/usage/output_tokens").map_or(Incoming::Other(kind), Incoming::Written);
+                }
+                _ => {}
+            }
+            let delta = event.get("delta").unwrap_or(&Value::Null);
             match (main, text(delta, "type").as_str(), field(delta, "text")) {
                 (true, "text_delta", Some(t)) => Incoming::Text(t),
                 _ => Incoming::Other(kind),
@@ -190,6 +265,13 @@ pub fn parse(line: &str) -> Incoming {
             session: text(&v, "session_id"),
             ok: v.get("is_error").and_then(Value::as_bool) == Some(false),
             reason: text(&v, "subtype"),
+            room: v
+                .get("modelUsage")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, m)| Some((name.clone(), m.get("contextWindow")?.as_u64()?)))
+                .collect(),
         },
         _ => Incoming::Other(kind),
     }
@@ -201,6 +283,31 @@ pub fn hello(id: &str) -> Value {
 
 pub fn interrupt(id: &str) -> Value {
     json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}})
+}
+
+/// Asks how full the conversation is, in the short form that needs nothing from the model service.
+pub fn context(id: &str) -> Value {
+    json!({"type":"control_request","request_id":id,"request":{"subtype":"get_context_usage","detail":"summary"}})
+}
+
+/// Does this version of `claude` know the short form? 2.1.352 and 2.1.358 do. 2.1.128 does not, and sends
+/// many requests to the model service instead.
+pub fn knows_summary(version: &str) -> bool {
+    let mut parts = version.split('.').map(|n| n.parse::<u32>().ok());
+    let mut next = || parts.next().flatten();
+    matches!((next(), next(), next()), (Some(a), Some(b), Some(c)) if (a, b, c) >= (2, 1, 352))
+}
+
+/// Asks which settings count. Only what `Incoming::Response` has is read from the answer.
+pub fn applied(id: &str) -> Value {
+    json!({"type":"control_request","request_id":id,"request":{"subtype":"get_settings"}})
+}
+
+/// Chooses how much `claude` thinks before it answers. It says yes even if its model cannot.
+/// The other settings that this app gave it stay (seen with 2.1.128 and 2.1.358).
+pub fn set_effort(id: &str, level: &str) -> Value {
+    json!({"type":"control_request","request_id":id,
+        "request":{"subtype":"apply_flag_settings","settings":{"effortLevel":level}}})
 }
 
 /// What `claude` calls this mode.

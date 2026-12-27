@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 use proven_link::{Card, Event, Look, Message, Reply, Request, State, Status, Thread};
 use proven_window::markdown::{blocks, web, Block};
-use proven_window::model::{summary, Item, Model, GONE, SETTLE};
+use proven_window::model::{summary, Item, Loaded, Model, GONE, PAGE, SETTLE};
 use std::time::Instant;
 
 struct Test {
@@ -19,6 +19,8 @@ impl Test {
         let mut m = Model::default();
         m.new_chat(now);
         m.connect(1);
+        // Nothing is saved yet.
+        assert!(matches!(m.out.remove(0).0, Request::Chats { skip: 0, .. }));
         let id = m.selected.unwrap();
         m.folder(id, " /work/app ");
         assert_eq!(m.chat().unwrap().folder, " /work/app ", "kept as typed");
@@ -209,7 +211,8 @@ fn a_new_connection_forgets_presses_and_repeats_nothing() {
     t.m.disconnect();
     assert!(t.m.out.is_empty() && !t.m.may_allow(t.now));
     t.m.connect(1);
-    assert!(t.m.out.is_empty());
+    // Only the list of saved chats is asked for again, which changes nothing.
+    assert!(t.m.out.iter().all(|(r, _)| matches!(r, Request::Chats { .. })));
     let before = t.items().to_vec();
     for number in 1..=t.event {
         let event = Event::Text { text: "again".into() };
@@ -597,4 +600,513 @@ fn the_history_says_that_a_chat_is_gone_in_these_words() {
     }
     drop(h);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+fn saved(chat: u64, title: &str) -> proven_link::Chat {
+    proven_link::Chat { chat, title: title.into(), folder: "/work/app".into(), changed: 0 }
+}
+
+/// Connected, with two saved chats, of which 5 was used last.
+fn with_saved() -> Test {
+    let now = Instant::now();
+    let mut t = Test { m: Model::default(), now, asked: 0, event: 0 };
+    t.m.new_chat(now);
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Chats(vec![saved(5, "five"), saved(3, "three")])));
+    t
+}
+
+#[test]
+fn a_saved_chat_is_listed_opened_and_continued() {
+    use proven_link::{Entry, Kind};
+    let mut t = with_saved();
+    assert!(t.m.out.is_empty(), "what is in them is not asked for yet");
+    let titles = |t: &Test| t.m.chats.iter().rev().map(|c| c.title()).collect::<Vec<_>>();
+    assert_eq!(titles(&t), ["New chat", "five", "three"]);
+    t.m.open(3, t.now);
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::Entries { chat: 3, before: None, most: PAGE });
+    assert!(!t.m.say("too early"));
+    let entry = |entry, kind, text: &str| Entry { entry, kind, at: 0, text: text.into() };
+    let page = (100..100 + u64::from(PAGE)).map(|n| entry(n, Kind::Said, "hi")).collect();
+    t.answer(id, Ok(Reply::Entries(page)));
+    assert_eq!((t.items().len(), &t.items()[0]), (PAGE as usize + 1, &Item::Earlier(100)));
+    t.m.open_tool(0);
+    t.m.open_tool(0);
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::Entries { chat: 3, before: Some(100), most: PAGE });
+    t.answer(id, Ok(Reply::Entries(vec![entry(1, Kind::Said, "first"), entry(2, Kind::Denied, "Bash\n{}")])));
+    assert_eq!((t.items().len(), &t.items()[0]), (PAGE as usize + 2, &Item::Said("first".into())));
+    assert!(
+        matches!(&t.items()[1], Item::Tool { tool, details, allowed: Some(false), .. } if tool == "Bash" && details == "{}")
+    );
+    // Saying something goes on with it, and moves it up.
+    assert!(t.m.say("more"));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    assert!(matches!(t.asks().1, Request::Start { chat: Some(3), .. }));
+    let started = Event::Started {
+        folder: "/work/app".into(),
+        program: String::new(),
+        chat: Some(3),
+        resume: None,
+        findings: vec![],
+    };
+    t.event(9, started);
+    t.event(9, Event::Said { text: "more".into() });
+    assert_eq!(titles(&t), ["three", "New chat", "five"]);
+    // A press on "New chat" never opens a saved one.
+    t.m.new_chat(t.now);
+    assert!(t.m.chat().unwrap().saved.is_none());
+}
+
+#[test]
+fn what_cannot_be_loaded_can_be_tried_again() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Err("The disk is slow."));
+    assert_eq!(t.m.chat().unwrap().loaded, Loaded::No);
+    t.m.open(5, t.now);
+    t.asks();
+    t.m.disconnect();
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Chats(vec![saved(5, "five")])));
+    assert!(matches!(t.asks().1, Request::Entries { chat: 5, .. }));
+}
+
+#[test]
+fn a_saved_chat_that_runs_elsewhere_is_shown_once() {
+    let mut t = with_saved();
+    let mut now = thread(vec![card(1)]);
+    now.chat = Some(5);
+    t.state(vec![now]);
+    let same: Vec<_> = t.m.chats.iter().filter(|c| c.saved == Some(5)).collect();
+    assert_eq!((same.len(), same[0].thread, same[0].cards.len()), (1, Some(7), 1));
+    assert!(matches!(same[0].items[0], Item::Note(_)));
+}
+
+#[test]
+fn only_the_newest_words_are_looked_for() {
+    let mut t = with_saved();
+    t.m.search("f");
+    let (id, _) = t.asks();
+    t.m.search("fo");
+    t.m.search("four");
+    assert!(t.m.out.is_empty());
+    let four = proven_link::Found { chat: saved(4, "four"), entry: Some((8, "number four".into())) };
+    t.answer(id, Ok(Reply::Found(vec![])));
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::Search { words: "four".into(), most: 50 });
+    t.answer(id, Ok(Reply::Found(vec![four])));
+    // It was not in the list.
+    t.m.open(4, t.now);
+    assert!(matches!(t.asks().1, Request::Entries { chat: 4, .. }));
+    t.m.search("");
+    assert!(t.m.found.is_empty());
+}
+
+#[test]
+fn a_chat_is_deleted_only_when_the_person_means_it() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    t.asks();
+    t.m.delete(t.now);
+    t.m.ask_delete(t.now);
+    // The second half of a double click.
+    t.m.delete(t.now);
+    assert!(t.m.out.is_empty());
+    t.now += SETTLE;
+    t.m.open(3, t.now);
+    t.asks();
+    t.m.delete(t.now);
+    assert!(t.m.out.is_empty(), "the question was about another chat");
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::DeleteChat { chat: 3 });
+    t.answer(id, Ok(Reply::Deleted { left: vec!["a file".into()] }));
+    assert!(t.m.chats.iter().all(|c| c.saved != Some(3)) && t.m.chat().is_some());
+    assert!(t.m.problem.as_deref().unwrap().contains("a file"));
+    // Not while Claude works in it.
+    let mut t = Test::running();
+    t.m.ask_delete(t.now);
+    assert_eq!(t.m.deleting(t.now), None);
+    // One that waits for the person ends first.
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    assert!(!t.m.say("wait"));
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::End { thread: 7 });
+    t.answer(id, Ok(Reply::Done {}));
+    assert!(t.m.out.is_empty());
+    t.event(7, Event::Ended { code: Some(0) });
+    assert_eq!(t.asks().1, Request::DeleteChat { chat: 70 });
+}
+
+#[test]
+fn a_new_name_shows_once_it_is_saved() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    t.asks();
+    t.m.rename("  ");
+    t.m.rename(" better ");
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::RenameChat { chat: 5, title: "better".into() });
+    assert_eq!(t.m.chat().unwrap().title(), "five");
+    t.answer(id, Ok(Reply::Done {}));
+    assert_eq!(t.m.chat().unwrap().title(), "better");
+}
+
+fn said(entry: u64, text: &str) -> proven_link::Entry {
+    proven_link::Entry { entry, kind: proven_link::Kind::Said, at: 0, text: text.into() }
+}
+fn started(chat: u64) -> Event {
+    Event::Started {
+        folder: "/work/app".into(),
+        program: String::new(),
+        chat: Some(chat),
+        resume: None,
+        findings: vec![],
+    }
+}
+
+#[test]
+fn a_chat_that_goes_on_without_this_window_is_shown_whole() {
+    let mut t = Test { m: Model::default(), now: Instant::now(), asked: 0, event: 0 };
+    t.m.connect(1);
+    let (list, _) = t.asks();
+    // What this window hears again comes before the list.
+    t.event(9, started(5));
+    t.event(9, Event::Said { text: "new".into() });
+    t.answer(list, Ok(Reply::Chats(vec![saved(5, "five")])));
+    assert_eq!(t.m.chats.len(), 1);
+    t.m.open(5, t.now);
+    assert!(t.m.out.is_empty(), "not while Claude works in it");
+    t.event(9, Event::Text { text: "reply".into() });
+    t.event(9, Event::TurnEnded { ok: true, reason: String::new() });
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Entries { chat: 5, before: None, .. }));
+    // Something happens before the answer, so it is asked for again.
+    t.event(9, Event::Said { text: "newer".into() });
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "new")])));
+    assert!(t.m.out.is_empty() && t.items().contains(&Item::Said("newer".into())));
+    t.event(9, Event::TurnEnded { ok: false, reason: "tired".into() });
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "new"), said(3, "newer")])));
+    let one = |s: &str| Item::Said(s.into());
+    // The reply that this window heard is kept, although the answer above left it out.
+    assert!(matches!(&t.items()[2], Item::Reply { text, .. } if text == "reply"));
+    assert_eq!((&t.items()[..2], &t.items()[3]), (&[one("old"), one("new")][..], &one("newer")));
+    assert_eq!(t.items()[4..], [Item::Note("Stopped: tired".into())]);
+}
+
+#[test]
+fn nothing_can_be_lost_in_a_chat_that_is_being_deleted() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![])));
+    let delete = |t: &mut Test| {
+        t.m.ask_delete(t.now);
+        t.now += SETTLE;
+        t.m.delete(t.now);
+        t.asks().0
+    };
+    let id = delete(&mut t);
+    assert!(!t.m.say("wait"));
+    t.m.rename("x");
+    t.m.ask_delete(t.now);
+    assert!(t.m.out.is_empty() && t.m.deleting(t.now).is_none());
+    // It could not be deleted, so it can be used again.
+    t.answer(id, Err("The disk is slow."));
+    let id = delete(&mut t);
+    // Another window was faster.
+    t.answer(id, Err(GONE));
+    assert!(t.m.chats.iter().all(|c| c.saved != Some(5)));
+}
+
+#[test]
+fn a_search_typed_too_early_is_done_after_connecting() {
+    let mut t = Test { m: Model::default(), now: Instant::now(), asked: 0, event: 0 };
+    t.m.search("word");
+    assert!(!t.m.searched);
+    t.m.connect(1);
+    assert!(t.m.out.iter().any(|(r, _)| matches!(r, Request::Search { .. })));
+}
+
+#[test]
+fn a_chat_whose_start_was_missed_is_shown_once() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old")])));
+    t.m.draft("typed");
+    t.event(8, Event::Text { text: "a".into() });
+    let mut now = thread(vec![]);
+    (now.thread, now.chat) = (8, Some(5));
+    t.state(vec![now]);
+    let same: Vec<_> = t.m.chats.iter().filter(|c| c.saved == Some(5)).collect();
+    assert_eq!((same.len(), same[0].draft.as_str(), same[0].thread), (1, "typed", Some(8)));
+    assert_eq!(t.m.chat().unwrap().saved, Some(5));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "a")])));
+    assert_eq!(t.items(), [Item::Said("old".into()), Item::Said("a".into())]);
+}
+
+#[test]
+fn a_chat_continued_before_it_was_loaded_shows_nothing_twice() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Err("busy"));
+    assert!(t.m.say("more"));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Started { thread: 9, chat: Some(5) }));
+    t.asks();
+    t.event(9, started(5));
+    t.event(9, Event::Said { text: "more".into() });
+    t.event(9, Event::TurnEnded { ok: true, reason: String::new() });
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "more")])));
+    assert_eq!(t.items(), [Item::Said("old".into()), Item::Said("more".into())]);
+}
+
+#[test]
+fn what_a_state_skips_is_loaded_again() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "one")])));
+    let mut now = thread(vec![]);
+    now.chat = Some(5);
+    t.event = 1;
+    t.state(vec![now.clone()]);
+    // An old page is on its way when this window misses something.
+    t.m.chats.iter_mut().find(|c| c.saved == Some(5)).unwrap().items.insert(0, Item::Earlier(1));
+    t.m.open_tool(0);
+    let (old, _) = t.asks();
+    t.event = 9;
+    t.state(vec![now]);
+    let (id, _) = t.asks();
+    t.answer(old, Ok(Reply::Entries(vec![said(0, "zero")])));
+    assert!(!t.items().contains(&Item::Said("zero".into())), "too old");
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "one"), said(2, "two")])));
+    assert_eq!(t.items(), [Item::Said("one".into()), Item::Said("two".into())]);
+}
+
+#[test]
+fn a_deletion_that_was_cut_short_is_known() {
+    let mut t = Test::running();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    assert!(t.m.busy_deleting());
+    t.asks();
+    t.m.disconnect();
+    assert!(!t.m.busy_deleting());
+    assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.starts_with("This chat was not deleted.")));
+}
+
+/// Chat 70, in which Claude waits, after "Delete for good".
+fn deleting() -> (Test, u64) {
+    let mut t = Test::running();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    let (id, _) = t.asks();
+    (t, id)
+}
+
+#[test]
+fn a_chat_that_ends_by_itself_is_still_deleted() {
+    let (mut t, end) = deleting();
+    t.event(7, Event::Ended { code: Some(1) });
+    let (delete, _) = t.asks();
+    t.answer(end, Err("That thread is no longer running."));
+    assert!(t.m.busy_deleting() && t.m.problem.is_none() && !t.m.say("wait"));
+    t.answer(delete, Ok(Reply::Deleted { left: vec![] }));
+    assert!(t.m.chats.iter().all(|c| c.saved != Some(70)));
+}
+
+#[test]
+fn a_deletion_without_an_answer_is_looked_up() {
+    for gone in [true, false] {
+        let (mut t, _) = deleting();
+        t.event(7, Event::Ended { code: Some(0) });
+        t.asks();
+        t.m.disconnect();
+        let unsure = |t: &Test| matches!(t.items().last(), Some(Item::Note(n)) if n.contains("not known"));
+        assert!(unsure(&t));
+        t.m.connect(1);
+        let (id, _) = t.asks();
+        t.answer(id, Ok(Reply::Chats(vec![])));
+        let (id, r) = t.asks();
+        assert!(matches!(r, Request::Entries { chat: 70, .. }));
+        t.answer(id, if gone { Err(GONE) } else { Ok(Reply::Entries(vec![said(1, "hello")])) });
+        assert_eq!(t.m.chats.iter().any(|c| c.saved == Some(70)), !gone);
+        assert!(!unsure(&t) && t.m.problem.is_none());
+    }
+}
+
+#[test]
+fn a_chat_deleted_elsewhere_goes_but_not_what_is_being_typed() {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.m.draft("typed");
+    t.answer(id, Err(GONE));
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.saved, c.draft.as_str(), c.items.len()), (None, "typed", 1));
+    t.m.open(3, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Err(GONE));
+    assert!(t.m.chats.iter().all(|c| c.saved != Some(3)));
+}
+
+#[test]
+fn hidden_characters_do_not_hide_what_was_heard() {
+    let mut t = with_saved();
+    t.event(9, started(5));
+    t.event(9, Event::Said { text: "good \u{2764}\u{fe0f}\r\nyes".into() });
+    t.event(9, Event::Tool { call: "c".into(), tool: "Read".into(), details: String::new() });
+    t.m.open(5, t.now);
+    t.event(9, Event::TurnEnded { ok: true, reason: String::new() });
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "old"), said(2, "good \u{2764}<U+FE0F>\nyes")])));
+    assert_eq!(t.items().len(), 3);
+    assert!(matches!(t.items()[2], Item::Tool { .. }));
+}
+
+#[test]
+fn nothing_new_begins_while_the_window_closes() {
+    let mut t = with_saved();
+    t.m.new_chat(t.now);
+    let id = t.m.selected.unwrap();
+    t.m.folder(id, "/work/app");
+    t.m.say("hello");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    t.m.start_nothing();
+    assert!(t.m.out.is_empty());
+}
+
+/// Chat 5 selected, with a request for what is in it on its way.
+fn asked_for() -> (Test, u64) {
+    let mut t = with_saved();
+    t.m.open(5, t.now);
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Entries { chat: 5, .. }));
+    (t, id)
+}
+
+#[test]
+fn an_old_answer_does_not_remove_a_chat_that_went_on() {
+    let (mut t, old) = asked_for();
+    t.event(9, started(5));
+    t.event(9, Event::Said { text: "hello".into() });
+    t.event(9, Event::TurnEnded { ok: true, reason: String::new() });
+    t.answer(old, Err(GONE));
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Entries { chat: 5, .. }));
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "hello")])));
+    assert!(t.items().contains(&Item::Said("hello".into())));
+}
+
+#[test]
+fn a_chat_that_failed_before_anything_was_said_keeps_the_reason() {
+    let mut t = with_saved();
+    t.event(9, started(5));
+    t.event(9, Event::Ended { code: Some(1) });
+    t.m.open(5, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Err(GONE));
+    let c = t.m.chat().unwrap();
+    assert!(c.saved.is_none() && t.m.problem.is_none());
+    assert!(
+        matches!(t.items(), [Item::Note(n), Item::Note(gone)] if n.contains("code 1") && gone == GONE),
+        "{:?}",
+        t.items()
+    );
+}
+
+#[test]
+fn a_deleted_chat_is_asked_for_again_when_a_start_is_refused() {
+    let mut t = with_saved();
+    t.event(9, started(5));
+    t.event(9, Event::Ended { code: Some(0) });
+    t.m.open(5, t.now);
+    let (first, _) = t.asks();
+    assert!(t.m.say("go on"));
+    let (look_id, _) = t.asks();
+    t.answer(first, Err(GONE));
+    assert!(t.m.out.is_empty());
+    t.answer(look_id, Ok(Reply::Look(look(false))));
+    t.m.do_not_trust();
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Entries { chat: 5, .. }));
+    t.answer(id, Err(GONE));
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.saved, c.draft.as_str()), (None, "go on"));
+}
+
+#[test]
+fn what_is_here_of_a_deleted_chat_stays_when_the_person_goes_on() {
+    let mut t = with_saved();
+    t.event(9, started(5));
+    t.event(9, Event::Said { text: "old".into() });
+    t.event(9, Event::Ended { code: Some(0) });
+    t.m.open(5, t.now);
+    let (entries, _) = t.asks();
+    assert!(t.m.say("go on"));
+    let (id, _) = t.asks();
+    t.answer(entries, Err(GONE));
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Err(GONE));
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Start { chat: None, .. }));
+    t.answer(id, Ok(Reply::Started { thread: 10, chat: Some(71) }));
+    t.asks();
+    t.event(10, Event::Said { text: "go on".into() });
+    t.event(10, Event::TurnEnded { ok: true, reason: String::new() });
+    assert!(t.m.out.is_empty(), "what is saved does not replace it");
+    assert!(t.items().contains(&Item::Said("old".into())));
+}
+
+#[test]
+fn a_start_refused_because_the_chat_is_gone_settles_what_was_not_known() {
+    let (mut t, _) = deleting();
+    t.event(7, Event::Said { text: "after a part that is not here".into() });
+    t.event(7, Event::Ended { code: Some(0) });
+    t.asks();
+    let earlier = t.items().len();
+    t.m.chats[0].items.insert(0, Item::Note("The earlier part of this chat is not shown yet.".into()));
+    t.m.disconnect();
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Chats(vec![])));
+    let (entries, _) = t.asks();
+    assert!(t.m.say("go on"));
+    let (id, _) = t.asks();
+    t.answer(entries, Err(GONE));
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Err(GONE));
+    let notes = |w: &str| t.items().iter().any(|i| matches!(i, Item::Note(n) if n.contains(w)));
+    assert!(!notes("not known") && !notes("not shown yet") && notes("does not know what is above"));
+    assert!(
+        matches!(&t.items()[0], Item::Note(n) if n.contains("missing here")),
+        "a missing part is still told"
+    );
+    assert_eq!(t.items().len(), earlier + 3);
 }

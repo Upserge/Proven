@@ -188,20 +188,22 @@ impl Window {
         Ok(())
     }
 
-    /// Sends answers, then events, then the state whenever the window needs it.
+    /// Sends events, then answers, then the state whenever the window needs it. An answer goes after all
+    /// that happened before it, so that a window knows whether it includes an event.
     fn feed(&self) -> io::Result<()> {
         let (mut seen, mut version, mut needs_state) = (0, 0, true);
         loop {
             let mut out = Vec::new();
             let mut all = self.engine.lock();
             loop {
-                match &mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner) {
-                    Some(a) => out.extend(a.drain(..).map(Arc::<str>::from)),
-                    None => return Ok(()),
-                }
                 let (events, last, missed) = all.log.after(seen, BATCH);
                 out.extend(events);
                 seen = last;
+                match &mut *self.answers.lock().unwrap_or_else(PoisonError::into_inner) {
+                    Some(a) if seen == all.log.last() => out.extend(a.drain(..).map(Arc::<str>::from)),
+                    Some(_) => {}
+                    None => return Ok(()),
+                }
                 needs_state |= missed || version != all.version;
                 version = all.version;
                 // The state says what is true after the newest event, so it goes after that one.

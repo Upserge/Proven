@@ -42,6 +42,7 @@ fn talk(
         path: std::env::var_os("PATH").unwrap(),
         resume,
         extra: vec![],
+        tools: None,
     };
     let chat = h.begin(thread, chat, &folder).unwrap();
     let s = Session::start(permit(), &o, tx).unwrap();

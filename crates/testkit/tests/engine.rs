@@ -1,5 +1,5 @@
 //! The background process with real windows and a `claude` that misbehaves on demand.
-use proven_link::{open, Card, Event, Message, Reply, Request, Sender, State, Status};
+use proven_link::{open, Author, Card, Event, Message, NoteStatus, Reply, Request, Sender, State, Status};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -587,6 +587,166 @@ fn chats_are_saved_found_continued_and_deleted() {
     late.turn(t, "hello");
     assert!(!format!("{:?}", late.kept).contains("purple"));
     late.close(t);
+}
+
+/// The text that claude found in front of this message.
+fn before(w: &mut Window, thread: u64) -> String {
+    w.turn(thread, "before").strip_prefix("before ").unwrap().to_owned()
+}
+
+/// The same, for what is worked out only after something `claude` did.
+fn soon(w: &mut Window, thread: u64, what: &str) {
+    let until = Instant::now() + PATIENCE;
+    while !before(w, thread).contains(what) {
+        assert!(Instant::now() < until, "claude was never told {what}");
+    }
+}
+
+fn call(w: &mut Window, thread: u64, tool: &str, input: serde_json::Value) -> String {
+    w.turn(thread, &format!("call {tool} {input}"))
+}
+
+fn remember(w: &mut Window, thread: u64, fact: &str) -> String {
+    call(w, thread, "remember", serde_json::json!({ "fact": fact }))
+}
+
+fn notes(w: &mut Window, folder: &str) -> Vec<proven_link::Note> {
+    match w.ask(Request::Notes { folder: folder.into() }) {
+        Ok(Reply::Notes(n)) => n,
+        r => panic!("{r:?}"),
+    }
+}
+
+#[test]
+fn chats_in_a_folder_share_notes() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let (a, b) = (w.try_start(&folder, None).unwrap(), w.try_start(&folder, None).unwrap());
+    let args = w.turn(a, "args");
+    assert!(args.contains("--mcp-config=") && args.contains("mcp__proven-memory__remember"), "{args}");
+    assert_eq!(before(&mut w, b), "");
+    assert!(remember(&mut w, a, "Tests need port 5000.").contains("Saved as note 1."));
+    // The other chat gets it once, the chat that saved it does not, and a command does not lose it.
+    assert_eq!(w.turn(b, "/x"), "echo /x");
+    assert!(before(&mut w, b).contains("Tests need port 5000."));
+    let given = w.event(b, "notes", |e| match e {
+        Event::Notes { notes } => Some(notes.clone()),
+        _ => None,
+    });
+    assert_eq!(given, [1]);
+    assert_eq!((before(&mut w, b), before(&mut w, a)), (String::new(), String::new()));
+    assert!(call(&mut w, b, "recall", serde_json::json!({})).contains("port 5000"));
+    assert!(call(&mut w, b, "recall", serde_json::json!({"project": 1})).contains("not allowed"));
+
+    // A summary may have lost it.
+    w.turn(b, "compact");
+    soon(&mut w, b, "port 5000");
+    // The person corrects it, and both chats hear about that.
+    let r =
+        Request::SaveNote { folder: folder.clone(), text: "Tests need port 6000.".into(), replaces: Some(1) };
+    assert_eq!(w.ask(r), Ok(Reply::NoteSaved { note: 2 }));
+    for t in [a, b] {
+        assert!(before(&mut w, t).contains("6000"));
+    }
+    // Deleting it takes it back.
+    let remove = |status| Request::RemoveNote { folder: folder.clone(), note: 2, status };
+    assert!(w.ask(remove(NoteStatus::Waiting)).is_err(), "not what the person was shown");
+    w.ask(remove(NoteStatus::InUse)).unwrap();
+    assert!(before(&mut w, a).contains("Note 2 no longer holds."));
+    assert!(notes(&mut w, &folder).iter().all(|n| n.status == NoteStatus::Replaced && n.text.is_none()));
+
+    // Notes outlive the background process, and a chat that goes on knows what it had.
+    remember(&mut w, a, "Lunch is at noon.");
+    let chats = w.chats();
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    let c = w.try_start(&folder, None).unwrap();
+    assert!(before(&mut w, c).contains("Lunch"));
+    let from = notes(&mut w, &folder).last().unwrap().from;
+    assert!(matches!(from, Author::Chat(Some(n)) if chats.iter().any(|c| c.chat == n)), "{from:?}");
+    assert_eq!(w.ask(Request::Notes { folder: "elsewhere".into() }), Ok(Reply::Notes(vec![])));
+}
+
+#[test]
+fn a_note_from_a_chat_that_read_the_web_waits_for_the_person() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let (a, b) = (w.try_start(&folder, None).unwrap(), w.try_start(&folder, None).unwrap());
+    remember(&mut w, a, "One.");
+    assert!(before(&mut w, b).contains("One."));
+    assert_eq!(w.turn(a, "fetch"), "fetched");
+    assert!(remember(&mut w, a, "Two.").contains("only after the person approves it"));
+    assert_eq!(before(&mut w, b), "");
+    let waiting = |w: &mut Window, n: Option<u32>| {
+        let folder = folder.clone();
+        w.find("waiting", move |m| match m {
+            Message::State(s) => (s.notes_waiting.get(&folder).copied() == n).then_some(()),
+            _ => None,
+        });
+    };
+    waiting(&mut w, Some(1));
+    let two = notes(&mut w, &folder).pop().unwrap();
+    assert_eq!((two.text.as_deref(), two.status), (Some("Two."), NoteStatus::Waiting));
+    let approve = |text: Option<&str>| Request::ApproveNote {
+        folder: folder.clone(),
+        note: two.note,
+        replaces: None,
+        text: text.map(Into::into),
+    };
+    w.kept.clear();
+    assert!(w.ask(approve(Some("Two, says the person."))).is_ok());
+    waiting(&mut w, None);
+    assert!(before(&mut w, b).contains("Two, says the person."));
+    assert!(w.ask(approve(None)).is_err(), "it does not wait any more");
+
+    // The mark stays with the chat when it goes on later.
+    w.close(a);
+    let chat = w.chats().iter().find(|c| c.title.contains("One.")).unwrap().chat;
+    let again = w.try_start(&folder, Some(chat)).unwrap();
+    w.event(again, "end of the turn", |e| matches!(e, Event::TurnEnded { .. }).then_some(()));
+    w.text(again);
+    assert!(remember(&mut w, again, "Three.").contains("only after the person approves it"));
+}
+
+/// Nobody noticed what such a chat read, so it counts as having read from outside.
+#[test]
+fn a_chat_that_once_ran_without_the_notes_is_not_trusted_with_them() {
+    let p = Place::new();
+    std::fs::create_dir_all(&p.home).unwrap();
+    std::fs::write(p.home.join("memory"), "in the way").unwrap();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let t = w.try_start(&folder, None).unwrap();
+    w.event(t, "notice", |e| {
+        matches!(e, Event::Notice { text } if text.contains("no part in the project's notes")).then_some(())
+    });
+    assert!(!w.turn(t, "args").contains("proven-memory"));
+    w.find("trouble", |m| match m {
+        Message::State(s) => s.trouble.as_ref().filter(|t| t.contains("do not share notes")).map(drop),
+        _ => None,
+    });
+    w.close(t);
+    let chat = w.chats()[0].chat;
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    std::fs::remove_file(p.home.join("memory")).unwrap();
+
+    let _e = p.engine();
+    let mut w = p.window();
+    let old = w.try_start(&folder, Some(chat)).unwrap();
+    // It is given its saved text first.
+    w.event(old, "end of the turn", |e| matches!(e, Event::TurnEnded { .. }).then_some(()));
+    w.text(old);
+    assert!(remember(&mut w, old, "x").contains("only after the person approves it"));
+    let new = w.try_start(&folder, None).unwrap();
+    assert!(remember(&mut w, new, "y").contains("Saved as note 2. Other"));
 }
 
 #[test]

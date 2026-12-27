@@ -237,7 +237,11 @@ fn slow(r: &Request) -> bool {
         | Request::Search { .. }
         | Request::Entries { .. }
         | Request::RenameChat { .. }
-        | Request::DeleteChat { .. } => true,
+        | Request::DeleteChat { .. }
+        | Request::Notes { .. }
+        | Request::SaveNote { .. }
+        | Request::ApproveNote { .. }
+        | Request::RemoveNote { .. } => true,
         Request::Trust { .. }
         | Request::Distrust { .. }
         | Request::Say { .. }

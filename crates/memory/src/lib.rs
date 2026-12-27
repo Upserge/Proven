@@ -94,6 +94,14 @@ impl Update {
         Self::say(chat, OPENING.into(), false)
     }
 
+    /// The notes that this text brings, corrects or takes back.
+    pub fn numbers(&self) -> Vec<u64> {
+        let mut all = [&self.given[..], &self.gone].concat();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
     /// Adds a line, unless the message is full.
     fn add(&mut self, line: &str) -> bool {
         let fits = self.text.len() + line.len() <= OPENING.len() + PER_MESSAGE;

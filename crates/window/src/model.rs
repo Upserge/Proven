@@ -1002,6 +1002,7 @@ impl Model {
             }
             Event::Complaint { text } => c.note(format!("claude: {text}")),
             Event::Notice { text } => c.note(text),
+            Event::Notes { .. } => {}
             Event::Ended { code } => {
                 c.stopped();
                 match code {

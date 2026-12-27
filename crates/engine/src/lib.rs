@@ -7,6 +7,7 @@ mod engine;
 mod files;
 mod keeper;
 mod log;
+mod notes;
 mod record;
 mod serve;
 

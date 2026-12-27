@@ -2,11 +2,12 @@
 use crate::files::{Decisions, Trusted};
 use crate::keeper::Keeper;
 use crate::log::Log;
+use crate::notes::{self, Notes, Past};
 use crate::record::{now, Entry, Record, Removal};
 use proven_core::chats::{self, ChatPermit, Chats};
 use proven_core::project::{self, Project, StartPermit};
 use proven_harness::look::{self, look};
-use proven_harness::session::{Options, Session, Update};
+use proven_harness::session::{Options, Session, Tool, Tools, Update};
 use proven_harness::text;
 use proven_history::{ChatId, Reopen};
 use proven_link::{Card, Event, Found, Look, Message, Reading, Reply, Request, State, Status};
@@ -29,6 +30,9 @@ pub struct Engine {
     all: Mutex<All>,
     changed: Condvar,
     history: Keeper,
+    notes: Notes,
+    /// How `claude` saves and reads notes. `None` if that could not be set up.
+    tools: Option<Arc<Tools>>,
 }
 
 /// Everything that changes. A slow disk or a new `claude` can hold this for a moment, but never a
@@ -46,6 +50,9 @@ pub struct All {
     looks: u64,
     trouble: Option<String>,
     history_trouble: Option<String>,
+    notes_trouble: Option<String>,
+    /// How many wait for the person, by folder.
+    notes_waiting: BTreeMap<String, u32>,
     /// Chats whose session could not be resumed. Next time their saved text is used instead.
     retell: HashSet<u64>,
     history: Keeper,
@@ -77,6 +84,10 @@ struct Thread {
     ending: bool,
     session_id: Option<String>,
     chats: Vec<ChatPermit>,
+    /// The chat's name in the shared notes. `None` if it has no part in them.
+    member: Option<proven_memory::Chat>,
+    /// What to tell it with the next message.
+    notes: Option<proven_memory::Update>,
     ready: bool,
     working: bool,
     cards: Vec<Card>,
@@ -220,9 +231,11 @@ impl All {
                     reply: t.reply.clone(),
                 })
                 .collect(),
-            trouble: match (&self.trouble, &self.history_trouble) {
-                (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
-                (a, b) => a.clone().or(b.clone()),
+            notes_waiting: self.notes_waiting.clone(),
+            trouble: {
+                let all = [&self.trouble, &self.history_trouble, &self.notes_trouble];
+                let all: Vec<_> = all.into_iter().flatten().map(String::as_str).collect();
+                (!all.is_empty()).then(|| all.join("\n"))
             },
         }
     }
@@ -244,6 +257,13 @@ impl All {
 impl Engine {
     pub fn new(home: &Path) -> io::Result<Arc<Self>> {
         let (history, todo) = Keeper::new();
+        let (notes, notes_todo) = Notes::new();
+        let tools = proven_memory::TOOLS.iter().map(|t| {
+            Ok(Tool { name: t.name, description: t.description, input: serde_json::from_str(t.input)? })
+        });
+        let tools = tools
+            .collect::<io::Result<_>>()
+            .and_then(|list| Tools::new("proven-memory", list, home.join("tools.json")));
         let (decisions, trouble) = match Decisions::load(home) {
             Ok(d) => (d, None),
             // The person may have stopped everything, so that is what counts until they say otherwise.
@@ -266,6 +286,8 @@ impl Engine {
             looks: numbers,
             trouble,
             history_trouble: None,
+            notes_trouble: None,
+            notes_waiting: BTreeMap::new(),
             retell: HashSet::new(),
             history: history.clone(),
             log: Log::new(LOG),
@@ -274,8 +296,10 @@ impl Engine {
             quitting: false,
         };
         let (all, changed) = (Mutex::new(all), Condvar::new());
-        let me = Arc::new(Self { home: home.to_owned(), all, changed, history });
+        let tools = tools.ok().map(Arc::new);
+        let me = Arc::new(Self { home: home.to_owned(), all, changed, history, notes, tools });
         todo.run(home.join("history"), Arc::downgrade(&me))?;
+        notes_todo.run(home.to_owned(), Arc::downgrade(&me))?;
         Ok(me)
     }
 
@@ -309,6 +333,49 @@ impl Engine {
         all.version += 1;
         drop(all);
         self.wake();
+    }
+
+    pub fn notes_trouble(&self, problem: Option<String>) {
+        let mut all = self.lock();
+        all.notes_trouble = problem;
+        all.version += 1;
+        drop(all);
+        self.wake();
+    }
+
+    /// Something about the notes of this folder changed.
+    pub fn notes_waiting(&self, folder: String, waiting: u32) {
+        let mut all = self.lock();
+        if waiting == 0 {
+            all.notes_waiting.remove(&folder);
+        } else {
+            all.notes_waiting.insert(folder, waiting);
+        }
+        all.version += 1;
+        drop(all);
+        self.wake();
+    }
+
+    /// Takes back what these chats would have been told next, and lists their threads.
+    pub fn take_notes(&self, of: impl Fn(&proven_memory::Chat) -> bool) -> Vec<(u64, proven_memory::Chat)> {
+        let mut all = self.lock();
+        let some = all.threads.iter_mut().filter_map(|(n, t)| {
+            let chat = t.member.filter(&of)?;
+            t.notes = None;
+            Some((*n, chat))
+        });
+        some.collect()
+    }
+
+    pub fn give_notes(&self, thread: u64, notes: Option<proven_memory::Update>) {
+        if let Some(t) = self.lock().threads.get_mut(&thread) {
+            t.notes = notes;
+        }
+    }
+
+    /// Answers a call of one of our own tools. Returns false if `claude` no longer waits for it.
+    pub fn reply(&self, thread: u64, ask: u64, text: &str, failed: bool) -> bool {
+        self.lock().threads.get(&thread).is_some_and(|t| t.session.reply(ask, text, failed))
     }
 
     pub fn lock(&self) -> MutexGuard<'_, All> {
@@ -388,6 +455,20 @@ impl Engine {
                 self.history.ask(move |h| h.rename(ChatId(chat), &title)).and(done)
             }
             Request::DeleteChat { chat } => self.delete(chat),
+            Request::Notes { folder } => self.notes.list(folder).map(|all| {
+                let chat = |t| self.history.ask(move |h| h.chat_of(t)).ok().flatten().map(|c| c.0);
+                Reply::Notes(all.into_iter().map(|f| notes::shown(f, chat)).collect())
+            }),
+            Request::SaveNote { folder, text, replaces } => {
+                if !self.lock().decisions.trusted.contains_key(&folder) {
+                    return Err("You have not trusted this folder.".into());
+                }
+                self.notes.save(folder, text, replaces).map(|note| Reply::NoteSaved { note })
+            }
+            Request::ApproveNote { folder, note, replaces, text } => {
+                self.notes.approve(folder, note, replaces, text).map(|note| Reply::NoteSaved { note })
+            }
+            Request::RemoveNote { folder, note, status } => self.notes.remove(folder, note, status).and(done),
             Request::Quit {} => {
                 let mut all = self.lock();
                 if all.threads.is_empty() {
@@ -465,7 +546,8 @@ impl Engine {
             }
         };
         drop(all);
-        let answer = self.prepare(thread, chat, folder, &mut held).and_then(|from| {
+        let answer = self.prepare(thread, chat, folder, &mut held).and_then(|mut from| {
+            self.join_notes(thread, folder, &mut from);
             let new = from.chat.filter(|_| from.new);
             let started = self.launch(thread, folder, from, model, &mut held);
             if started.is_err() {
@@ -480,6 +562,26 @@ impl Engine {
         // Empty if the thread has them now.
         self.lock().close_chats(held);
         answer
+    }
+
+    /// The chat takes part in the notes of its folder. It can go on without them. The person is told.
+    fn join_notes(&self, thread: u64, folder: &str, from: &mut From) {
+        let past = match from.chat.filter(|_| !from.new) {
+            None => Ok(vec![]),
+            Some(c) => self.history.ask(move |h| h.threads_of(ChatId(c))),
+        };
+        let joined = past.and_then(|all| {
+            if self.tools.is_none() {
+                return Err("The tools for it could not be set up.".into());
+            }
+            let threads: Vec<_> = all.into_iter().filter(|t| *t != thread).collect();
+            let first = threads.first().copied().unwrap_or(thread);
+            self.notes.begin(folder, Past { first, threads, forgotten: from.tell.is_some() })
+        });
+        match joined {
+            Ok((chat, notes)) => (from.member, from.notes) = (Some(chat), notes),
+            Err(e) => from.alone = Some(format!("This chat has no part in the project's notes. {e}")),
+        }
     }
 
     /// Finds out how to continue the chat, and starts saving.
@@ -601,6 +703,7 @@ impl Engine {
             chat: from.chat,
             resume: from.resume.as_deref().map(text::line),
             findings: agreed.findings,
+            notes: from.member.is_some(),
         };
         let (updates, from_claude) = channel();
         // One argument, so a name that starts with a dash cannot become an option.
@@ -611,6 +714,7 @@ impl Engine {
             path,
             resume: from.resume.clone(),
             extra,
+            tools: self.tools.clone().filter(|_| from.member.is_some()),
         };
         let session = record.add_for_sure(Entry::Event(&started)).and_then(|()| {
             let me = Arc::clone(self);
@@ -638,6 +742,8 @@ impl Engine {
             ending: false,
             session_id: None,
             chats: std::mem::take(held),
+            member: from.member,
+            notes: from.notes,
             ready: false,
             working: false,
             cards: vec![],
@@ -649,24 +755,43 @@ impl Engine {
         if from.chat.is_none() {
             all.emit(thread, Event::Notice { text: "This chat is not being saved.".into() });
         }
+        if let Some(text) = from.alone {
+            all.emit(thread, Event::Notice { text });
+        }
         if let Some(words) = from.tell {
             // Not `Said`, because the person did not say it.
-            if let Some(t) = all.threads.get_mut(&thread) {
-                t.working = t.session.say(&words);
-            }
+            self.speak(&mut all, thread, &words);
             let text = "This chat could not be reopened, so Claude was given its saved text.".into();
             all.emit(thread, Event::Notice { text });
         }
         Ok(Reply::Started { thread, chat: from.chat })
     }
 
+    /// Says this to `claude`, with whatever is new in the project's notes. Returns false if it is too late.
+    fn speak(&self, all: &mut All, thread: u64, text: &str) -> bool {
+        let Some(t) = all.threads.get_mut(&thread) else { return false };
+        // `claude` carries out a command such as "/clear" without reading what is in front of it.
+        let notes = if text.trim_start().starts_with('/') { None } else { t.notes.take() };
+        if !t.session.say_after(notes.as_ref().map(|n| n.text.as_str()), text) {
+            return false;
+        }
+        t.working = true;
+        if let (Some(n), Some(chat)) = (notes, t.member) {
+            // Only the numbers, so that a note the person deletes is not kept here.
+            all.emit(thread, Event::Notes { notes: n.numbers() });
+            self.notes.delivered(chat, n);
+        }
+        true
+    }
+
     fn say(&self, thread: u64, text: String) -> Result<(), String> {
         let mut all = self.lock();
-        let t = all.running(thread)?;
-        if !t.session.say(&text) {
+        all.running(thread)?;
+        if !self.speak(&mut all, thread, &text) {
             return Err(NOT_RUNNING.into());
         }
-        (t.working, t.used) = (true, true);
+        let t = all.running(thread)?;
+        t.used = true;
         let folder = t.folder.clone();
         all.desk(&folder).decide(project::Event::UserSpoke);
         all.emit(thread, Event::Said { text });
@@ -739,6 +864,7 @@ impl Engine {
     fn update(&self, thread: u64, u: Update) {
         let mut all = self.lock();
         let Some(t) = all.threads.get_mut(&thread) else { return };
+        let mut cleared = false;
         let event = match u {
             Update::Ready => {
                 t.ready = true;
@@ -754,6 +880,7 @@ impl Engine {
                 let before = t.session_id.replace(session.clone());
                 if before.as_ref().is_some_and(|b| *b != session) {
                     // This is what "/clear" does.
+                    cleared = true;
                     all.emit(thread, Event::ContextLost {});
                 }
                 if let Some(c) = chat {
@@ -769,9 +896,21 @@ impl Engine {
                 t.working = true;
                 Event::Text { text }
             }
-            Update::Tool { call, tool, details } => {
+            Update::Tool { call, tool, details, input } => {
                 t.working = true;
+                if let Some(chat) = t.member.filter(|_| !self.tools.as_ref().is_some_and(|o| o.has(&tool))) {
+                    self.notes.used(chat, tool.clone(), input);
+                }
                 Event::Tool { call, tool, details }
+            }
+            Update::Asked { ask, tool, input } => {
+                match t.member {
+                    Some(chat) => self.notes.answer(thread, ask, chat, tool, input),
+                    None => {
+                        let _ = t.session.reply(ask, "This tool is not available.", true);
+                    }
+                }
+                return;
             }
             Update::ToolDone { call, ok, result } => Event::ToolDone { call, ok, result },
             Update::Compacted => Event::ContextLost {},
@@ -794,10 +933,19 @@ impl Engine {
             Update::Unknown(what) => Event::Unknown { what },
             Update::Complaint(text) => Event::Complaint { text },
             Update::Ended { code } => {
+                // It may have ended before it read the last message.
+                if let Some(chat) = t.member.filter(|_| t.working) {
+                    self.notes.forgotten(chat);
+                }
                 all.ended(thread, code);
                 return;
             }
         };
+        if event == (Event::ContextLost {}) || cleared {
+            if let Some(chat) = all.threads.get(&thread).and_then(|t| t.member) {
+                self.notes.forgotten(chat);
+            }
+        }
         all.emit(thread, event);
     }
 }
@@ -854,6 +1002,11 @@ struct From {
     resume: Option<String>,
     /// Said to `claude` first, when there is nothing to resume.
     tell: Option<String>,
+    /// Its name in the project's notes, and what to tell it first.
+    member: Option<proven_memory::Chat>,
+    notes: Option<proven_memory::Update>,
+    /// Why it has no part in them.
+    alone: Option<String>,
 }
 
 fn chat_name(chat: u64) -> String {

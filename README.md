@@ -17,7 +17,7 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 | --- | --- | --- |
 | `crates/core` | Makes every decision that lets Claude act | Proven in Lean for every possible sequence of events |
 | `crates/harness` | Starts `claude`, reads its messages, finds and checks programs and folders | Tests against a misbehaving stand-in and the real `claude`, on Windows and Linux |
-| `crates/engine` | The background process: runs several sessions at once, outlives the window, hosts the chat history, keeps the activity record | Tests with several windows, killed processes and a misbehaving `claude`, on Windows and Linux |
+| `crates/engine` | The background process: runs several sessions at once, outlives the window, hosts the chat history and the shared notes, keeps the activity record | Tests with several windows, killed processes and a misbehaving `claude`, on Windows and Linux |
 | `crates/link` | The connection between a window and the background process, and every message they exchange | The same tests |
 | `crates/window` | What you see. It reports what you press and never decides anything | Tests of everything it shows and asks for, and a run through the real window on Windows |
 | `crates/history` | Saves, searches, reopens and deletes chats | When a chat may be added to or deleted is proven in the core. The rest, such as removing every file, is tested, also with the real `claude`, on Windows and Linux |
@@ -34,7 +34,7 @@ These checks stop scripts and accidents, not a determined attack: a program you 
 
 Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
 
-Shared notes: a note waits for you if its chat has read the web or a connected tool. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. This stops accidents, not a command built to get past it. The mark belongs to one chat: if that chat writes web text to a file and another chat reads the file, the other chat is not marked. Text that looks like a password or key is refused, but no such check finds every secret.
+Shared notes: Claude may save and read them without asking, through two tools that the app carries itself. Every other tool goes through `claude`'s usual questions. A note waits for you if its chat has read the web or a connected tool. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. This stops accidents, not a command built to get past it. A chat that once ran while the notes were not available counts too, because nobody noticed what it read. The mark belongs to one chat: if that chat writes web text to a file and another chat reads the file, the other chat is not marked. Text that looks like a password or key is refused, but no such check finds every secret.
 
 ## Checks
 

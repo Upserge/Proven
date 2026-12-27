@@ -2,6 +2,7 @@
 //! Runs when `CLAUDE_BIN` names the program: `CLAUDE_BIN=/path/claude cargo test --test real -- --ignored`.
 use proven_core::project::{self, Action, Event, StartPermit};
 use proven_harness::session::{Options, Session, Update};
+use proven_link::{Message, Reply, Request};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
@@ -51,6 +52,7 @@ fn start(program: &Path, folder: &Path, resume: Option<String>) -> (Session, Rec
         path: std::env::var_os("PATH").unwrap(),
         resume,
         extra: vec![],
+        tools: None,
     };
     let s = Session::start(permit(), &o, tx).unwrap();
     assert_eq!(next(&rx), Update::Ready);
@@ -109,5 +111,110 @@ fn full_conversation() {
     assert_eq!(resumed, id, "the same session continues");
     s.close();
     while !matches!(next(&rx), Update::Ended { .. }) {}
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn ask(s: &proven_link::Sender, r: &mut proven_link::Receiver, what: Request) -> Reply {
+    let id = s.send(what).unwrap();
+    loop {
+        if let Some(Message::Answer { id: i, result }) = r.receive().unwrap() {
+            if i == id {
+                return result.unwrap();
+            }
+        }
+    }
+}
+
+/// Says something to a thread of the background process and returns what `claude` answers.
+fn talk(s: &proven_link::Sender, r: &mut proven_link::Receiver, thread: u64, text: &str) -> String {
+    s.send(Request::Say { thread, text: text.into() }).unwrap();
+    let mut reply = String::new();
+    loop {
+        match r.receive().unwrap().unwrap() {
+            Message::Event { thread: t, event, .. } if t == thread => {
+                println!("{event:?}");
+                match event {
+                    proven_link::Event::Text { text } => reply.push_str(&text),
+                    proven_link::Event::ToolDone { result, .. } => reply.push_str(&result),
+                    proven_link::Event::Card(c) => panic!("nothing here should need asking: {c:?}"),
+                    proven_link::Event::TurnEnded { .. } => return reply,
+                    proven_link::Event::Ended { code } => panic!("claude ended early: {code:?}"),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Ended even if the test fails, so that nothing is left running.
+struct Engine(std::process::Child);
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Two chats share a note through the real `claude`, and one of them goes on after it was closed.
+#[test]
+#[ignore = "needs CLAUDE_BIN"]
+fn chats_share_notes_and_go_on_later() {
+    let program = std::env::var("CLAUDE_BIN").expect("set CLAUDE_BIN");
+    let root = std::env::temp_dir().join(format!("proven-real-engine-{}", std::process::id()));
+    let (home, work, app) = (root.join("home"), root.join("work with space"), root.join("app data"));
+    for f in [&home, &work, &app] {
+        std::fs::create_dir_all(f).unwrap();
+    }
+    let api = testkit::Api::start();
+    // Only what is needed, so a real account can never be used.
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_test-engine"));
+    c.env_clear();
+    for k in ["PATH", "SystemRoot", "SystemDrive", "ComSpec", "PATHEXT", "TEMP", "TMP", "TMPDIR", "windir"] {
+        if let Some(v) = std::env::var_os(k) {
+            c.env(k, v);
+        }
+    }
+    c.env("HOME", &home).env("USERPROFILE", &home).env("PROVEN_HOME", &app);
+    c.env("APPDATA", home.join("roaming")).env("LOCALAPPDATA", home.join("local"));
+    c.env("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{}", api.port));
+    c.env("ANTHROPIC_API_KEY", "dummy-not-real").env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+    let _engine = Engine(c.stdin(std::process::Stdio::null()).spawn().unwrap());
+    let until = Instant::now() + Duration::from_secs(30);
+    let (s, mut r) = loop {
+        match proven_link::connect(&app) {
+            Ok((s, r, _)) => break (s, r),
+            Err(e) => assert!(Instant::now() < until, "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let look = Request::Look { folder: work.to_str().unwrap().into(), program: Some(program) };
+    let Reply::Look(l) = ask(&s, &mut r, look) else { panic!("no look") };
+    let folder = l.folder.clone();
+    ask(&s, &mut r, Request::Trust { folder: l.folder, seen: l.seen });
+    let start = |r: &mut _, chat| {
+        let what = Request::Start { folder: folder.clone(), chat, model: None };
+        let Reply::Started { thread, chat } = ask(&s, r, what) else { panic!("not started") };
+        (thread, chat)
+    };
+    let (a, chat) = start(&mut r, None);
+    let (b, _) = start(&mut r, None);
+    talk(&s, &mut r, b, "DO {}");
+
+    let remember = r#"DO {"call": ["mcp__proven-memory__remember", {"fact": "Port 5000 is taken."}]}"#;
+    let said = talk(&s, &mut r, a, remember);
+    assert!(said.contains("Saved as note 1.") && said.contains("Other chats"), "{said}");
+    assert_eq!(talk(&s, &mut r, b, r#"DO {"find": "Port 5000 is taken."}"#), "found");
+
+    // The chat goes on after it was closed, and still knows what was said.
+    talk(&s, &mut r, a, "DO {} the purple elephant");
+    ask(&s, &mut r, Request::Close { thread: a });
+    while !matches!(r.receive().unwrap().unwrap(),
+        Message::Event { thread, event: proven_link::Event::Ended { .. }, .. } if thread == a)
+    {}
+    let (again, _) = start(&mut r, chat);
+    assert_eq!(talk(&s, &mut r, again, r#"DO {"find": "purple elephant"}"#), "found");
+    drop(_engine);
     let _ = std::fs::remove_dir_all(&root);
 }

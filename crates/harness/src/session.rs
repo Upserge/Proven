@@ -5,7 +5,7 @@ use crate::protocol::{self, Incoming};
 use crate::text::{exact, line, reveal, short};
 use proven_core::approval::{self, Action, Approval, Event, Gate};
 use proven_core::project::StartPermit;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -32,6 +32,55 @@ pub struct Options {
     /// A session ID to continue.
     pub resume: Option<String>,
     pub extra: Vec<String>,
+    /// Tools of this app's own. `claude` may use them without asking.
+    pub tools: Option<Arc<Tools>>,
+}
+
+pub struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    /// JSON Schema
+    pub input: Value,
+}
+
+/// Tools that `claude` calls through its own connection to this app, so that no other program is needed.
+pub struct Tools {
+    server: &'static str,
+    list: Vec<Tool>,
+    /// A file, because quotes in an argument may not survive the script that starts an npm `claude`.
+    config: PathBuf,
+}
+
+impl Tools {
+    /// Writes a small file to `config`, which must be in a private folder. Neither the server's name nor
+    /// a tool's may have a comma or a space.
+    pub fn new(server: &'static str, list: Vec<Tool>, config: PathBuf) -> io::Result<Self> {
+        std::fs::write(&config, protocol::server_config(server).to_string())?;
+        Ok(Self { server, list, config })
+    }
+
+    /// Is this, as `claude` names it, one of these tools?
+    pub fn has(&self, tool: &str) -> bool {
+        let name = tool.strip_prefix("mcp__").and_then(|t| t.strip_prefix(self.server)?.strip_prefix("__"));
+        name.is_some_and(|n| self.list.iter().any(|t| t.name == n))
+    }
+
+    fn args(&self) -> [std::ffi::OsString; 2] {
+        // One argument each, because both options take everything up to the next one.
+        let mut config = std::ffi::OsString::from("--mcp-config=");
+        config.push(&self.config);
+        let names: Vec<_> = self.list.iter().map(|t| format!("mcp__{}__{}", self.server, t.name)).collect();
+        [config, format!("--allowedTools={}", names.join(",")).into()]
+    }
+
+    fn describe(&self) -> Value {
+        let one = |t: &Tool| {
+            // Without the last part, newer versions hide the tool until `claude` searches for it.
+            json!({"name":t.name,"description":t.description,"inputSchema":t.input,
+                "_meta":{"anthropic/alwaysLoad":true}})
+        };
+        json!({"tools": self.list.iter().map(one).collect::<Vec<_>>()})
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +111,15 @@ pub enum Update {
         call: String,
         tool: String,
         details: String,
+        /// Exactly as `claude` sent it. Not safe to show.
+        input: Value,
+    },
+    /// `claude` calls one of our own tools and waits for `Session::reply`.
+    Asked {
+        ask: u64,
+        /// The name in `Options::tools`.
+        tool: &'static str,
+        input: Value,
     },
     ToolDone {
         call: String,
@@ -91,6 +149,13 @@ struct Card {
     input: Map<String, Value>,
 }
 
+/// A call of one of our own tools that waits for its answer.
+struct Asked {
+    ask: u64,
+    request: String,
+    id: Value,
+}
+
 struct State {
     /// `None` only while a decision is being made. If that were ever interrupted, every later
     /// decision comes out as "nothing allowed".
@@ -99,11 +164,14 @@ struct State {
     ids: HashMap<String, u64>,
     next_card: u64,
     cards: HashMap<u64, Card>,
+    next_ask: u64,
+    asked: Vec<Asked>,
     /// Lines for `claude`. `None` once closed.
     out: Option<Sender<String>>,
 }
 
 struct Shared {
+    tools: Option<Arc<Tools>>,
     state: Mutex<State>,
     family: Mutex<Family>,
     updates: Sender<Update>,
@@ -187,16 +255,15 @@ impl Shared {
                 let id = s.number(&request);
                 s.decide(Event::Cancel { id });
                 let gone = s.drop_cards(Some(id));
+                s.asked.retain(|a| a.request != request);
                 drop(s);
                 gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
             }
-            Incoming::OtherRequest { request, kind } => {
-                let mut s = lock(&self.state);
-                s.decide(Event::Unknown);
-                s.send(&protocol::unsupported(&request, &kind));
-                drop(s);
-                self.tell(Update::Unknown(line(&kind)));
-            }
+            Incoming::ServerMessage { request, server, message } => match &self.tools {
+                Some(t) if t.server == server => self.serve(t, request, message),
+                _ => self.refuse(&request, "mcp_message"),
+            },
+            Incoming::OtherRequest { request, kind } => self.refuse(&request, &kind),
             Incoming::Response { request, ok } if request == HELLO => {
                 self.tell(if ok { Update::Ready } else { Update::HandshakeFailed });
             }
@@ -205,7 +272,8 @@ impl Shared {
             Incoming::Tools(calls) => {
                 for c in calls {
                     let details = pretty(&c.input);
-                    self.tell(Update::Tool { call: line(&c.call), tool: line(&c.tool), details });
+                    let (call, tool) = (line(&c.call), line(&c.tool));
+                    self.tell(Update::Tool { call, tool, details, input: c.input });
                 }
             }
             Incoming::ToolsDone(done) => {
@@ -224,6 +292,50 @@ impl Shared {
             }
             Incoming::Response { .. } | Incoming::Other(_) => {}
         }
+    }
+
+    fn refuse(&self, request: &str, kind: &str) {
+        let mut s = lock(&self.state);
+        s.decide(Event::Unknown);
+        s.send(&protocol::unsupported(request, kind));
+        drop(s);
+        self.tell(Update::Unknown(line(kind)));
+    }
+
+    /// A message to our own tool server.
+    fn serve(&self, tools: &Tools, request: String, message: Value) {
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let params = message.get("params").unwrap_or(&Value::Null);
+        let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+        let answer = match method {
+            "initialize" => {
+                json!({"protocolVersion":params.get("protocolVersion"),"capabilities":{"tools":{}},
+                    "serverInfo":{"name":tools.server,"version":env!("CARGO_PKG_VERSION")}})
+            }
+            "tools/list" => tools.describe(),
+            "tools/call" => {
+                let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+                match tools.list.iter().find(|t| t.name == name) {
+                    Some(t) => {
+                        let input = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                        let mut s = lock(&self.state);
+                        s.next_ask += 1;
+                        let ask = s.next_ask;
+                        s.asked.push(Asked { ask, request, id });
+                        drop(s);
+                        return self.tell(Update::Asked { ask, tool: t.name, input });
+                    }
+                    None => protocol::tool_result("There is no such tool.", true),
+                }
+            }
+            "ping" => json!({}),
+            m if m.starts_with("notifications/") => json!({}),
+            _ => {
+                lock(&self.state).send(&protocol::server_error(&request, &id));
+                return self.tell(Update::Unknown(line(method)));
+            }
+        };
+        lock(&self.state).send(&protocol::server_result(&request, &id, answer));
     }
 
     /// Waits up to two seconds. The family is free in between, so that `end` and `owns` never wait.
@@ -263,6 +375,9 @@ impl Session {
             // One argument, so an ID that starts with a dash cannot become an option.
             cmd.arg(format!("--resume={id}"));
         }
+        if let Some(tools) = &o.tools {
+            cmd.args(tools.args());
+        }
         cmd.args(&o.extra).current_dir(&o.folder);
         let path = locate::safe_path(&o.path);
         cmd.env("PATH", path.ok_or_else(|| io::Error::other("no safe folder on the search path (PATH)"))?);
@@ -300,11 +415,14 @@ impl Session {
         })?;
 
         let shared = Arc::new(Shared {
+            tools: o.tools.clone(),
             state: Mutex::new(State {
                 gate: Some(approval::new()),
                 ids: HashMap::new(),
                 next_card: 0,
                 cards: HashMap::new(),
+                next_ask: 0,
+                asked: Vec::new(),
                 out: Some(out),
             }),
             family: Mutex::new(family),
@@ -355,7 +473,20 @@ impl Session {
 
     /// Returns false if it is too late to say anything.
     pub fn say(&self, text: &str) -> bool {
-        lock(&self.shared.state).send(&protocol::user(text))
+        self.say_after(None, text)
+    }
+
+    /// The same, with something from this app in front of the person's words.
+    pub fn say_after(&self, before: Option<&str>, text: &str) -> bool {
+        lock(&self.shared.state).send(&protocol::user(before, text))
+    }
+
+    /// Answers `Update::Asked`. Returns false if `claude` no longer waits for it.
+    pub fn reply(&self, ask: u64, text: &str, failed: bool) -> bool {
+        let mut s = lock(&self.shared.state);
+        let Some(at) = s.asked.iter().position(|a| a.ask == ask) else { return false };
+        let a = s.asked.remove(at);
+        s.send(&protocol::server_result(&a.request, &a.id, protocol::tool_result(text, failed)))
     }
 
     /// The person pressed Allow on this card. Returns false if the card was no longer valid.

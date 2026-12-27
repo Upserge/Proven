@@ -466,6 +466,13 @@ impl History {
         Ok(id.map(|id| ChatId(id as u64)))
     }
 
+    /// Every thread that ran this chat, oldest first.
+    pub fn threads_of(&self, id: ChatId) -> Result<Vec<u64>> {
+        let mut q = self.db.prepare("SELECT id FROM threads WHERE chat = ? ORDER BY id")?;
+        let all = q.query_map([id.0 as i64], |r| Ok(r.get::<_, i64>(0)? as u64))?;
+        Ok(all.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The newest entries of a chat older than `before`, in the order they happened.
     pub fn entries(&self, id: ChatId, before: Option<u64>, most: u32) -> Result<Vec<Entry>> {
         let mut q = self.db.prepare(

@@ -3348,6 +3348,7 @@ dependencies = [
  "proven-harness",
  "proven-history",
  "proven-link",
+ "proven-memory",
  "serde",
  "serde_json",
 ]

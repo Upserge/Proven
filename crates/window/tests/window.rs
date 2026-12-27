@@ -252,6 +252,7 @@ fn a_chat_that_ended_continues_the_same_saved_chat() {
             chat: Some(70),
             resume: None,
             findings: vec![],
+            notes: false,
         },
     );
     t.event(8, Event::Complaint { text: "slow".into() });
@@ -390,6 +391,7 @@ fn opening_the_window_again_shows_the_same_chats() {
         chat: Some(70),
         resume: None,
         findings: vec![],
+        notes: false,
     };
     let mut t = Test::new();
     t.event(7, start());
@@ -464,6 +466,7 @@ fn a_chat_that_ends_before_its_start_is_answered_can_go_on() {
         chat: Some(70),
         resume: None,
         findings: vec![],
+        notes: false,
     };
     let mut t = Test::new();
     // Once, and once more after that.
@@ -652,6 +655,7 @@ fn a_saved_chat_is_listed_opened_and_continued() {
         chat: Some(3),
         resume: None,
         findings: vec![],
+        notes: false,
     };
     t.event(9, started);
     t.event(9, Event::Said { text: "more".into() });
@@ -773,6 +777,7 @@ fn started(chat: u64) -> Event {
         chat: Some(chat),
         resume: None,
         findings: vec![],
+        notes: false,
     }
 }
 

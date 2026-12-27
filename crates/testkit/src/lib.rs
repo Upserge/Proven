@@ -58,7 +58,8 @@ fn serve(s: TcpStream) -> std::io::Result<()> {
 }
 
 /// The newest text starting with `DO ` says what the "model" does: `DO {"write": "path"}` or
-/// `DO {"slow": true}`. After the tool has answered, or for other text, it says "ok".
+/// `DO {"slow": true}`, `DO {"call": ["tool", {}]}`, or `DO {"find": "words"}` to hear whether the whole
+/// conversation so far has these words. After the tool has answered, or for other text, it says "ok".
 fn reply(o: &mut TcpStream, body: &Value) -> std::io::Result<()> {
     let mut blocks = vec![];
     for m in body["messages"].as_array().into_iter().flatten() {
@@ -83,18 +84,30 @@ fn reply(o: &mut TcpStream, body: &Value) -> std::io::Result<()> {
         json!({"type":"message_start","message":{"id":message,"type":"message","role":"assistant","model":body["model"],
         "content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}),
     )?;
-    let tool = order["write"].as_str().filter(|_| !answered);
-    if let Some(path) = tool {
+    let write = order["write"].as_str().map(|p| ("Write", json!({"file_path":p,"content":"hi\n"})));
+    let call = order["call"][0].as_str().map(|t| (t, order["call"][1].clone()));
+    let tool = write.or(call).filter(|_| !answered);
+    let found = order["find"].as_str().map(|words| {
+        let here = |b: &Value| b["text"].as_str().is_some_and(|t| t.contains(words));
+        if blocks[..at.unwrap_or(0)].iter().any(here) {
+            "found"
+        } else {
+            "missing"
+        }
+    });
+    if let Some((name, input)) = &tool {
         ev(
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":id,"name":"Write","input":{}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":id,"name":name,"input":{}}}),
         )?;
-        let input = json!({"file_path":path,"content":"hi\n"}).to_string();
+        let input = input.to_string();
         ev(
             json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input}}),
         )?;
     } else {
         ev(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}))?;
-        ev(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}))?;
+        ev(
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":found.unwrap_or("ok")}}),
+        )?;
         for _ in 0..if order["slow"] == true { 300 } else { 0 } {
             std::thread::sleep(Duration::from_millis(100));
             ev(json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" tick"}}))?;

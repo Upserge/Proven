@@ -65,20 +65,20 @@ function Click($text) {
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 300
 }
-function Type($text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300 }
+function Keys($text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300 }
 
 try {
   Open-Window
-  Click 'Folder'; Type $project
-  Click 'Message'; Type 'Why does export fail?'; Shot '1-new'
-  Type '{ENTER}'
+  Click 'Folder'; Keys $project
+  Click 'Message'; Keys 'Why does export fail?'; Shot '1-new'
+  Keys '{ENTER}'
   Find '*echo from the project*' | Out-Null; Shot '2-trust'
   Click 'Trust and start'
   Find 'Allow' | Out-Null; Shot '3-card'
   Find '*cargo test export*' | Out-Null
   Click 'Allow'
   Find 'All 12 tests pass now.' | Out-Null; Shot '4-allowed'
-  Type 'A long one please{ENTER}'
+  Keys 'A long one please{ENTER}'
   Find '*Paragraph 60*' | Out-Null; Shot '5-long'
 
   # The chat outlives the window.

@@ -16,9 +16,13 @@ const EARLIER: &str = "The earlier part of this chat is not shown yet.";
 const RUNNING: &str = "This chat was already running. What came before is not shown.";
 const MISSED: &str = "Some of what happened here is not shown, because this window fell behind.";
 const UNSURE: &str = "It is not known whether this chat was deleted, because the connection was lost.";
+const RESTARTED: &str = "Claude goes on here with the model you chose.";
 const LOST: &str = "Part of this chat is missing here. The chat no longer exists, so it cannot be shown.";
 /// More chats than this are only found by searching.
 const LISTED: u32 = 2000;
+
+/// What `claude` calls the model that it chooses by itself.
+pub const USUAL: &str = "default";
 
 /// What the chat history says about a chat that it does not have.
 pub const GONE: &str = "This chat no longer exists.";
@@ -54,6 +58,8 @@ pub struct Chat {
     /// The thread it runs in or last ran in.
     latest: Option<u64>,
     pub folder: String,
+    /// The person chose the folder.
+    chosen: bool,
     /// Its number in the chat history, by which it can go on after it ended.
     pub saved: Option<u64>,
     /// What the chat history calls it.
@@ -79,6 +85,12 @@ pub struct Chat {
     pub draft: String,
     /// Goes up when the draft changes in another way than by typing, so that the box takes it over.
     pub given_back: u64,
+    /// The model that the person chose for it, by the name `claude` knows it by.
+    pub model: Option<String>,
+    /// It began here without one, so `claude` chose.
+    pub usual: bool,
+    /// It is ending to go on with another model. What the person says until then waits in `first`.
+    restarting: bool,
     /// The last reply is finished, so the next text begins a new one.
     over: bool,
     /// Claude is told about shared notes with the next message.
@@ -119,6 +131,10 @@ impl Chat {
     /// A thread that another window started runs it.
     fn join(&mut self, thread: u64) {
         (self.thread, self.latest, self.status) = (Some(thread), Some(thread), Status::Starting);
+        if !self.starting {
+            // The other window chose the model, and does not say which.
+            (self.model, self.usual) = (None, false);
+        }
         if self.loaded != Loaded::Yes && self.items.is_empty() {
             self.note(EARLIER);
         }
@@ -177,6 +193,8 @@ pub enum Why {
     Delete(u64),
     /// Ending a thread to delete its chat.
     End(u64),
+    /// Ending a thread so that its chat goes on with another model.
+    Restart(u64),
     /// Something on the page with shared notes.
     Notes(notes::Why),
     Other,
@@ -187,6 +205,8 @@ pub struct Model {
     pub chats: Vec<Chat>,
     pub selected: Option<u64>,
     pub trusted: Vec<String>,
+    /// The model for new chats.
+    pub model: Option<String>,
     /// "Stop everything" is in force.
     pub stopped: bool,
     /// Since when "Resume" is there.
@@ -336,6 +356,7 @@ impl Model {
             thread,
             latest: thread,
             folder,
+            chosen: false,
             saved: None,
             name: String::new(),
             loaded: Loaded::Yes,
@@ -351,6 +372,9 @@ impl Model {
             seen: now,
             draft: String::new(),
             given_back: 0,
+            model: None,
+            usual: false,
+            restarting: false,
             over: false,
             told: false,
             first: None,
@@ -363,17 +387,45 @@ impl Model {
 
     // What the person does.
 
-    /// Opens an empty chat, or the one that is already there.
+    /// Opens an empty chat, or the one that is already there. It begins in the folder that was used last,
+    /// unless the person chose one.
     pub fn new_chat(&mut self, now: Instant) {
-        let empty = self.chats.iter().find(|c| c.fresh());
         self.notes.close();
-        self.selected = Some(match empty.map(|c| c.id) {
-            Some(id) => id,
-            None => {
-                let folder = self.chat().map(|c| c.folder.clone()).unwrap_or_default();
-                self.add(folder, None, now)
+        self.deleting = None;
+        if self.chat().is_some_and(Chat::fresh) {
+            return;
+        }
+        let last = self.chat().or_else(|| self.chats.iter().rev().find(|c| !c.fresh()));
+        let folder = last.map(|c| c.folder.clone()).unwrap_or_default();
+        let id = match self.chats.iter_mut().find(|c| c.fresh()) {
+            Some(c) => {
+                if !c.chosen {
+                    c.folder = folder;
+                }
+                c.id
             }
-        });
+            None => {
+                let id = self.add(folder, None, now);
+                let model = self.model.clone();
+                if let Some(c) = self.get(id) {
+                    c.model = model;
+                }
+                id
+            }
+        };
+        self.selected = Some(id);
+    }
+
+    /// Goes to the chat that many places further in this list, and around at its ends.
+    pub fn step(&mut self, by: i32, list: &[u64], now: Instant) {
+        let at = list.iter().position(|id| Some(*id) == self.selected);
+        let next = match at {
+            Some(at) => (at as i64 + i64::from(by)).rem_euclid(list.len() as i64) as usize,
+            None => 0,
+        };
+        if let Some(id) = list.get(next) {
+            self.select(*id, now);
+        }
     }
 
     pub fn select(&mut self, id: u64, now: Instant) {
@@ -529,6 +581,41 @@ impl Model {
     pub fn folder(&mut self, id: u64, folder: &str) {
         if let Some(c) = self.get(id).filter(|c| c.fresh()) {
             folder.clone_into(&mut c.folder);
+            c.chosen = !folder.trim().is_empty();
+        }
+    }
+
+    /// Can the model of the selected chat be chosen now? One that runs has to end first, so Claude may not
+    /// be busy in it, and it must be saved to go on.
+    pub fn may_choose_model(&self) -> bool {
+        self.chat().is_some_and(|c| {
+            let idle = c.saved.is_some() && c.status == Status::Idle && c.cards.is_empty() && self.connected;
+            !c.starting && !c.doomed && (c.thread.is_none() || idle)
+        })
+    }
+
+    /// Chooses the model of the selected chat.
+    pub fn choose_model(&mut self, name: &str) {
+        if !self.may_choose_model() {
+            return;
+        }
+        let Some(c) = self.selected.and_then(|id| self.get(id)) else { return };
+        // Without a model, the person's own settings count too. A chat that goes on would keep its old one.
+        let model = Some(name.to_owned()).filter(|n| n != USUAL || !c.fresh());
+        if c.model == model || (name == USUAL && c.usual && c.model.is_none()) {
+            return;
+        }
+        c.model.clone_from(&model);
+        let id = c.id;
+        match c.thread {
+            // Its thread is ended already.
+            Some(_) if c.restarting => {}
+            Some(thread) => {
+                c.restarting = true;
+                self.out.push((Request::End { thread }, Why::Restart(id)));
+            }
+            None if c.fresh() => self.model = model,
+            None => {}
         }
     }
 
@@ -541,7 +628,13 @@ impl Model {
         }
         let Some(c) = self.selected.and_then(|id| self.get(id)) else { return false };
         let id = c.id;
-        if let Some(thread) = c.thread.filter(|_| !c.doomed) {
+        if c.restarting && !c.starting && !c.doomed {
+            c.first = Some(text.to_owned());
+            c.draft.clear();
+            c.starting = true;
+            return true;
+        }
+        if let Some(thread) = c.thread.filter(|_| !c.doomed && !c.restarting) {
             c.draft.clear();
             let request = Request::Say { thread, text: text.to_owned() };
             self.out.push((request, Why::Say(id, text.to_owned())));
@@ -561,11 +654,17 @@ impl Model {
         }
         c.first = Some(text.to_owned());
         c.draft.clear();
+        self.go_on(id);
+        true
+    }
+
+    /// Starts the chat, if the person has said something for it.
+    fn go_on(&mut self, id: u64) {
+        let Some(c) = self.get(id).filter(|c| c.first.is_some() && !c.doomed) else { return };
         c.starting = true;
         c.look = None;
         let folder = c.folder.trim().to_owned();
         self.out.push((Request::Look { folder, program: None }, Why::Look(id)));
-        true
     }
 
     /// Has the question about trust been on the screen long enough to be meant?
@@ -760,6 +859,12 @@ impl Model {
             }
             (Why::Chats(skip), Reply::Chats(chats)) => {
                 let more = chats.len() as u32 >= PAGE && skip + PAGE < LISTED;
+                // A new chat begins in the folder that was used last, unless the person chose one.
+                let last = chats.first().filter(|_| skip == 0).map(|c| c.folder.clone());
+                let empty = self.chats.iter_mut().find(|c| c.fresh() && c.folder.is_empty());
+                if let (Some(c), Some(last)) = (empty, last) {
+                    c.folder = last;
+                }
                 for c in chats {
                     self.list(c, now);
                 }
@@ -894,11 +999,12 @@ impl Model {
 
     fn start(&mut self, id: u64) {
         let Some(c) = self.get(id) else { return };
-        let (folder, chat) = (c.folder.clone(), c.saved);
+        let (folder, chat, model) = (c.folder.clone(), c.saved, c.model.clone());
+        c.usual |= chat.is_none() && model.is_none();
         if chat.is_none() && !c.items.is_empty() {
             c.note("This chat is not saved, so Claude does not know what is above.");
         }
-        self.out.push((Request::Start { folder, chat, model: None }, Why::Start(id)));
+        self.out.push((Request::Start { folder, chat, model }, Why::Start(id)));
     }
 
     fn started(&mut self, id: u64, thread: u64, now: Instant) {
@@ -942,7 +1048,14 @@ impl Model {
         }
         match why {
             // It has already ended by itself, and the deletion goes on.
-            Why::End(id) if self.get(id).is_none_or(|c| c.thread.is_none()) => return,
+            Why::End(id) | Why::Restart(id) if self.get(id).is_none_or(|c| c.thread.is_none()) => return,
+            Why::Restart(id) => {
+                if let Some(c) = self.get(id) {
+                    // It may go on as it was.
+                    (c.restarting, c.model, c.usual) = (false, None, false);
+                }
+                self.give_back(id);
+            }
             Why::Look(id) | Why::Trust(id) | Why::Start(id) => self.give_back(id),
             Why::Say(id, text) => {
                 if let Some(c) = self.get(id) {
@@ -1080,7 +1193,9 @@ impl Model {
             Event::Notes { .. } => c.told = true,
             Event::Ended { code } => {
                 c.stopped();
+                let again = std::mem::take(&mut c.restarting);
                 match code {
+                    _ if again => c.note(RESTARTED),
                     Some(0) => c.note("Claude has ended. Say something to continue."),
                     Some(code) => {
                         c.note(format!("Claude ended with code {code}. Say something to continue."))
@@ -1089,6 +1204,8 @@ impl Model {
                 }
                 if c.doomed {
                     self.delete_now(id);
+                } else if again {
+                    self.go_on(id);
                 }
             }
         }
@@ -1142,7 +1259,7 @@ impl Model {
         self.trouble = s.trouble;
         self.notes_waiting = s.notes_waiting;
         self.on_notes(Notes::news);
-        let mut ended = Vec::new();
+        let (mut ended, mut again) = (Vec::new(), Vec::new());
         for c in &mut self.chats {
             if c.thread.is_some_and(|t| !s.threads.iter().any(|x| x.thread == t)) {
                 c.version += 1;
@@ -1150,7 +1267,12 @@ impl Model {
                 if c.doomed {
                     ended.push(c.id);
                 }
-                c.note("Claude is no longer running here. Say something to continue.");
+                if std::mem::take(&mut c.restarting) {
+                    again.push(c.id);
+                    c.note(RESTARTED);
+                } else {
+                    c.note("Claude is no longer running here. Say something to continue.");
+                }
             }
         }
         for t in s.threads {
@@ -1195,6 +1317,7 @@ impl Model {
             self.selected = self.chats.last().map(|c| c.id);
         }
         ended.into_iter().for_each(|id| self.delete_now(id));
+        again.into_iter().for_each(|id| self.go_on(id));
         self.load();
     }
 }

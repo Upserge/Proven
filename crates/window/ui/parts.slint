@@ -1,0 +1,397 @@
+import { ScrollView, Palette } from "std-widgets.slint";
+
+struct Colours { page: color, side: color, raised: color, mine: color, code: color, line: color, hover: color, press: color, ink: color, faint: color, accent: color, words: color }
+
+export global Look {
+    // 0: as the computer, 1: light, 2: dark.
+    in property <int> wanted;
+    out property <bool> computer: Palette.color-scheme == ColorScheme.dark;
+    out property <bool> dark: wanted == 0 ? computer : wanted == 2;
+    // Which of the themes is in use.
+    in property <int> theme;
+    out property <[string]> names: ["Sand", "Slate", "Forest", "Plum", "High contrast"];
+    // For each theme: its light and its dark colours. "faint" and "accent" can be read on all of the
+    // backgrounds, and "words" on "accent".
+    out property <[Colours]> all: [
+        { page: #faf9f5, side: #f3f1ea, raised: #ffffff, mine: #ece8dd, code: #f3f0e8, line: #dcd8cc, hover: #e8e4d8, press: #dcd7c9, ink: #1f1e1d, faint: #69665d, accent: #a04623, words: #ffffff },
+        { page: #262624, side: #1f1e1d, raised: #30302e, mine: #141413, code: #1c1b1a, line: #45443f, hover: #3a3936, press: #4a4945, ink: #f0eee6, faint: #b4b1a7, accent: #e59676, words: #1f1e1d },
+        { page: #f8fafc, side: #eff3f7, raised: #ffffff, mine: #e2e8f0, code: #eef2f7, line: #d3dbe5, hover: #e1e8f0, press: #d1dae5, ink: #18212d, faint: #586577, accent: #2563b8, words: #ffffff },
+        { page: #1c2128, side: #161a20, raised: #272e37, mine: #11151a, code: #14181e, line: #3b4450, hover: #2f3742, press: #3e4855, ink: #e6ebf1, faint: #a5b0be, accent: #78aef0, words: #11151a },
+        { page: #f7faf6, side: #ecf3eb, raised: #ffffff, mine: #dfeadd, code: #edf3eb, line: #cfdccc, hover: #dde8da, press: #cbdac8, ink: #1a231b, faint: #56665a, accent: #2c7044, words: #ffffff },
+        { page: #1e2520, side: #181e1a, raised: #29322b, mine: #121713, code: #161b17, line: #3d4940, hover: #313b34, press: #404c43, ink: #e6eee7, faint: #a6b5a9, accent: #74c08c, words: #121713 },
+        { page: #fbf8fb, side: #f4eef4, raised: #ffffff, mine: #ebe1ec, code: #f3edf4, line: #dfd3e0, hover: #eadfeb, press: #dccedd, ink: #251c27, faint: #6b5d6e, accent: #8a3f93, words: #ffffff },
+        { page: #262028, side: #1f1a21, raised: #312a34, mine: #161218, code: #1b161d, line: #483e4c, hover: #3b323f, press: #4c4150, ink: #f0e8f1, faint: #b8aabb, accent: #d394dc, words: #1b161d },
+        { page: #ffffff, side: #ffffff, raised: #ffffff, mine: #e6e6e6, code: #f2f2f2, line: #5a5a5a, hover: #dadada, press: #c4c4c4, ink: #000000, faint: #333333, accent: #0037b3, words: #ffffff },
+        { page: #000000, side: #000000, raised: #0c0c0c, mine: #262626, code: #101010, line: #a6a6a6, hover: #303030, press: #454545, ink: #ffffff, faint: #dcdcdc, accent: #ffd400, words: #000000 },
+    ];
+    property <Colours> now: all[theme * 2 + (dark ? 1 : 0)];
+    out property <color> page: now.page;
+    out property <color> side: now.side;
+    out property <color> raised: now.raised;
+    out property <color> mine: now.mine;
+    out property <color> code: now.code;
+    out property <color> line: now.line;
+    out property <color> hover: now.hover;
+    out property <color> press: now.press;
+    out property <color> ink: now.ink;
+    out property <color> faint: now.faint;
+    out property <color> accent: now.accent;
+    out property <color> words: now.words;
+    in property <string> mono: "Consolas";
+}
+
+// Small line drawings, made for this app.
+export global Drawn {
+    out property <string> plus: "M12 5 V19 M5 12 H19";
+    out property <string> search: "M16 10.5 A5.5 5.5 0 1 1 5 10.5 A5.5 5.5 0 1 1 16 10.5 M14.6 14.6 L19.5 19.5";
+    out property <string> settings: "M4 7 H12 M16 7 H20 M14 5 V9 M4 12 H7 M11 12 H20 M9 10 V14 M4 17 H13 M17 17 H20 M15 15 V19";
+    out property <string> side: "M5 5 H19 V19 H5 Z M10 5 V19";
+    out property <string> folder: "M4 6.5 H9.5 L11.5 9 H20 V18 H4 Z";
+    out property <string> hand: "M12 4 L19 7 V12 C19 16 16 18.8 12 20 C8 18.8 5 16 5 12 V7 Z";
+    out property <string> down: "M7.5 10 L12 14.5 L16.5 10";
+    out property <string> up: "M12 19 V5.5 M6 11.5 L12 5.5 L18 11.5";
+    out property <string> bottom: "M12 5 V18.5 M6 12.5 L12 18.5 L18 12.5";
+    out property <string> stop: "M7 7 H17 V17 H7 Z";
+    out property <string> dots: "M6 11.9 V12.1 M12 11.9 V12.1 M18 11.9 V12.1";
+    out property <string> check: "M5.5 12.5 L10 17 L18.5 7.5";
+    out property <string> note: "M6 4.5 H18 V19.5 H6 Z M9 9 H15 M9 12.5 H15 M9 16 H12.5";
+    out property <string> sort: "M5 7.5 H19 M8 12 H16 M10.5 16.5 H13.5";
+    out property <string> copy: "M9 9 H19 V19 H9 Z M5 15 V5 H15";
+}
+
+export component Icon inherits Rectangle {
+    in property <string> draws;
+    in property <color> ink: Look.faint;
+    in property <bool> filled;
+    in property <length> size: 18px;
+    in property <length> thick: draws == Drawn.dots ? 2.4px : 1.5px;
+    width: size;
+    height: size;
+    accessible-role: none;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: draws;
+        stroke: ink;
+        fill: filled ? ink : transparent;
+        stroke-width: thick;
+        stroke-line-cap: round;
+    }
+}
+
+// A press with only a drawing on it. A screen reader says its name.
+export component IconPress inherits Rectangle {
+    in property <string> name;
+    in property <string> draws;
+    in property <bool> strong;
+    in property <bool> filled;
+    in property <bool> enabled: true;
+    in property <length> size: 30px;
+    out property <bool> over: touch.has-hover;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: name;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { clicked(); } }
+    width: size;
+    height: size;
+    border-radius: strong ? size / 2 : 7px;
+    opacity: enabled ? 1 : 0.4;
+    background: strong ? Look.accent : touch.has-hover && enabled ? Look.press : transparent;
+    Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; draws: root.draws; filled: root.filled; ink: strong ? Look.words : touch.has-hover ? Look.ink : Look.faint; }
+    scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " " && !e.repeat) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if scope.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: root.border-radius; }
+}
+
+// A line in the sidebar, or a choice under the message box: a drawing, a name, and what goes with it.
+export component LinePress inherits Rectangle {
+    in property <string> text;
+    in property <string> name: text;
+    in property <string> hint;
+    in property <string> draws;
+    // It opens a menu.
+    in property <bool> opens;
+    in property <bool> on;
+    in property <bool> alert;
+    in property <bool> enabled: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: name;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { clicked(); } }
+    height: 32px;
+    border-radius: 8px;
+    opacity: enabled ? 1 : 0.6;
+    background: on || (touch.has-hover && enabled) ? Look.hover : transparent;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        if draws != "": VerticalLayout { alignment: center; Icon { draws: root.draws; ink: alert ? Look.accent : Look.faint; } }
+        Text { accessible-role: none; text: root.text; font-size: 13px; color: alert ? Look.accent : Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        if hint != "": Text { accessible-role: none; text: hint; font-size: 11px; color: Look.faint; vertical-alignment: center; }
+        if opens && enabled: VerticalLayout { alignment: center; Icon { size: 14px; draws: Drawn.down; } }
+    }
+    scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " " && !e.repeat) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    if scope.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
+}
+
+export struct Choice { id: string, text: string, hint: string, on: bool, off: bool }
+
+// What a menu offers. The keyboard goes through it with the arrows, Enter and the numbers.
+export component Choices inherits Rectangle {
+    in property <[Choice]> items;
+    callback chosen(string);
+    callback escaped();
+    public function take-keys() { keys.focus(); }
+    property <int> at: -1;
+    function step(by: int) {
+        if (items.length > 0) { at = mod(at + by + (at < 0 && by < 0 ? 1 : 0) + items.length, items.length); }
+    }
+    function take(i: int) { if (i >= 0 && i < items.length && !items[i].off) { root.chosen(items[i].id); } }
+    height: column.preferred-height;
+    init => { keys.focus(); }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.escaped(); return accept; }
+            if (e.text == Key.DownArrow) { step(1); return accept; }
+            if (e.text == Key.UpArrow) { step(-1); return accept; }
+            if (e.repeat) { return accept; }
+            if (e.text == Key.Return || e.text == " ") { take(at); return accept; }
+            if (e.text.is-float() && e.text.to-float() >= 1) { take(e.text.to-float() - 1); return accept; }
+            return reject;
+        }
+    }
+    column := VerticalLayout {
+        for c[i] in items: Rectangle {
+            height: c.hint == "" ? 32px : 48px;
+            border-radius: 6px;
+            opacity: c.off ? 0.45 : 1;
+            background: !c.off && (t.has-hover || at == i) ? Look.hover : transparent;
+            accessible-role: button;
+            accessible-label: c.text;
+            accessible-enabled: !c.off;
+            accessible-action-default => { take(i); }
+            t := TouchArea { enabled: !c.off; clicked => { take(i); } }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text { accessible-role: none; text: c.text; font-size: 13px; color: Look.ink; overflow: elide; }
+                    if c.hint != "": Text { accessible-role: none; text: c.hint; font-size: 11px; color: Look.faint; overflow: elide; }
+                }
+                if c.on: VerticalLayout { alignment: center; Icon { size: 16px; draws: Drawn.check; ink: Look.accent; } }
+            }
+        }
+    }
+}
+
+export component Press inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    in property <bool> quiet;
+    in property <bool> enabled: true;
+    callback clicked();
+    public function take-keys() { scope.focus(); }
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { clicked(); } }
+    height: 32px;
+    min-width: label.preferred-width + 28px;
+    border-radius: 8px;
+    border-width: strong || quiet ? 0px : 1px;
+    border-color: Look.line;
+    opacity: enabled ? 1 : 0.45;
+    background: strong ? Look.accent : touch.has-hover && enabled ? Look.hover : quiet ? transparent : Look.raised;
+    label := Text {
+        accessible-role: none; // The button says it.
+        text: root.text;
+        color: strong ? Look.words : Look.ink;
+        font-size: 13px;
+        font-weight: strong ? 600 : 400;
+    }
+    scope := FocusScope {
+        // The Tab key can get here while it waits a moment. A click that comes too early must not, or a space
+        // typed after it would press this as soon as it can be pressed.
+        focus-on-click: false;
+        // Only the space bar. Enter is what sends a message, so it is easily pressed at the wrong time.
+        key-pressed(e) => {
+            if (e.text == " " && !e.repeat) { if (root.enabled) { root.clicked(); } return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    if scope.has-focus: Rectangle { border-width: 2px; border-color: strong ? Look.ink : Look.accent; border-radius: 8px; }
+}
+
+export component Words inherits StyledText {
+    selectable: true;
+    default-color: Look.ink;
+    default-font-size: 15px;
+    link-color: Look.accent;
+    selection-background-color: Look.accent.with-alpha(0.35);
+}
+
+export component Panel inherits Rectangle {
+    background: Look.raised;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Look.line;
+}
+
+// A long text that has to be read to its end. "read" stays true once the end was in view, until "of" changes.
+export component Reader inherits Rectangle {
+    in property <string> text;
+    // Which text this is.
+    in property <string> of;
+    in property <string> name;
+    out property <bool> read: placed == of && (view.content-height <= view.visible-height + 1px
+        || view.content-y <= view.visible-height - view.content-height + 8px || seen == of);
+    out property <length> wanted: what.preferred-height + 20px;
+    // The text that was put at its beginning. Until then, the place in the text before it says nothing.
+    property <string> placed;
+    property <string> seen;
+    function place() {
+        view.content-y = 0;
+        placed = of;
+        if (read) { seen = of; }
+    }
+    init => { place(); }
+    changed of => { place(); }
+    changed read => { if (read) { seen = of; } }
+    function by(d: length) {
+        view.content-y = min(0px, max(view.visible-height - view.content-height, view.content-y - d));
+    }
+    background: Look.code;
+    border-radius: 8px;
+    // Everything can also be read with the keyboard.
+    keys := FocusScope {
+        accessible-role: groupbox;
+        accessible-label: name;
+        key-pressed(e) => {
+            if (e.text == Key.DownArrow) { by(40px); return accept; }
+            if (e.text == Key.UpArrow) { by(-40px); return accept; }
+            if (e.text == Key.PageDown || e.text == " ") { by(view.visible-height - 30px); return accept; }
+            if (e.text == Key.PageUp) { by(30px - view.visible-height); return accept; }
+            if (e.text == Key.End) { by(view.content-height); return accept; }
+            if (e.text == Key.Home) { by(-view.content-height); return accept; }
+            return reject;
+        }
+    }
+    if keys.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
+    view := ScrollView {
+        content-width: self.visible-width;
+        content-height: what.preferred-height + 20px;
+        what := Text {
+            x: 10px;
+            y: 10px;
+            width: parent.width - 20px;
+            text: root.text;
+            font-family: Look.mono;
+            font-size: 13px;
+            color: Look.ink;
+            wrap: char-wrap;
+        }
+    }
+}
+
+export component Unread inherits Text {
+    text: "Scroll to the end to read all of it.";
+    color: Look.faint;
+    font-size: 12px;
+    vertical-alignment: center;
+    horizontal-stretch: 1;
+}
+
+// One line to type in.
+export component Field inherits Panel {
+    in-out property <string> text <=> line.text;
+    in property <string> name;
+    callback edited(string);
+    callback accepted(string);
+    callback escaped();
+    // An arrow key: down is 1, up is -1.
+    callback moved(int);
+    public function start() { line.focus(); line.select-all(); }
+    border-radius: 8px;
+    border-color: line.has-focus ? Look.accent : Look.line;
+    if line.text == "": Text { accessible-role: none; x: 10px; text: name; color: Look.faint; font-size: 13px; }
+    line := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        single-line: true;
+        font-size: 13px;
+        color: Look.ink;
+        accessible-role: text-input;
+        accessible-label: name;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.escaped(); return accept; }
+            if (e.text == Key.DownArrow) { root.moved(1); return accept; }
+            if (e.text == Key.UpArrow) { root.moved(-1); return accept; }
+            return reject;
+        }
+    }
+}
+
+// Shows a theme in its own colours.
+export component ThemePress inherits Rectangle {
+    in property <int> theme;
+    in property <bool> on;
+    property <Colours> looks: Look.all[theme * 2 + (Look.dark ? 1 : 0)];
+    callback clicked();
+    accessible-role: button;
+    accessible-label: "Theme: " + Look.names[theme];
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-action-default => { clicked(); }
+    width: 116px;
+    height: 92px;
+    Rectangle {
+        y: 0;
+        height: 64px;
+        border-radius: 10px;
+        clip: true;
+        background: looks.page;
+        Rectangle { x: 0; width: 34px; background: looks.side; }
+        Rectangle { x: 6px; y: 10px; width: 22px; height: 4px; border-radius: 2px; background: looks.faint; }
+        Rectangle { x: 6px; y: 20px; width: 16px; height: 4px; border-radius: 2px; background: looks.faint; }
+        Rectangle { x: 74px; y: 9px; width: 34px; height: 12px; border-radius: 6px; background: looks.mine; }
+        Rectangle { x: 42px; y: 28px; width: 50px; height: 4px; border-radius: 2px; background: looks.ink; }
+        Rectangle { x: 42px; y: 42px; width: 66px; height: 14px; border-radius: 7px; background: looks.raised; border-width: 1px; border-color: looks.line; }
+        Rectangle { x: 96px; y: 44px; width: 10px; height: 10px; border-radius: 5px; background: looks.accent; }
+    }
+    Rectangle { y: 0; height: 64px; border-radius: 10px; border-width: on || scope.has-focus ? 2px : 1px; border-color: on || scope.has-focus ? Look.accent : Look.line; }
+    Text { accessible-role: none; y: 70px; text: Look.names[theme]; font-size: 12px; font-weight: on ? 600 : 400; color: Look.ink; }
+    scope := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " && !e.repeat) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}

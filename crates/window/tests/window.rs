@@ -3,8 +3,10 @@
 use proven_link::{
     Author, Card, Event, Look, Message, Note, NoteStatus, Reply, Request, State, Status, Thread,
 };
+use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{summary, Item, Loaded, Model, GONE, PAGE, SETTLE};
+use proven_window::prefs::{Appearance, Prefs, Theme};
 use std::time::Instant;
 
 struct Test {
@@ -628,7 +630,7 @@ fn a_saved_chat_is_listed_opened_and_continued() {
     let mut t = with_saved();
     assert!(t.m.out.is_empty(), "what is in them is not asked for yet");
     let titles = |t: &Test| t.m.chats.iter().rev().map(|c| c.title()).collect::<Vec<_>>();
-    assert_eq!(titles(&t), ["New chat", "five", "three"]);
+    assert_eq!(titles(&t), ["app", "five", "three"]);
     t.m.open(3, t.now);
     let (id, r) = t.asks();
     assert_eq!(r, Request::Entries { chat: 3, before: None, most: PAGE });
@@ -661,7 +663,7 @@ fn a_saved_chat_is_listed_opened_and_continued() {
     };
     t.event(9, started);
     t.event(9, Event::Said { text: "more".into() });
-    assert_eq!(titles(&t), ["three", "New chat", "five"]);
+    assert_eq!(titles(&t), ["three", "app", "five"]);
     // A press on "New chat" never opens a saved one.
     t.m.new_chat(t.now);
     assert!(t.m.chat().unwrap().saved.is_none());
@@ -1388,4 +1390,242 @@ fn there_is_one_request_for_notes_at_a_time() {
         assert!(!t.m.notes.loaded());
         t.lists(vec![]);
     }
+}
+
+/// Three saved chats in two folders, newest first, next to an empty new one.
+fn some_chats() -> Test {
+    let mut t = Test { m: Model::default(), now: Instant::now(), asked: 0, event: 0 };
+    t.m.new_chat(t.now);
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    let chat = |chat, title: &str, folder: &str| proven_link::Chat {
+        chat,
+        title: title.into(),
+        folder: folder.into(),
+        changed: 0,
+    };
+    let all = vec![chat(3, "c", "/work/site"), chat(2, "b", "/work/app"), chat(1, "a", "/work/site")];
+    t.answer(id, Ok(Reply::Chats(all)));
+    t
+}
+
+fn shown(t: &Test, p: &Prefs) -> Vec<String> {
+    let line = |l| match l {
+        Line::Heading(h) => format!("# {h}"),
+        Line::Chat(c) => c.title(),
+    };
+    lines(&t.m.chats, p).into_iter().map(line).collect()
+}
+
+#[test]
+fn the_list_has_pinned_chats_first_and_parts_for_folders() {
+    let t = some_chats();
+    let mut p = Prefs::default();
+    assert_eq!(shown(&t, &p), ["# Recents", "c", "b", "a"], "the empty chat is not in it");
+    p.pin(1, true);
+    assert_eq!(shown(&t, &p), ["# Pinned", "a", "# Recents", "c", "b"]);
+    p.by_folder = true;
+    assert_eq!(shown(&t, &p), ["# Pinned", "a", "# site", "c", "# app", "b"]);
+    p.pin(1, false);
+    assert_eq!(shown(&t, &p), ["# site", "c", "a", "# app", "b"]);
+    assert!(lines(&[], &p).is_empty());
+}
+
+#[test]
+fn the_next_chat_is_the_one_below_in_the_list() {
+    let mut t = some_chats();
+    let mut p = Prefs::default();
+    p.pin(1, true);
+    let list = order(&t.m.chats, &p);
+    let mut seen = vec![];
+    for by in [1, 1, 1, 1, -1] {
+        t.m.step(by, &list, t.now);
+        t.m.out.clear();
+        seen.push(t.m.chat().unwrap().title());
+    }
+    assert_eq!(seen, ["a", "c", "b", "a", "b"]);
+    t.m.step(1, &[], t.now);
+    assert_eq!(t.m.chat().unwrap().title(), "b");
+}
+
+#[test]
+fn a_new_chat_begins_in_the_folder_used_last() {
+    let mut t = some_chats();
+    assert_eq!(t.m.chat().unwrap().folder, "/work/site");
+    // Not when the person chose one.
+    let id = t.m.selected.unwrap();
+    t.m.folder(id, "/other");
+    t.m.disconnect();
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    let chat = proven_link::Chat { chat: 2, title: "b".into(), folder: "/work/app".into(), changed: 0 };
+    t.answer(id, Ok(Reply::Chats(vec![chat])));
+    assert_eq!(t.m.chat().unwrap().folder, "/other");
+}
+
+#[test]
+fn a_new_chat_follows_the_chat_that_was_open() {
+    let mut t = some_chats();
+    let go = |t: &mut Test, saved| {
+        t.m.open(saved, t.now);
+        t.m.out.clear();
+        t.m.new_chat(t.now);
+        t.m.chat().unwrap().folder.clone()
+    };
+    assert_eq!(go(&mut t, 2), "/work/app");
+    t.m.new_chat(t.now);
+    assert_eq!(t.m.chat().unwrap().folder, "/work/app", "a second press changes nothing");
+    assert_eq!(go(&mut t, 1), "/work/site");
+    let id = t.m.selected.unwrap();
+    t.m.folder(id, "/other");
+    assert_eq!(go(&mut t, 2), "/other", "the person chose it");
+}
+
+#[test]
+fn a_new_chat_after_a_deletion_has_a_folder() {
+    let mut t = some_chats();
+    // The empty chat is used, so there is none.
+    t.m.chats.retain(|c| !c.fresh());
+    t.m.selected = None;
+    t.m.new_chat(t.now);
+    assert_eq!(t.m.chat().unwrap().folder, "/work/site");
+}
+
+#[test]
+fn the_model_that_is_already_used_does_not_restart_a_chat() {
+    let mut t = Test::running();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.choose_model("default");
+    assert!(t.m.out.is_empty());
+    t.m.choose_model("opus");
+    assert!(matches!(t.asks().1, Request::End { thread: 7 }));
+    // Going back has to be said, or the chat would stay with the last one.
+    t.event(7, Event::Ended { code: None });
+    t.m.choose_model("default");
+    assert_eq!(t.m.chat().unwrap().model.as_deref(), Some("default"));
+}
+
+#[test]
+fn a_chat_starts_with_the_chosen_model() {
+    let mut t = Test::new();
+    assert!(t.m.may_choose_model());
+    t.m.choose_model("opus");
+    assert!(t.m.out.is_empty());
+    assert!(t.m.say("hello"));
+    let (id, _) = t.asks();
+    assert!(!t.m.may_choose_model(), "it is starting");
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (_, r) = t.asks();
+    assert!(matches!(r, Request::Start { model: Some(m), .. } if m == "opus"));
+    // The next new chat has it too.
+    t.m.new_chat(t.now);
+    assert_eq!(t.m.chat().unwrap().model.as_deref(), Some("opus"));
+}
+
+#[test]
+fn another_model_waits_for_claude_and_then_restarts_the_chat() {
+    let mut t = Test::running();
+    t.m.choose_model("haiku");
+    assert!(t.m.out.is_empty() && t.m.chat().unwrap().model.is_none(), "Claude is busy");
+    t.event(7, Event::Card(card(1)));
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    assert!(!t.m.may_choose_model(), "a card is open");
+    t.event(7, Event::CardGone { card: 1 });
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.choose_model("haiku");
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::End { thread: 7 });
+    t.answer(id, Ok(Reply::Done {}));
+    t.event(7, Event::Ended { code: None });
+    // The same one again does nothing.
+    t.m.choose_model("haiku");
+    assert!(t.m.out.is_empty());
+    assert!(t.m.say("go on"));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (_, r) = t.asks();
+    assert!(matches!(r, Request::Start { chat: Some(70), model: Some(m), .. } if m == "haiku"));
+}
+
+#[test]
+fn what_is_said_while_the_model_changes_waits_for_it() {
+    let begin = || {
+        let mut t = Test::running();
+        t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+        t.m.choose_model("opus");
+        t.m.choose_model("haiku");
+        let (id, r) = t.asks();
+        assert_eq!(r, Request::End { thread: 7 }, "it ends only once");
+        assert!(t.m.say("go on"));
+        assert!(t.m.out.is_empty() && !t.m.say("more"));
+        (t, id)
+    };
+    let goes_on = |t: &mut Test| {
+        let (id, r) = t.asks();
+        assert!(matches!(r, Request::Look { .. }));
+        t.answer(id, Ok(Reply::Look(look(true))));
+        assert!(matches!(t.asks().1, Request::Start { model: Some(m), .. } if m == "haiku"));
+    };
+    let (mut t, id) = begin();
+    t.answer(id, Ok(Reply::Done {}));
+    t.event(7, Event::Ended { code: None });
+    goes_on(&mut t);
+    // The end was not heard of, but it is not there any more.
+    let (mut t, id) = begin();
+    t.answer(id, Ok(Reply::Done {}));
+    t.state(vec![]);
+    goes_on(&mut t);
+    // It could not end, so the words go back and nobody knows the model.
+    let (mut t, id) = begin();
+    t.answer(id, Err("no"));
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.draft.as_str(), c.starting, &c.model), ("go on", false, &None));
+}
+
+#[test]
+fn another_window_can_choose_the_model() {
+    let mut t = Test::running();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.choose_model("haiku");
+    t.asks();
+    t.event(7, Event::Ended { code: None });
+    let started = Event::Started {
+        folder: "/work/app".into(),
+        program: String::new(),
+        chat: Some(70),
+        resume: None,
+        findings: vec![],
+        notes: false,
+    };
+    t.event(9, started);
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.thread, &c.model, c.usual), (Some(9), &None, false));
+}
+
+#[test]
+fn choices_about_the_window_are_kept() {
+    let home = std::env::temp_dir().join(format!("proven-prefs-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let load = || Prefs::load(&home).unwrap();
+    assert_eq!(load(), Prefs::default());
+    let p =
+        Prefs { pins: vec![4], by_folder: true, narrow: true, look: Appearance::Dark, theme: Theme::Slate };
+    Prefs::change(&home, |k| *k = p.clone()).unwrap();
+    assert_eq!(load(), p);
+    // Another window made that change, and this one only pins.
+    let both = Prefs::change(&home, |k| k.pin(2, true)).unwrap();
+    assert_eq!((both.pins.as_slice(), both.theme), ([4, 2].as_slice(), Theme::Slate));
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "nothing else is left there");
+    // A file from another version, or a broken one, is no reason not to open.
+    std::fs::write(home.join("window.json"), r#"{"pins":[1],"new":3}"#).unwrap();
+    assert_eq!(load().pins, [1]);
+    std::fs::write(home.join("window.json"), r#"{"pins":[1],"theme":"ocean","look":"dark"}"#).unwrap();
+    assert_eq!((load().pins.len(), load().theme, load().look), (1, Theme::Sand, Appearance::Dark));
+    std::fs::write(home.join("window.json"), "{").unwrap();
+    assert_eq!(load(), Prefs::default());
+    // One that cannot be read now is not replaced.
+    std::fs::remove_file(home.join("window.json")).unwrap();
+    std::fs::create_dir(home.join("window.json")).unwrap();
+    assert!(Prefs::change(&home, |k| k.pin(2, true)).is_err());
+    std::fs::remove_dir_all(&home).unwrap();
 }

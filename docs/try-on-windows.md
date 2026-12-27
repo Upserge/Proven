@@ -23,15 +23,15 @@ The program is not signed yet, so Windows may warn you. If Smart App Control blo
 
 | Do this | You should see |
 | --- | --- |
-| Press **Browse** and choose `proven-test` in your home folder. Type `Create hello.txt containing the word hi` and press Enter | A question whether you trust the folder |
+| Press **Choose a folder** under the message box, then **Open folder…**, and choose `proven-test` in your home folder. Type `Create hello.txt containing the word hi` and press Enter | A question whether you trust the folder |
 | Press **Trust and start** | A card showing the file and its text |
 | Press **Deny** | Claude says it could not. No file in the folder |
-| Ask again, then press **Allow** | `hello.txt` appears in the folder |
-| Type `Write a 1000 word story`, then press **Stop** while it writes | The story stops and you can type again |
+| Ask again, then press **Allow once** | `hello.txt` appears in the folder |
+| Type `Write a 1000 word story`, then press the stop button (or Esc) while it writes | The story stops and you can type again |
 | Ask for the story again, close the window while it writes, and open it again | The chat is still there, and Claude kept writing |
-| Press **Stop everything**, then **Resume**, and ask `What file did you make?` | Claude remembers `hello.txt` |
+| Press **Stop everything** in the sidebar, then **Resume**, and ask `What file did you make?` | Claude remembers `hello.txt` |
 
-Chats are not kept yet after everything has ended and the window is closed. That comes next.
+Then look around: pin or rename a chat with the **⋯** next to it, search with Ctrl+K, choose another model under the message box, and try **Dark** and the themes in **Settings**. Ctrl+/ lists the shortcuts.
 
 ## Tell us
 

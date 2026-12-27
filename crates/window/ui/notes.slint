@@ -1,0 +1,188 @@
+import { ListView } from "std-widgets.slint";
+import { Look, Press, Panel, Reader, Unread } from "parts.slint";
+
+// One thing that the chats in a folder know.
+export struct Shared { id: string, text: string, from: string }
+
+component SharedView inherits Rectangle {
+    in property <Shared> note;
+    in property <bool> enabled;
+    callback change();
+    callback remove();
+    height: column.preferred-height;
+    column := VerticalLayout {
+        padding-top: 10px;
+        spacing: 4px;
+        Text { text: note.text; color: Look.ink; wrap: word-wrap; accessible-role: text; accessible-label: note.text; }
+        HorizontalLayout {
+            spacing: 6px;
+            Text { text: note.from; color: Look.faint; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Press { height: 26px; text: "Change"; quiet: true; enabled: root.enabled; clicked => { root.change(); } }
+            Press { height: 26px; text: "Delete"; quiet: true; enabled: root.enabled; clicked => { root.remove(); } }
+        }
+        Rectangle { height: 1px; background: Look.line; }
+    }
+}
+
+// What the chats in a folder tell each other. One of three things is on it: a note to delete, what the person
+// writes, or the notes.
+export component SharedNotes inherits Rectangle {
+    in property <bool> loaded;
+    in property <bool> failing;
+    in property <bool> may;
+    in property <bool> connected;
+    in property <[Shared]> notes;
+    // The note that waits for the person. Its number is empty if there is none.
+    in property <Shared> waiting;
+    in property <int> waiting-count;
+    // What it would replace, if anything.
+    in property <string> replaces;
+    in property <Shared> removing;
+    in property <bool> writing;
+    in property <bool> saving;
+    in property <string> correcting;
+    in-out property <string> draft;
+    callback approve(string);
+    callback later(string);
+    callback change(string);
+    callback ask-remove(string);
+    callback keep();
+    callback remove();
+    callback write();
+    callback typed(string);
+    callback cancel();
+    callback save();
+    callback close();
+    callback try();
+    min-height: 200px;
+    VerticalLayout {
+        // Its own place and size, so that the page does not take its size from what is in it.
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: min(780px, root.width);
+        height: root.height;
+        padding: 20px;
+        padding-top: 8px;
+        spacing: 12px;
+        if failing: HorizontalLayout {
+            spacing: 8px;
+            Text { text: "The notes could not be read just now, so these may be out of date."; color: Look.ink; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+            Press { text: "Try again"; enabled: connected; clicked => { root.try(); } }
+        }
+        if removing.id != "": VerticalLayout {
+            spacing: 12px;
+            Text { text: "Delete this note?"; font-size: 22px; font-weight: 600; color: Look.ink; }
+            Text { text: "Its older versions are deleted too, and chats that have it are told that it no longer holds. This cannot be undone."; color: Look.ink; wrap: word-wrap; }
+            Reader {
+                height: min(self.wanted, root.height * 0.5);
+                name: "The note";
+                of: removing.id;
+                text: removing.text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Press { text: "Keep it"; clicked => { root.keep(); } }
+                Press { text: "Delete for good"; strong: true; enabled: may; clicked => { root.remove(); } }
+            }
+            Rectangle { }
+        }
+        if removing.id == "" && writing: VerticalLayout {
+            spacing: 12px;
+            Text { text: correcting == "" ? "Write a note" : "Change this note"; font-size: 22px; font-weight: 600; color: Look.ink; }
+            Text { text: "Every chat in this folder gets it with your next message. Do not write passwords or keys here."; color: Look.faint; wrap: word-wrap; }
+            Panel {
+                height: min(260px, root.height * 0.5);
+                border-color: words.has-focus ? Look.accent : Look.line;
+                area := Flickable {
+                    x: 12px;
+                    y: 10px;
+                    width: parent.width - 24px;
+                    height: parent.height - 20px;
+                    content-width: self.width;
+                    content-height: max(self.height, words.preferred-height);
+                    interactive: false;
+                    words := TextInput {
+                        width: parent.width;
+                        height: max(self.preferred-height, area.height);
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-size: 15px;
+                        color: Look.ink;
+                        read-only: saving;
+                        selection-background-color: Look.accent.with-alpha(0.35);
+                        text <=> root.draft;
+                        accessible-role: text-input;
+                        accessible-label: "Note";
+                        init => { self.focus(); self.set-selection-offsets(100000, 100000); }
+                        edited => { root.typed(self.text); }
+                        cursor-position-changed(c) => {
+                            if (c.y + area.content-y < 0) { area.content-y = -c.y; }
+                            if (c.y + 24px + area.content-y > area.height) { area.content-y = area.height - c.y - 24px; }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: words.text.character-count > 1000 ? "Too long: a note can have at most 1000 characters." : saving ? "Saving" : ""; color: Look.faint; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                Press { text: "Cancel"; enabled: !saving; clicked => { root.cancel(); } }
+                Press { text: "Save and share"; strong: true; enabled: may && words.text != "" && words.text.character-count <= 1000; clicked => { root.save(); } }
+            }
+            Rectangle { }
+        }
+        if removing.id == "" && !writing: VerticalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "What the chats in this folder tell each other. Each of them gets new notes with your next message to it."; color: Look.faint; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                Press { text: "Write a note"; enabled: loaded && connected; clicked => { root.write(); } }
+                Press { text: "Close"; quiet: true; clicked => { root.close(); } }
+            }
+            if waiting.id != "": Panel {
+                vertical-stretch: 0;
+                max-height: self.preferred-height;
+                border-color: Look.accent;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    Text { text: "This note waits for you" + (waiting-count > 1 ? " (1 of " + waiting-count + ")" : ""); font-weight: 600; color: Look.ink; }
+                    Text { text: waiting.from + " Its chat may have read something from the web or a connected tool, so no other chat gets it until you share it."; color: Look.faint; font-size: 12px; wrap: word-wrap; }
+                    asked := Reader {
+                        height: min(self.wanted, root.height * 0.25);
+                        name: "The note";
+                        of: waiting.id;
+                        text: waiting.text;
+                    }
+                    if replaces != "": Text { text: "It would replace this one:"; color: Look.faint; font-size: 12px; }
+                    if replaces != "": Reader {
+                        height: min(self.wanted, root.height * 0.18);
+                        name: "The note that it would replace";
+                        of: waiting.id;
+                        text: replaces;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Unread { visible: !asked.read; }
+                        if waiting-count > 1: Press { text: "Later"; quiet: true; clicked => { root.later(waiting.id); } }
+                        Press { text: "Delete"; enabled: connected; clicked => { root.ask-remove(waiting.id); } }
+                        Press { text: "Change"; enabled: connected && asked.read; clicked => { root.change(waiting.id); } }
+                        Press { text: "Share"; strong: true; enabled: may && asked.read; clicked => { root.approve(waiting.id); } }
+                    }
+                }
+            }
+            if !failing && (!loaded || (notes.length == 0 && waiting.id == "")): Text { text: loaded ? "No notes are shared yet. Claude saves one when it learns something that other chats need." : "Loading"; color: Look.faint; wrap: word-wrap; }
+            ListView {
+                vertical-stretch: 1;
+                min-height: 60px;
+                for n in notes: SharedView {
+                    note: n;
+                    enabled: connected;
+                    change => { root.change(n.id); }
+                    remove => { root.ask-remove(n.id); }
+                }
+            }
+        }
+    }
+}

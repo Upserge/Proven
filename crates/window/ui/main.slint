@@ -111,7 +111,7 @@ export component Main inherits Window {
     function go-first() { if (result < results.length) { go(results[result].id); } }
 
     // "settings", "shortcuts", "about", or nothing.
-    property <string> page;
+    out property <string> page;
     property <bool> setting: page != "" && page != "changes";
     // What Claude changed in the files of this chat.
     in property <[Changed]> changed-files;

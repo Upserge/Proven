@@ -592,6 +592,10 @@ impl App {
         // The first one, unless one of this chat was chosen.
         let at = all.iter().position(|f| f.file == *self.file.borrow()).unwrap_or(0);
         w.set_file_shown(at as i32);
+        // It stays on the page when others come before it.
+        if let Some(f) = all.get(at).filter(|_| w.get_page() == "changes") {
+            self.file.borrow_mut().clone_from(&f.file);
+        }
         let now = (c.id, all.get(at).cloned());
         if *self.lines_of.borrow() == now {
             return;

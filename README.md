@@ -43,3 +43,7 @@ CLAUDE_BIN=/path/to/claude cargo test -p testkit -p proven-history --test real -
 ```
 
 After changing `crates/core`, run `proofs/check.sh --update` and commit `proofs/ProvenCore.lean`.
+
+## Licence
+
+Proven's own code is under the [Apache License 2.0](LICENSE). What it is built with keeps its own licences. The window uses [Slint](https://slint.dev) under its [royalty-free licence](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md), which asks for a credit: keep the Slint notice on the About screen.

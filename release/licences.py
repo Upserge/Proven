@@ -34,7 +34,7 @@ ALSO = {"i-slint-compiler"}
 # Slint lets you choose a licence. Proven uses the royalty-free one, not these.
 NOT_CHOSEN = {"GPL-3.0-only.txt", "LicenseRef-Slint-Software-3.0.md"}
 TEXT = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense)", re.I)
-NOTICE = re.compile(r"copyright\W+(\(c\)|©|\d{4})|\(c\)\s*\d{4}", re.I)
+NOTICE = re.compile(r"copyright\W+(\(c\)|©|\d{4})|(\(c\)|©)\s*\d{4}", re.I)
 SKIP = {"tests", "examples", "benches"}
 
 

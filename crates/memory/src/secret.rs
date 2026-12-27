@@ -60,7 +60,9 @@ pub fn looks_secret(text: &str) -> bool {
         // Many keys contain slashes. Files mostly have a dot in their name, or start with a slash.
         || text
             .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '/' | '+' | '.' | '_' | '-' | ':'))
-            .any(|word| !word.contains(['.', ':']) && !word.starts_with('/') && random_with_slashes(word))
+            // `key:value.`
+            .map(|word| word.trim_end_matches(['.', ':']).rsplit(':').next().unwrap_or(""))
+            .any(|word| !word.contains('.') && !word.starts_with('/') && random_with_slashes(word))
         || labelled(text)
         || in_address(text)
 }
@@ -237,6 +239,8 @@ mod tests {
             "password=letmein host=db".into(),
             "password: hunter, user: bob".into(),
             format!("AKIA{}", "IOSFODNNAEXAMPLE"),
+            "The aws key is wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1.".into(),
+            "aws:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1".into(),
             "API_KEYS=abc12345".into(),
             "PASSWORDS: HUNTER2".into(),
             "PASSWORD FOR ÜBUNG IS HUNTER2".into(),

@@ -37,6 +37,8 @@ pub enum Incoming {
         ok: bool,
         /// The mode that `claude` says it is in now, after a change of mode.
         mode: Option<String>,
+        /// How much of the conversation fits, if it was asked: what is used, and all there is.
+        context: Option<(u64, u64)>,
         /// How much `claude` thinks before it answers, if it was asked.
         effort: Option<String>,
     },
@@ -176,6 +178,10 @@ pub fn parse(line: &str) -> Incoming {
                     request,
                     ok: text(r, "subtype") == "success",
                     mode: r.get("response").and_then(|r| field(r, "mode")),
+                    context: r.get("response").and_then(|r| {
+                        let n = |k: &str| r.get(k).and_then(Value::as_u64);
+                        Some((n("totalTokens")?, n("maxTokens").filter(|n| *n > 0)?))
+                    }),
                     effort: r.pointer("/response/applied").and_then(|r| field(r, "effort")),
                 },
                 None => Incoming::Garbage,
@@ -277,6 +283,19 @@ pub fn hello(id: &str) -> Value {
 
 pub fn interrupt(id: &str) -> Value {
     json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}})
+}
+
+/// Asks how full the conversation is, in the short form that needs nothing from the model service.
+pub fn context(id: &str) -> Value {
+    json!({"type":"control_request","request_id":id,"request":{"subtype":"get_context_usage","detail":"summary"}})
+}
+
+/// Does this version of `claude` know the short form? 2.1.352 and 2.1.358 do. 2.1.128 does not, and sends
+/// many requests to the model service instead.
+pub fn knows_summary(version: &str) -> bool {
+    let mut parts = version.split('.').map(|n| n.parse::<u32>().ok());
+    let mut next = || parts.next().flatten();
+    matches!((next(), next(), next()), (Some(a), Some(b), Some(c)) if (a, b, c) >= (2, 1, 352))
 }
 
 /// Asks which settings count. Only what `Incoming::Response` has is read from the answer.

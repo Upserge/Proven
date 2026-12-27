@@ -1879,6 +1879,13 @@ fn the_effort_is_what_claude_says_while_it_runs() {
     assert_eq!(t.m.chat().unwrap().context, None);
     t.event(7, Event::Ended { code: None });
     assert_eq!(effort(&t), Some(High), "it goes on like that");
+
+    // It ends before Claude says that it does as the person chose.
+    let mut t = Test::running();
+    says(&mut t, Some(Medium), None);
+    t.m.choose_effort(Some(Low));
+    t.event(7, Event::Ended { code: None });
+    assert_eq!(effort(&t), Some(Low));
 }
 
 #[test]

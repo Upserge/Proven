@@ -304,7 +304,8 @@ fn markdown_is_split_into_parts() {
         blocks("# Big\nhello\nyou\n\n- a\n\n- b\n\nend\n```rust\nlet x;\n\n# no\n```\n> q\n> r\n---\n~~~\n```\n~~~"),
         [
             Block::Heading(1, "Big".into()),
-            text("hello\nyou\n\n- a\n\n- b"),
+            text("hello\nyou"),
+            text("- a\n- b"),
             text("end"),
             code("rust", "let x;\n\n# no"),
             Block::Quote("q\nr".into()),
@@ -314,6 +315,10 @@ fn markdown_is_split_into_parts() {
     assert_eq!(blocks("```\nstill being writ"), [code("", "still being writ")]);
     assert_eq!(blocks("| a | bb |\n|---|:-:|\n| ccc | d |"), [code("", "a     bb\nccc   d")]);
     assert_eq!(blocks("#hash ``x`` ```y```"), [text("#hash ``x`` ```y```")]);
+    assert_eq!(
+        blocks("Two:\n1. a\n\n\n   more\n\n2. b\n\nend"),
+        [text("Two:\n1. a\n   more\n2. b"), text("end")]
+    );
     // Anything at all can be cut anywhere, because replies arrive in pieces.
     let odd = "é```\n   ~~~ 日\n|\n||é|\n>\n>é\n######\n####### x\n1. é\n\n  - ``` a `\n```é";
     for i in (0..=odd.len()).filter(|i| odd.is_char_boundary(*i)) {
@@ -454,12 +459,14 @@ fn a_chat_that_ends_before_its_start_is_answered_can_go_on() {
         findings: vec![],
     };
     let mut t = Test::new();
-    // First a new chat, then the same one continued.
+    // Once, and once more after that.
     for thread in [8, 9] {
         assert!(t.m.say("hello"));
         let (id, _) = t.asks();
         t.answer(id, Ok(Reply::Look(look(true))));
-        let (id, _) = t.asks();
+        let (id, r) = t.asks();
+        // The chat that nothing was said in is not kept.
+        assert!(matches!(r, Request::Start { chat: None, .. }));
         t.event(thread, started());
         t.event(thread, Event::Ended { code: Some(1) });
         t.answer(id, Ok(Reply::Started { thread, chat: Some(70) }));
@@ -520,4 +527,43 @@ fn a_chat_that_could_not_be_saved_says_so_when_it_goes_on() {
     t.answer(id, Ok(Reply::Look(look(true))));
     assert!(matches!(t.asks().1, Request::Start { chat: None, .. }));
     assert!(matches!(t.items().last(), Some(Item::Note(n)) if n.contains("could not be saved")));
+}
+
+#[test]
+fn only_a_chat_without_a_word_in_it_loses_its_number() {
+    let next = |t: &mut Test| {
+        t.event(t.m.chat().unwrap().thread.unwrap(), Event::Ended { code: Some(1) });
+        t.m.say("hello");
+        let (id, _) = t.asks();
+        t.answer(id, Ok(Reply::Look(look(true))));
+        let (id, r) = t.asks();
+        let Request::Start { chat, .. } = r else { panic!("{r:?}") };
+        (id, chat)
+    };
+    // The answer comes before any event, and "hello" is refused.
+    let mut t = Test::new();
+    t.m.say("hello");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Started { thread: 7, chat: Some(70) }));
+    let (id, _) = t.asks();
+    t.answer(id, Err("not running"));
+    assert_eq!(next(&mut t).1, None);
+    // One that goes on from its saved text keeps its number, although nothing was said since.
+    let mut t = Test::running();
+    let (id, chat) = next(&mut t);
+    assert_eq!(chat, Some(70));
+    t.answer(id, Ok(Reply::Started { thread: 8, chat: Some(70) }));
+    let (id, _) = t.asks();
+    t.answer(id, Err("not running"));
+    let started = Event::Started {
+        folder: "/work/app".into(),
+        program: String::new(),
+        chat: Some(70),
+        resume: None,
+        findings: vec![],
+    };
+    t.event(8, started);
+    assert_eq!(next(&mut t).1, Some(70));
 }

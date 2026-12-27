@@ -298,13 +298,21 @@ impl App {
                 }
             }
         }
-        // Text can arrive much faster than anyone can read it.
-        if !self.frame.running() {
+        self.post();
+        // Words that come back must be in the box before the next key is typed into it.
+        let waits = {
+            let (m, s) = (self.model.borrow(), self.shown.borrow());
+            m.chat().is_some_and(|c| s.chat == Some(c.id) && s.given_back != c.given_back)
+        };
+        if waits {
+            self.frame.stop();
+            self.refresh();
+        } else if !self.frame.running() {
+            // Text can arrive much faster than anyone can read it.
             let app = Rc::clone(self);
             let wait = FRAME.saturating_sub(self.drawn.get().elapsed());
             self.frame.start(slint::TimerMode::SingleShot, wait, move || app.refresh());
         }
-        self.post();
     }
 
     /// Sends what the model asked for.

@@ -82,10 +82,14 @@ pub fn blocks(s: &str) -> Vec<Block> {
             }
             out.push(Block::Quote(quote.join("\n")));
         } else {
-            // An empty line between paragraphs starts a new part, which gives it room on the screen. In
-            // a list it does not, or the numbers would start again.
-            if line.trim().is_empty() && lines.peek().is_some_and(|l| !continues(l)) {
-                flush(&mut text, &mut out);
+            // An empty line starts a new part, which gives it room on the screen. In a list it is left out:
+            // in a new part the numbers would start again, and with it the toolkit draws each number on a
+            // line of its own.
+            if line.trim().is_empty() {
+                while lines.next_if(|l| l.trim().is_empty()).is_some() {}
+                if !(text.lines().any(item) && lines.peek().is_some_and(|l| l.starts_with("  ") || item(l))) {
+                    flush(&mut text, &mut out);
+                }
             } else {
                 text.push_str(line);
                 text.push('\n');
@@ -96,12 +100,11 @@ pub fn blocks(s: &str) -> Vec<Block> {
     out
 }
 
-/// Can this line belong to a list above it?
-fn continues(line: &str) -> bool {
+/// Does this line begin with a bullet or a number?
+fn item(line: &str) -> bool {
     let t = line.trim_start();
     let digits = t.bytes().take_while(u8::is_ascii_digit).count();
-    line.starts_with("  ")
-        || ["- ", "* ", "+ "].iter().any(|m| t.starts_with(m))
+    ["- ", "* ", "+ "].iter().any(|m| t.starts_with(m))
         || (digits > 0 && [". ", ") "].iter().any(|m| t[digits..].starts_with(m)))
 }
 

@@ -39,6 +39,8 @@ pub struct Chat {
     pub folder: String,
     /// Its number in the chat history, by which it can go on after it ended.
     pub saved: Option<u64>,
+    /// It is new and nothing was said in it. Such a chat is not kept after it ends.
+    unsaid: bool,
     pub items: Vec<Item>,
     pub status: Status,
     /// Open cards, oldest first, and when the first of them came up.
@@ -82,6 +84,9 @@ impl Chat {
 
     fn stopped(&mut self) {
         self.over = true;
+        if std::mem::take(&mut self.unsaid) {
+            self.saved = None;
+        }
         self.thread = None;
         self.cards.clear();
         self.starting = false;
@@ -186,6 +191,7 @@ impl Model {
             latest: thread,
             folder,
             saved: None,
+            unsaid: false,
             items: vec![],
             status: Status::Starting,
             cards: vec![],
@@ -429,7 +435,7 @@ impl Model {
             (Why::Trust(id), _) => self.start(id),
             (Why::Start(id), Reply::Started { thread, chat }) => {
                 self.started(id, thread, now);
-                if let Some(c) = self.get(id) {
+                if let Some(c) = self.get(id).filter(|c| c.thread.is_some()) {
                     c.saved = chat.or(c.saved);
                 }
             }
@@ -440,7 +446,8 @@ impl Model {
     fn start(&mut self, id: u64) {
         let Some(c) = self.get(id) else { return };
         let (folder, chat) = (c.folder.clone(), c.saved);
-        if chat.is_none() && !c.items.is_empty() {
+        c.unsaid = chat.is_none();
+        if chat.is_none() && c.items.iter().any(|i| matches!(i, Item::Said(_))) {
             c.note("This chat could not be saved, so Claude does not know what is above.");
         }
         self.out.push((Request::Start { folder, chat, model: None }, Why::Start(id)));
@@ -458,7 +465,7 @@ impl Model {
         if let Some(e) = early {
             c.items.extend(e.items);
             (c.cards, c.since, c.status, c.over) = (e.cards, now, e.status, e.over);
-            c.saved = e.saved.or(c.saved);
+            (c.saved, c.unsaid) = (e.saved.or(c.saved), e.unsaid);
             (c.thread, c.latest) = (e.thread, e.latest);
         } else if c.latest != Some(thread) {
             (c.thread, c.latest) = (Some(thread), Some(thread));
@@ -493,7 +500,7 @@ impl Model {
         let known = self.chats.iter().find(|c| c.thread == Some(thread)).map(|c| c.id);
         let id = known.unwrap_or_else(|| match &e {
             // A chat that goes on after it ended stays one chat.
-            Event::Started { chat, .. } => {
+            Event::Started { chat, resume, .. } => {
                 let same = |c: &&mut Chat| c.thread.is_none() && chat.is_some() && c.saved == *chat;
                 match self.chats.iter_mut().find(same) {
                     Some(c) => {
@@ -501,7 +508,13 @@ impl Model {
                         c.status = Status::Starting;
                         c.id
                     }
-                    None => self.add(String::new(), Some(thread), now),
+                    None => {
+                        let id = self.add(String::new(), Some(thread), now);
+                        if let Some(c) = self.get(id) {
+                            c.unsaid = resume.is_none();
+                        }
+                        id
+                    }
                 }
             }
             _ => {
@@ -526,6 +539,7 @@ impl Model {
             Event::Loaded { .. } => {}
             Event::Said { text } => {
                 c.working();
+                c.unsaid = false;
                 c.items.push(Item::Said(text));
             }
             Event::Text { text } => {

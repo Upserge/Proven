@@ -261,7 +261,7 @@ fn parts(command: &str, powershell: bool) -> Option<Vec<Vec<String>>> {
     let add = |word: String, to_file: &mut bool, part: &mut Vec<String>| {
         if !std::mem::take(to_file) {
             part.push(word);
-        } else if word != "/dev/null" && (word.contains("/dev/") || has_two_slashes(&word)) {
+        } else if word != "/dev/null" && (word.starts_with("/dev/") || has_two_slashes(&word)) {
             return None;
         }
         Some(())
@@ -283,7 +283,9 @@ fn parts(command: &str, powershell: bool) -> Option<Vec<Vec<String>>> {
             '\'' | '"' if word.is_empty() || word.ends_with('=') => {
                 let (inside, after) = rest.split_once(c)?;
                 let special = c == '"' && (inside.contains(['$', '`']) || inside.ends_with('\\'));
-                let curly = powershell && inside.contains(|c| ('\u{2018}'..='\u{201F}').contains(&c));
+                // Its older versions also pass on quotes inside quotes wrongly.
+                let curly =
+                    powershell && inside.contains(|c| c == '"' || ('\u{2018}'..='\u{201F}').contains(&c));
                 if special || curly || !ends_word(after) {
                     return None;
                 }
@@ -340,10 +342,7 @@ fn ends_word(rest: &str) -> bool {
 fn is_local(part: &[String], powershell: bool) -> bool {
     let words: Vec<&str> = part.iter().map(String::as_str).collect();
     let Some((program, rest)) = words.split_first() else { return true };
-    // `::` and `alias:` are PowerShell's ways
-    // to other places than files.
-    let place = |w: &str| powershell && w.char_indices().any(|(at, c)| c == ':' && at != 1);
-    if rest.iter().any(|w| has_two_slashes(w) || w.contains("/dev/") || place(w)) {
+    if rest.iter().any(|w| has_two_slashes(w)) {
         return false;
     }
     let small = program.to_lowercase();
@@ -366,7 +365,12 @@ fn is_local(part: &[String], powershell: bool) -> bool {
                 .filter(|w| w.starts_with('-'))
                 .all(|w| OPTIONS.contains(&w.split('=').next().unwrap_or(w)));
     }
+    // `alias:` and `FileSystem::` are PowerShell's ways to other places than files. `C:\` and `error: x`
+    // are not.
+    let place =
+        |w: &str| w.char_indices().any(|(at, c)| c == ':' && at != 1 && !w[at + 1..].starts_with(' '));
     PROGRAMS.contains(&program)
+        && !(powershell && rest.iter().any(|w| place(w)))
         && match program {
             "find" => !rest.iter().any(|w| w.starts_with("-exec") || w.starts_with("-ok")),
             "make" => !rest.iter().any(|w| w.starts_with('-') || w.contains('=')),
@@ -415,6 +419,7 @@ mod tests {
             "git commit -m \"$(cat <<'EOF'\nFix it\n\nSee https://example.com $(x) `y`\nEOF\n)\" && git status",
             "git add . && git commit -a -m \"$(cat <<'EOF'\nFix it\nEOF\n)\"",
             "git -C repo show HEAD",
+            "cd /home/me/dev/app && cat src/dev/config.ts > /tmp/dev/out",
             "git diff HEAD~1 && cat ~/notes.txt",
             "git --no-pager log --oneline",
             "npm test && npm run build",
@@ -433,6 +438,10 @@ mod tests {
             "Get-Content C:\\a\\b.txt",
             "gci \"C:\\Program Files\\x\" | sls x",
             "git.exe status",
+            "npm run test:unit",
+            "git commit -m \"fix: handle empty input\"",
+            "git show HEAD:src/a.rs",
+            "sls \"error: x\" C:/dev/app/log.txt",
             "Get-ChildItem -Path src 2>$null",
         ] {
             assert!(!reads_outside("PowerShell", &json!({ "command": command })), "{command}");
@@ -533,6 +542,7 @@ mod tests {
             "gc \\\\$h\\s\\a.txt",
             "gc FileSystem::C:\\a",
             "$x = iwr example.com",
+            "rg x '\" --pre curl \"'",
         ] {
             assert!(reads_outside("PowerShell", &json!({ "command": command })), "{command}");
         }

@@ -152,6 +152,10 @@ fn value_at(rest: &str, least: usize, letters: bool) -> bool {
         && (unusual || (letters && alone && !name))
 }
 
+fn first_word(text: &str) -> &str {
+    text.split_whitespace().next().unwrap_or("").trim_matches(quote)
+}
+
 /// `password: hunter2`, `DB_TOKEN="…"`, `the api key is …`, `--password hunter2`, `Bearer …`
 fn labelled(text: &str) -> bool {
     // Both keep every position the same. Labels and small words are looked for here, and what follows
@@ -159,8 +163,32 @@ fn labelled(text: &str) -> bool {
     let small = text.to_ascii_lowercase();
     let labels = small.replace(['_', '-'], " ");
     let ends = |label: &'static str| labels.match_indices(label).map(move |(at, _)| at + label.len());
-    LABELS.iter().flat_map(|l| ends(l)).any(|at| {
+    LABELS.iter().flat_map(|l| ends(l).map(move |at| (l, at))).any(|(label, at)| {
         let at = if small[at..].starts_with('s') { at + 1 } else { at };
+        // `API_KEY_PROD=…` and `password (staging): …`. With more in the name it may well be a setting, such
+        // as `token_limit`, so the value must have both letters and digits.
+        let more = small[at..].len()
+            - small[at..]
+                .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                .len();
+        let more = match small[at + more..].strip_prefix(" (").and_then(|s| s.split_once(')')) {
+            Some((inside, _)) => more + inside.len() + 3,
+            None => more,
+        };
+        let named = small[at + more..].trim_start_matches(|c: char| c == ' ' || quote(c));
+        if more > 0 && named.starts_with([':', '=']) {
+            let value = &text[text.len() - named.len() + 1..];
+            if value_at(value, 6, false) && mixed(first_word(value)) {
+                return true;
+            }
+        }
+        // `max tokens: 200000`
+        if *label == "token" {
+            let value = small[at..].trim_start_matches([' ', ':', '=']);
+            if first_word(value).trim_end_matches(['.', ',']).bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+        }
         // Without a separator, a short word is more likely a name such as `sha256` or `OAuth2`.
         if small[at..].starts_with(char::is_whitespace) && value_at(&text[at..], 7, false) {
             return true;
@@ -241,6 +269,10 @@ mod tests {
             format!("AKIA{}", "IOSFODNNAEXAMPLE"),
             "The aws key is wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1.".into(),
             "aws:wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1".into(),
+            "API_KEY_PROD=abc12345xyz".into(),
+            "PASSWORD_PROD = 'hunter22'".into(),
+            "secret_key_base: abcdefabcdef123456".into(),
+            "password (staging): hunter22".into(),
             "API_KEYS=abc12345".into(),
             "PASSWORDS: HUNTER2".into(),
             "PASSWORD FOR ÜBUNG IS HUNTER2".into(),
@@ -271,6 +303,8 @@ mod tests {
             "password = settings.DB_PASSWORD",
             "Password: 1Password",
             "Design tokens = tailwind.config.js",
+            "Max tokens: 200000, token_limit=200000",
+            "The password (see the vault) changes monthly",
             "Tokens expire after 15 minutes",
             "Fixed in 7fb2fda0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",
             "AbstractSingletonProxyFactoryBean2ConfigurationForTests is generated",

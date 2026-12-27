@@ -143,7 +143,7 @@ fn facts_from_outside_wait_for_the_person() {
     let mut m = f.open();
     assert_eq!(m.save(A, "Another", None), Ok(Saved::Waits(3)));
 
-    m.remove(10, 2).unwrap();
+    m.remove(10, 2, Status::Waiting).unwrap();
     assert_eq!(hear(&mut m, B), "", "rejecting a correction leaves the fact alone");
     assert!(!f.contains("evil.sh"));
     assert_eq!(m.approve(10, 2, Some(1)), Err(Error::NoSuchFact));
@@ -182,7 +182,7 @@ fn only_one_copy_is_in_use() {
     // Erasing the text erases such a copy too.
     m.save(B, "Color is grey", None).unwrap();
     assert_eq!(m.save(web, "Color is green", Some(8)), Ok(Saved::Waits(9)));
-    m.remove(10, 7).unwrap();
+    m.remove(10, 7, Status::InUse).unwrap();
     assert_eq!(m.approve(10, 9, Some(8)), Err(Error::NoSuchFact));
     assert_eq!(in_use(&m), [8]);
     assert!(!f.contains("green"));
@@ -248,7 +248,7 @@ fn a_shortened_chat_still_hears_corrections() {
     m.save(A, "Color is red", None).unwrap();
     hear(&mut m, B);
     m.context_lost(B).unwrap();
-    m.remove(10, 1).unwrap();
+    m.remove(10, 1, Status::InUse).unwrap();
     let text = hear(&mut m, B);
     assert!(text.contains("Note 1 no longer holds") && text.contains("Color is red"), "{text}");
     assert_eq!(hear(&mut m, B), "");
@@ -262,7 +262,7 @@ fn everyone_who_saved_a_rejected_fact_hears_it() {
     read_web(&mut m, B);
     m.save(A, "Y", None).unwrap();
     assert_eq!(m.save(B, "Y", None), Ok(Saved::Waits(1)));
-    m.remove(10, 1).unwrap();
+    m.remove(10, 1, Status::Waiting).unwrap();
     for chat in [A, B] {
         assert!(hear(&mut m, chat).contains("Note 1 no longer holds"));
     }
@@ -284,7 +284,7 @@ fn approval_is_for_what_was_shown() {
 
     // The fact it corrects is deleted meanwhile.
     m.save(A, "Port is 83", Some(2)).unwrap();
-    m.remove(10, 2).unwrap();
+    m.remove(10, 2, Status::InUse).unwrap();
     assert_eq!(m.approve(10, 4, Some(2)), Err(Error::Changed));
     m.approve(10, 4, None).unwrap();
 }
@@ -297,23 +297,24 @@ fn removed_facts_are_erased_and_withdrawn() {
     hear(&mut m, B);
     m.save(A, "The second codeword is penguin", Some(1)).unwrap();
     assert!(f.contains("walrus") && f.contains("penguin"));
-    m.remove(10, 2).unwrap();
+    assert_eq!(m.remove(10, 1, Status::InUse), Err(Error::Changed), "it was corrected meanwhile");
+    m.remove(10, 2, Status::InUse).unwrap();
     assert!(!f.contains("walrus") && !f.contains("penguin"));
     assert!(hear(&mut m, B).contains("- Note 1 no longer holds.\n"));
     assert_eq!(hear(&mut m, B), "");
-    m.remove(10, 2).unwrap(); // finishes the erasing, if that failed before
-    assert_eq!(m.remove(20, 2), Err(Error::NoSuchFact));
+    m.remove(10, 2, Status::InUse).unwrap(); // finishes the erasing, if that failed before
+    assert_eq!(m.remove(20, 2, Status::InUse), Err(Error::NoSuchFact));
 
     // The same text elsewhere: in the past of another fact, and waiting.
     m.save(A, "Codeword otter", None).unwrap();
     m.save(A, "Codeword heron", Some(3)).unwrap();
     m.save(A, "Codeword otter", None).unwrap();
-    m.remove(10, 5).unwrap();
+    m.remove(10, 5, Status::InUse).unwrap();
     assert!(!f.contains("otter") && f.contains("heron"));
     m.save(A, "Codeword finch", Some(4)).unwrap();
     read_web(&mut m, A);
     m.save(A, "Codeword heron", None).unwrap();
-    m.remove(10, 6).unwrap();
+    m.remove(10, 6, Status::InUse).unwrap();
     assert!(!f.contains("heron") && !f.contains("finch"));
     assert_eq!(m.approve(10, 7, None), Err(Error::NoSuchFact));
     assert!(m.list(10).unwrap().iter().all(|f| f.text.is_none()));

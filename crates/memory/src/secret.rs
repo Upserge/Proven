@@ -137,6 +137,15 @@ fn placeholder(value: &str) -> bool {
 /// ends at the space.
 fn value_at(rest: &str, least: usize, letters: bool) -> bool {
     let close = letters && !rest.starts_with(char::is_whitespace);
+    // A quoted value can have several words.
+    let quoted = rest.trim_start();
+    if let Some((inside, _)) =
+        quoted.chars().next().filter(|c| letters && quote(*c)).and_then(|c| quoted[1..].split_once(c))
+    {
+        if inside.len() >= least && inside.contains(' ') && !placeholder(inside) {
+            return true;
+        }
+    }
     let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || quote(c));
     let end = rest.find(|c: char| c.is_whitespace() || quote(c)).unwrap_or(rest.len());
     let (value, after) = rest.split_at(end);
@@ -246,7 +255,9 @@ fn in_address(text: &str) -> bool {
     text.split("://").skip(1).any(|rest| {
         let address = rest.split(char::is_whitespace).next().unwrap_or("");
         address.rsplit_once('@').and_then(|(user, _)| user.split_once(':')).is_some_and(|(name, password)| {
-            let port = password.split_once('/').is_some_and(|(p, _)| p.bytes().all(|b| b.is_ascii_digit()));
+            let host = name.contains('.') || name == "localhost";
+            let port =
+                host && password.split_once('/').is_some_and(|(p, _)| p.bytes().all(|b| b.is_ascii_digit()));
             !password.is_empty() && !port && !name.contains('/') && !placeholder(password)
         })
     })
@@ -304,6 +315,8 @@ mod tests {
             "Set the password to hunter2".into(),
             "The password was changed to hunter2".into(),
             "Staging login is admin, pass: hunter2".into(),
+            "postgres://admin:2024/xKq@db/app".into(),
+            "password: \"correct horse battery staple\"".into(),
             "API_KEYS=abc12345".into(),
             "PASSWORDS: HUNTER2".into(),
             "PASSWORD FOR ÜBUNG IS HUNTER2".into(),

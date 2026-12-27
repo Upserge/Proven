@@ -273,8 +273,10 @@ impl Memory {
 
     /// The person rejects or deletes a fact. Its text and that of the versions it replaced are erased,
     /// also where they wait or were replaced under another number. Chats that already have it are told that it no longer holds.
-    /// After an error, call it again to finish the erasing.
-    pub fn remove(&mut self, project: u64, fact: u64) -> Result<()> {
+    /// `shown` is the status the person saw: if a chat corrected the fact in the meantime, nothing happens
+    /// and the person has to look again, because the correction would stay in use. After a storage error,
+    /// call it again to finish the erasing.
+    pub fn remove(&mut self, project: u64, fact: u64, shown: Status) -> Result<()> {
         self.change(project, |c| {
             let Some(found) = c.fact(fact)? else {
                 // Already removed: only the erasing below may be left to do.
@@ -284,6 +286,9 @@ impl Memory {
                     false => Err(Error::NoSuchFact),
                 };
             };
+            if found.status != shown {
+                return Err(Error::Changed);
+            }
             // The same text can also be in the past of another fact, or wait for the person again.
             let copies: Vec<Fact> = {
                 let mut q = c.tx.prepare(&format!(

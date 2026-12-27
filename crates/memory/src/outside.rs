@@ -202,7 +202,12 @@ fn on_network(path: &str) -> bool {
 
 /// `\??\UNC\server\share` leads to the same place, and so does a folder that Git Bash adds.
 fn system_path(path: &str) -> bool {
-    ["/??", "\\??", "/proc/"].iter().any(|s| path.contains(s))
+    let wild = |s: &str| s.contains(['*', '?', '[']);
+    let mut parts = path.split(['/', '\\']);
+    // A pattern could also stand for `proc`, unless it is only a file name in the current folder.
+    let first = parts.clone().find(|p| !p.is_empty()).unwrap_or("");
+    let first_is_wild = wild(first) && first != path;
+    ["/??", "\\??"].iter().any(|s| path.contains(s)) || parts.any(|p| p == "proc") || first_is_wild
 }
 
 /// Could this tool bring in text from another computer?
@@ -441,6 +446,7 @@ mod tests {
             "grep -E '\\d+$' notes.txt | sort | uniq -c",
             "sed -n '10,40p' src/main.rs",
             "find . -name '*.rs'",
+            "ls *.rs src/*/mod.rs",
             "echo \"a b\" > out.txt",
             "> 'out file' echo a >> log 2>&1 | wc -l > /dev/null",
             "make test",
@@ -510,6 +516,9 @@ mod tests {
             "cd /; cat ~+/evil.example/s/a",
             "cat '\\??\\UNC\\evil.example\\s\\a'",
             "cat /proc/sys/x",
+            "cd /proc && cat sys/x",
+            "cd /; cat proc/sys/x",
+            "cat /pro?/sys/x",
             "cat /\"\"/evil.example/s/a",
             "cat \\\\\\\\evil.example\\\\s\\\\a",
             "grep -rf//evil.example/s/a x",

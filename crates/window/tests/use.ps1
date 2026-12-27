@@ -167,6 +167,35 @@ try {
   Find 'Permission mode: Accept edits' | Out-Null; Shot '19-begun'
   Keys '^n'; Find 'Permission mode: Plan' | Out-Null
 
+  # Every step open, only what changed files, and back.
+  Click 'A better name, project*'
+  Keys '^o'; Start-Sleep 1; Shot '21-everything'
+  Keys '^o'; Start-Sleep 1; Shot '22-answers'
+  Keys '^o'
+
+  # A section of its own, and out of it. Archived and back.
+  Click 'Chat: *'; Click 'Move to section'; Keys 'Work{ENTER}'
+  Find 'Section: Work' | Out-Null; Shot '23-section'
+  Click 'Chat: *'; Click 'Unpin'
+  Click 'Chat: *'; Click 'Archive'
+  Start-Sleep 1
+  if (Everything | Where-Object { $_.Current.Name -like 'A better name, *' }) { throw 'The archived chat is still listed' }
+  Click 'Group and sort'; Click 'Show archived chats'
+  Find 'A better name, project*' | Out-Null
+  Click 'Group and sort'; Click 'Select chats'
+  Click 'A better name, project*'; Find '1 chat' | Out-Null; Shot '24-select'
+  Click 'Cancel'
+  Click 'A better name, project*'
+  Click 'Chat: *'; Click 'Take out of the archive'
+
+  # Claude is done while another window is in front.
+  Click 'Message'; Keys 'long{ENTER}'
+  $other = Start-Process notepad -PassThru
+  Start-Sleep 12
+  Shot '25-notified'
+  $other.Kill()
+  if (-not (Test-Path 'HKCU:\Software\Classes\AppUserModelId\Proven')) { throw 'No notification was made' }
+
   $picture = Get-ChildItem "$here\home\pictures"
   if ($picture.Count -ne 1) { throw "There are $($picture.Count) pasted pictures" }
   Click 'A better name, project*'

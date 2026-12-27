@@ -18,6 +18,10 @@ export struct Entry {
     // It can be pinned, and is.
     saved: bool,
     pinned: bool,
+    archived: bool,
+    picked: bool,
+    // The heading of a part that the person made.
+    own: bool,
 }
 
 export component Main inherits Window {
@@ -86,6 +90,10 @@ export component Main inherits Window {
     // The chat is in the history. Deleting it is asked about first.
     in property <bool> saved;
     in property <bool> pinned;
+    in property <bool> archived;
+    in property <int> deleting-count;
+    in property <string> deleting-what;
+    in property <int> deleting-kept;
     in property <bool> can-delete;
     in property <bool> deleting;
     in property <bool> may-delete;
@@ -98,6 +106,26 @@ export component Main inherits Window {
 
     // The window's own choices.
     in property <bool> by-folder;
+    in property <bool> show-archived;
+    in property <bool> quiet;
+    // 0: a line for each tool, 1: all tools open, 2: only what changed files.
+    in property <int> view;
+    in property <[Choice]> sections;
+    // Several chats are being picked.
+    in property <bool> picking;
+    in property <int> picked;
+    callback pick-some();
+    callback pick-none();
+    callback toggle-pick(string);
+    // The picked chats, or this one.
+    callback archive(string, bool);
+    // The chat, and "in/" with the name of the section, or without one.
+    callback put(string, string);
+    callback rename-section(string, string);
+    callback remove-section(string);
+    callback set-show-archived(bool);
+    callback set-quiet(bool);
+    callback set-view(int);
     in property <bool> narrow;
     in property <int> appearance <=> Look.wanted;
     in property <int> theme <=> Look.theme;
@@ -134,6 +162,10 @@ export component Main inherits Window {
     property <bool> menu-saved;
     property <bool> menu-field;
     property <bool> menu-pinned;
+    property <bool> menu-archived;
+    // The section that the menu is for.
+    property <string> menu-section;
+    public function show-chat(id: string) { close-menu(); if (searching) { close-search(); } root.pick-none(); open-chat(id); }
     // Something is in front of the window, so nothing behind it can be pressed.
     // The second answer of the question has the keyboard.
     property <bool> second;
@@ -256,13 +288,15 @@ export component Main inherits Window {
     function open-chat(id: string) { renamed = ""; page = ""; root.pick(id); to-box(); }
     function begin() { renamed = ""; page = ""; menu = ""; if (searching) { searching = false; root.search(""); } root.new-chat(); to-box(); }
     function chosen(c: string) {
-        picked = menu;
+        // One menu takes the place of another.
+        if (c == "move") { menu = "move"; return; }
+        from-menu = menu;
         close-menu();
-        if (picked == "folder") {
+        if (from-menu == "folder") {
             if (c == "browse") { root.browse(); } else { root.set-folder(c); }
-        } else if (picked == "model") {
+        } else if (from-menu == "model") {
             root.set-model(c);
-        } else if (picked == "mode") {
+        } else if (from-menu == "mode") {
             root.set-mode(c);
         } else if (c == "by-folder") {
             root.set-by-folder(true);
@@ -270,7 +304,17 @@ export component Main inherits Window {
             root.set-by-folder(false);
         } else if (c == "pin") {
             root.pin(menu-chat, !menu-pinned);
-        } else if (picked == "chat") {
+        } else if (from-menu == "move") {
+            root.put(menu-chat, c);
+        } else if (from-menu == "section") {
+            root.remove-section(menu-section);
+        } else if (c == "archived") {
+            root.set-show-archived(!show-archived);
+        } else if (c == "some") {
+            root.pick-some();
+        } else if (c == "archive") {
+            root.archive(menu-chat, !menu-archived);
+        } else if (from-menu == "chat") {
             // The rest is done where the person can see which chat it is.
             if (menu-chat != chat || covered) { open-chat(menu-chat); }
             if (c == "rename") { renamed = chat; }
@@ -278,7 +322,7 @@ export component Main inherits Window {
             if (c == "delete") { root.ask-delete(); }
         }
     }
-    property <string> picked;
+    property <string> from-menu;
     // There is something to send.
     property <bool> something: box.text != "" || files.length > 0;
     function say() {
@@ -299,10 +343,11 @@ export component Main inherits Window {
         capture-key-pressed(e) => {
             if (front && !e.modifiers.control && (e.text == Key.Tab || e.text == Key.Backtab)) {
                 // Not to what is behind.
-                if (deleting) { second = !second; } else if (menu == "folder") { menu-field = !menu-field; }
+                if (deleting) { second = !second; } else if (menu == "folder" || menu == "move" || menu == "section") { menu-field = !menu-field; }
                 return accept;
             }
             if (page != "" && !front && e.text == Key.Escape) { close-page(); return accept; }
+            if (picking && !front && e.text == Key.Escape) { root.pick-none(); return accept; }
             if (deleting) {
                 if (e.text == Key.Escape) { root.keep(); root.uncovered(); to-box(); return accept; }
                 return reject;
@@ -313,6 +358,7 @@ export component Main inherits Window {
             if (e.text == "/") { if (page == "shortcuts") { close-page(); } else if (!searching) { open-page("shortcuts"); } return accept; }
             if (e.text == ",") { if (!searching) { open-page("settings"); } return accept; }
             if (front) { return reject; }
+            if (e.text == "o") { root.set-view(mod(view + 1, 3)); return accept; }
             if (e.text == Key.Tab || e.text == Key.Backtab) { page = ""; renamed = ""; root.step(e.modifiers.shift || e.text == Key.Backtab ? -1 : 1); to-box(); return accept; }
             if (e.modifiers.shift && (e.text == "I" || e.text == "i" || e.text == "E" || e.text == "e") && !covered && !asking) { open-models(); return accept; }
             if (e.modifiers.shift && (e.text == "M" || e.text == "m") && !covered && !asking) { open-modes(); return accept; }
@@ -356,19 +402,30 @@ export component Main inherits Window {
                             if !c.heading: Rectangle {
                                 accessible-role: button;
                                 accessible-label: c.title + ", " + c.folder + (c.status == "" ? "" : ", " + c.status);
-                                accessible-action-default => { open-chat(c.id); }
+                                accessible-checkable: picking;
+                                accessible-checked: c.picked;
+                                accessible-action-default => { press(); }
+                            }
+                            function press() { if (picking) { root.toggle-pick(c.id); } else { open-chat(c.id); } }
+                            function offer-section(x: length, y: length) {
+                                menu-section = c.title;
+                                open-menu("section", x, y, false);
                             }
                             function offer(x: length, y: length) {
                                 menu-chat = c.id;
                                 menu-saved = c.saved;
                                 menu-pinned = c.pinned;
+                                menu-archived = c.archived;
                                 open-menu("chat", x, y, y > root.height - 200px);
                             }
                             t := TouchArea {
-                                enabled: !c.heading;
-                                clicked => { open-chat(c.id); }
+                                enabled: !c.heading || c.own;
+                                clicked => { if (!c.heading) { press(); } }
                                 pointer-event(e) => {
-                                    if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                                    if (picking || e.button != PointerEventButton.right || e.kind != PointerEventKind.up) { return; }
+                                    if (c.heading) {
+                                        offer-section(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                    } else {
                                         offer(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                                     }
                                 }
@@ -378,6 +435,19 @@ export component Main inherits Window {
                                 padding-right: more.visible ? 34px : 8px;
                                 padding-top: c.heading ? 10px : 0px;
                                 spacing: 6px;
+                                if picking && !c.heading: VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 15px;
+                                        height: 15px;
+                                        border-radius: 4px;
+                                        opacity: c.saved ? 1 : 0.35;
+                                        background: c.picked ? Look.accent : transparent;
+                                        border-width: c.picked ? 0px : 1.5px;
+                                        border-color: Look.faint;
+                                        if c.picked: Icon { size: 15px; draws: Drawn.check; ink: Look.words; }
+                                    }
+                                }
                                 Text { accessible-role: none; text: c.title; font-size: c.heading ? 12px : 13px; color: c.heading ? Look.faint : Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                                 if c.waiting: Text { accessible-role: none; text: c.status; font-size: 11px; color: Look.accent; vertical-alignment: center; }
                                 if c.waiting || c.working: VerticalLayout {
@@ -385,11 +455,20 @@ export component Main inherits Window {
                                     Rectangle { width: 8px; height: 8px; border-radius: 4px; background: c.waiting ? Look.accent : transparent; border-width: 1.5px; border-color: c.waiting ? Look.accent : Look.faint; }
                                 }
                             }
+                            if c.own && !picking: IconPress {
+                                x: parent.width - self.width - (i == 0 ? 32px : 4px);
+                                y: 6px;
+                                size: 26px;
+                                opacity: t.has-hover || self.over || (menu == "section" && menu-section == c.title) ? 1 : 0;
+                                name: "Section: " + c.title;
+                                draws: Drawn.dots;
+                                clicked => { offer-section(self.absolute-position.x, self.absolute-position.y + 30px); }
+                            }
                             more := IconPress {
                                 x: parent.width - self.width - 4px;
                                 y: c.heading ? 6px : 3px;
                                 size: 26px;
-                                visible: c.heading ? i == 0 : t.has-hover || self.over || (menu == "chat" && menu-chat == c.id);
+                                visible: picking ? false : c.heading ? i == 0 : t.has-hover || self.over || (menu == "chat" && menu-chat == c.id);
                                 name: c.heading ? "Group and sort" : "More for " + c.title;
                                 draws: c.heading ? Drawn.sort : Drawn.dots;
                                 clicked => {
@@ -400,6 +479,17 @@ export component Main inherits Window {
                                     }
                                 }
                             }
+                        }
+                    }
+                    if picking: VerticalLayout {
+                        padding: 4px;
+                        spacing: 6px;
+                        Text { text: picked == 0 ? "Press the chats you want" : picked == 1 ? "1 chat" : picked + " chats"; font-size: 12px; color: Look.faint; horizontal-alignment: center; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Press { text: "Archive"; enabled: picked > 0 && connected; clicked => { root.archive("", true); } }
+                            Press { text: "Delete"; enabled: picked > 0 && connected; clicked => { root.ask-delete(); } }
+                            Press { text: "Cancel"; clicked => { root.pick-none(); } }
                         }
                     }
                     if !stopped && active: LinePress { text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
@@ -442,9 +532,12 @@ export component Main inherits Window {
                         enabled: !noting && !asking;
                         opacity: 1;
                         clicked => {
+                            // This menu is about this chat, not about the picked ones.
+                            root.pick-none();
                             menu-chat = chat;
                             menu-saved = saved;
                             menu-pinned = pinned;
+                            menu-archived = archived;
                             open-menu("chat", self.absolute-position.x, self.absolute-position.y + 34px, false);
                         }
                     }
@@ -545,6 +638,21 @@ export component Main inherits Window {
                                 LinePress { text: "Newest first"; on: !by-folder; clicked => { root.set-by-folder(false); } }
                                 LinePress { text: "Grouped by folder"; on: by-folder; clicked => { root.set-by-folder(true); } }
                             }
+                            Rectangle { height: 8px; }
+                            Text { text: "What Claude does on the way"; font-weight: 600; color: Look.ink; }
+                            HorizontalLayout {
+                                alignment: LayoutAlignment.start;
+                                spacing: 6px;
+                                for v[i] in ["A line for each step", "Everything", "Only file changes"]: LinePress { text: v; on: root.view == i; clicked => { root.set-view(i); } }
+                            }
+                            Rectangle { height: 8px; }
+                            Text { text: "When Claude is done or needs you, and you are in another window"; font-weight: 600; color: Look.ink; wrap: word-wrap; }
+                            HorizontalLayout {
+                                alignment: LayoutAlignment.start;
+                                spacing: 6px;
+                                LinePress { text: "Tell me"; on: !quiet; clicked => { root.set-quiet(false); } }
+                                LinePress { text: "Stay quiet"; on: quiet; clicked => { root.set-quiet(true); } }
+                            }
                         }
                         if page == "shortcuts": VerticalLayout {
                             max-height: self.preferred-height;
@@ -559,6 +667,7 @@ export component Main inherits Window {
                                 { does: "Name a file in the folder", keys: "@" },
                                 { does: "Add a copied picture or file", keys: "Ctrl+V" },
                                 { does: "Permission mode", keys: "Ctrl+Shift+M" },
+                                { does: "Show more or less of what Claude does", keys: "Ctrl+O" },
                                 { does: "Settings", keys: "Ctrl+," },
                                 { does: "Keyboard shortcuts", keys: "Ctrl+/" },
                             ]: HorizontalLayout {
@@ -907,7 +1016,7 @@ export component Main inherits Window {
             clicked => { close-menu(); }
             pointer-event(e) => { if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) { close-menu(); } }
             Panel {
-                width: menu == "sort" || menu == "chat" ? 200px : menu == "folder" ? 340px : 300px;
+                width: menu == "sort" || menu == "chat" || menu == "section" ? 210px : menu == "move" ? 260px : menu == "folder" ? 340px : 300px;
                 height: inside.preferred-height;
                 x: max(8px, min(menu-x, root.width - self.width - 8px));
                 y: max(8px, min(menu-above ? menu-y - self.height : menu-y, root.height - self.height - 8px));
@@ -920,16 +1029,23 @@ export component Main inherits Window {
                     spacing: 5px;
                     list-of-choices := Choices {
                         tight: root.height < 560px;
+                        of: menu;
                         items: menu == "folder" ? folders
                             : menu == "model" ? models
                             : menu == "mode" ? modes
                             : menu == "usage" ? []
+                            : menu == "move" ? sections
+                            : menu == "section" ? [{ id: "remove", text: "Remove section", hint: "Its chats stay" }]
                             : menu == "sort" ? [
                                 { id: "by-time", text: "Newest first", on: !by-folder },
                                 { id: "by-folder", text: "Group by folder", on: by-folder },
+                                { id: "archived", text: "Show archived chats", on: show-archived },
+                                { id: "some", text: "Select chats" },
                             ] : [
                                 { id: "pin", text: menu-pinned ? "Unpin" : "Pin", off: !menu-saved },
                                 { id: "rename", text: "Rename", off: !menu-saved || !connected },
+                                { id: "move", text: "Move to section", off: !menu-saved },
+                                { id: "archive", text: menu-archived ? "Take out of the archive" : "Archive", off: !menu-saved || !connected || (!menu-archived && menu-chat == chat && !can-delete) },
                                 { id: "notes", text: "Shared notes", off: !connected },
                                 { id: "delete", text: "Delete", off: !menu-saved || !connected || (menu-chat == chat && !can-delete) },
                             ];
@@ -942,6 +1058,15 @@ export component Main inherits Window {
                         accepted(t) => { close-menu(); if (t != "") { root.set-folder(t); } }
                         escaped => { close-menu(); }
                         // The Tab key goes between the choices and this.
+                        property <bool> typing: menu-field;
+                        changed typing => { if (typing) { self.start(); } else { list-of-choices.take-keys(); } }
+                    }
+                    if menu == "move" || menu == "section": Field {
+                        height: 32px;
+                        name: menu == "move" ? "Name of a new section" : "New name";
+                        init => { if (menu == "move" && sections.length == 0) { self.start(); } }
+                        accepted(t) => { from-menu = menu; close-menu(); if (t != "") { if (from-menu == "move") { root.put(menu-chat, "in/" + t); } else { root.rename-section(menu-section, t); } } }
+                        escaped => { close-menu(); }
                         property <bool> typing: menu-field;
                         changed typing => { if (typing) { self.start(); } else { list-of-choices.take-keys(); } }
                     }
@@ -1023,9 +1148,15 @@ export component Main inherits Window {
                 ask-again := VerticalLayout {
                     padding: 20px;
                     spacing: 12px;
-                    Text { text: "Delete this chat?"; font-size: 18px; font-weight: 600; color: Look.ink; }
-                    Text { text: heading; color: Look.ink; wrap: word-wrap; }
-                    Text { text: "Everything saved about it is deleted too. This cannot be undone."; color: Look.faint; wrap: word-wrap; }
+                    Text { text: deleting-count == 1 ? "Delete this chat?" : "Delete " + deleting-count + " chats?"; font-size: 18px; font-weight: 600; color: Look.ink; }
+                    ScrollView {
+                        height: min(200px, titles.preferred-height);
+                        content-width: self.visible-width;
+                        content-height: titles.preferred-height;
+                        titles := Text { x: 0; y: 0; width: parent.width - 12px; text: deleting-what; color: Look.ink; wrap: word-wrap; }
+                    }
+                    if deleting-kept > 0: Text { text: deleting-kept == 1 ? "1 other stays, because Claude is busy in it." : deleting-kept + " others stay, because Claude is busy in them."; color: Look.faint; wrap: word-wrap; }
+                    Text { text: deleting-count == 1 ? "Everything saved about it is deleted too. This cannot be undone." : "Everything saved about them is deleted too. This cannot be undone."; color: Look.faint; wrap: word-wrap; }
                     HorizontalLayout {
                         alignment: end;
                         spacing: 8px;

@@ -1,5 +1,6 @@
 //! The window. It shows the model and passes on presses, and nothing else.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod notify;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod ui {
     slint::include_modules!();
@@ -9,13 +10,14 @@ use proven_window::changes::{self, Sign};
 use proven_window::files;
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
-use proven_window::model::{short_folder, summary, Chat, Item, Model, USUAL};
+use proven_window::model::{short_folder, summary, Alert, Chat, Item, Model, USUAL};
 use proven_window::notes::Notes;
-use proven_window::prefs::{Appearance, Prefs, Theme};
+use proven_window::prefs::{Appearance, Prefs, Theme, View};
 use proven_window::usage;
-use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+use slint::winit_030::{winit, winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -65,6 +67,7 @@ struct Shown {
     chat: Option<u64>,
     version: u64,
     given_back: u64,
+    view: View,
     /// For each item: a copy to compare with, and how many rows it has.
     items: Vec<(Item, usize)>,
 }
@@ -338,6 +341,51 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         }
     });
     let a = Rc::clone(app);
+    w.on_pick_some(on(app, |m| m.pick_some(true)));
+    w.on_pick_none(on(app, |m| m.pick_some(false)));
+    w.on_toggle_pick(move |id| {
+        if let Ok(id) = id.parse() {
+            a.model.borrow_mut().pick(id);
+        }
+        a.refresh();
+    });
+    let a = Rc::clone(app);
+    w.on_archive(move |id, on| {
+        // The picked chats, or this one.
+        let ids: Vec<u64> = match &a.model.borrow().picked {
+            Some(picked) => picked.iter().copied().collect(),
+            None => id.parse().into_iter().collect(),
+        };
+        let saved: Vec<u64> = if on {
+            a.model.borrow_mut().archive(&ids, Instant::now())
+        } else {
+            a.model.borrow().chats.iter().filter(|c| ids.contains(&c.id)).filter_map(|c| c.saved).collect()
+        };
+        a.prefer(|p| p.archive(&saved, on));
+    });
+    let a = Rc::clone(app);
+    w.on_put(move |id, section| {
+        let saved =
+            a.model.borrow().chats.iter().find(|c| c.id.to_string() == id.as_str()).and_then(|c| c.saved);
+        if let Some(saved) = saved {
+            a.prefer(|p| p.put(saved, section.strip_prefix("in/")));
+        }
+    });
+    let a = Rc::clone(app);
+    w.on_rename_section(move |old, new| a.prefer(|p| p.rename_section(&old, &new)));
+    let a = Rc::clone(app);
+    w.on_remove_section(move |name| a.prefer(|p| p.remove_section(&name)));
+    let a = Rc::clone(app);
+    w.on_set_show_archived(move |yes| a.prefer(|p| p.show_archived = yes));
+    let a = Rc::clone(app);
+    w.on_set_quiet(move |yes| a.prefer(|p| p.quiet = yes));
+    let a = Rc::clone(app);
+    w.on_set_view(move |i| {
+        if let Some(view) = View::ALL.get(i as usize) {
+            a.prefer(|p| p.view = *view);
+        }
+    });
+    let a = Rc::clone(app);
     w.on_set_by_folder(move |yes| a.prefer(|p| p.by_folder = yes));
     let a = Rc::clone(app);
     w.on_set_narrow(move |yes| a.prefer(|p| p.narrow = yes));
@@ -389,6 +437,10 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     let a = Rc::clone(app);
     w.on_send(move |t| {
         let taken = a.model.borrow_mut().say(&t);
+        let saved = a.model.borrow().chat().and_then(|c| c.saved);
+        if let Some(saved) = saved.filter(|s| taken && a.prefs.borrow().archived.contains(s)) {
+            a.prefer(|p| p.archive(&[saved], false));
+        }
         a.follow.set(true);
         a.refresh();
         a.to_end();
@@ -753,6 +805,7 @@ impl App {
         }
         self.drawn.set(Instant::now());
         let Some(w) = self.window.upgrade() else { return };
+        self.alert(&w);
         let m = self.model.borrow();
         let prefs = self.prefs.borrow();
         let entry = |c: &Chat| Entry {
@@ -766,7 +819,10 @@ impl App {
             current: Some(c.id) == m.selected,
             saved: c.saved.is_some(),
             pinned: c.saved.is_some_and(|s| prefs.pins.contains(&s)),
+            archived: c.saved.is_some_and(|s| prefs.archived.contains(&s)),
+            picked: m.picked.as_ref().is_some_and(|p| p.contains(&c.id)),
             heading: false,
+            own: false,
         };
         let list = lines(&m.chats, &prefs);
         let found = m.found.iter().map(|f| Entry {
@@ -785,9 +841,23 @@ impl App {
         w.set_results_ready(m.words.is_empty() || m.searched);
         let entries = list.iter().map(|l| match l {
             Line::Heading(h) => Entry { title: (*h).into(), heading: true, ..Entry::default() },
+            Line::Section(h) => Entry { title: (*h).into(), heading: true, own: true, ..Entry::default() },
             Line::Chat(c) => entry(c),
         });
         same_or_set(&w.get_chats(), entries.collect(), |v| w.set_chats(v));
+        w.set_picking(m.picked.is_some());
+        w.set_picked(m.picked.as_ref().map_or(0, BTreeSet::len) as i32);
+        let sections = prefs.sections.iter().map(|s| Choice {
+            id: format!("in/{}", s.name).into(),
+            text: s.name.as_str().into(),
+            ..Choice::default()
+        });
+        let none = Choice { id: "in/".into(), text: "No section".into(), ..Choice::default() };
+        let sections = sections.chain((!prefs.sections.is_empty()).then_some(none));
+        same_or_set(&w.get_sections(), sections.collect(), |v| w.set_sections(v));
+        w.set_show_archived(prefs.show_archived);
+        w.set_quiet(prefs.quiet);
+        w.set_view(View::ALL.iter().position(|v| *v == prefs.view).unwrap_or_default() as i32);
         w.set_by_folder(prefs.by_folder);
         w.set_narrow(prefs.narrow);
         w.set_appearance(match prefs.look {
@@ -825,6 +895,7 @@ impl App {
         w.set_nothing_found(m.searched && m.found.is_empty());
         w.set_can_delete(m.connected && c.may_delete());
         w.set_pinned(entry(c).pinned);
+        w.set_archived(entry(c).archived);
         w.set_folder(c.folder.trim().into());
         w.set_may_add(cfg!(windows));
         let files = c.files.iter().map(|f| files::label(f).into());
@@ -923,6 +994,11 @@ impl App {
         let deleting = m.deleting(now);
         w.set_deleting(deleting.is_some());
         w.set_may_delete(deleting == Some(true));
+        let titles = m.to_delete();
+        w.set_deleting_count(titles.len() as i32);
+        w.set_deleting_what(titles.join("\n").into());
+        let kept = m.picked.as_ref().map_or(0, |p| p.len().saturating_sub(titles.len()));
+        w.set_deleting_kept(kept as i32);
         w.set_may_resume(may_resume);
         if m.connected
             && ((m.stopped && !may_resume)
@@ -965,6 +1041,54 @@ impl App {
         }
         if changed && self.follow.get() {
             self.to_end();
+        }
+    }
+
+    /// Says outside the window what happened, if the person looks at something else.
+    fn alert(&self, w: &Main) {
+        let alerts = std::mem::take(&mut self.model.borrow_mut().alerts);
+        if alerts.is_empty() || self.prefs.borrow().quiet {
+            return;
+        }
+        let ask = winit::window::UserAttentionType::Informational;
+        let elsewhere = w.window().with_winit_window(|w| {
+            let elsewhere = !w.has_focus();
+            if elsewhere {
+                w.request_user_attention(Some(ask));
+            }
+            elsewhere
+        });
+        if elsewhere != Some(true) {
+            return;
+        }
+        let m = self.model.borrow();
+        for c in &m.chats {
+            // Only the newest about each chat.
+            let Some((_, what)) = alerts.iter().rev().find(|(id, _)| *id == c.id) else { continue };
+            let text = match what {
+                Alert::Done => "Claude is done.",
+                Alert::Stopped => "Claude has stopped.",
+                Alert::NeedsYou => "Claude needs your answer.",
+            };
+            let id = c.id;
+            // Windows may not allow notifications. The sidebar says the same.
+            let _ = notify::notify(id, &c.title(), text, move || {
+                let _ = slint::invoke_from_event_loop(move || {
+                    HERE.with(|h| h.borrow().iter().for_each(|a| a.come_to(id)));
+                });
+            });
+        }
+    }
+
+    /// The person pressed a notification about this chat.
+    fn come_to(self: &Rc<Self>, id: u64) {
+        let Some(w) = self.window.upgrade() else { return };
+        w.window().with_winit_window(|w| {
+            w.set_minimized(false);
+            w.focus_window();
+        });
+        if self.model.borrow().chats.iter().any(|c| c.id == id) {
+            w.invoke_show_chat(id.to_string().into());
         }
     }
 
@@ -1035,8 +1159,9 @@ impl App {
     /// Brings the rows up to date. Returns whether any changed.
     fn show(&self, c: &Chat) -> bool {
         let mut s = self.shown.borrow_mut();
-        if s.chat != Some(c.id) {
-            *s = Shown { chat: Some(c.id), ..Shown::default() };
+        let view = self.prefs.borrow().view;
+        if s.chat != Some(c.id) || s.view != view {
+            *s = Shown { chat: Some(c.id), view, ..Shown::default() };
             self.rows.set_vec(Vec::new());
         } else if s.version == c.version && s.given_back == c.given_back {
             return false;
@@ -1053,7 +1178,7 @@ impl App {
                 }
             }
             changed = true;
-            let new = rows(i, item);
+            let new = rows(i, item, view);
             let had = s.items.get(i).map_or(0, |x| x.1);
             for (j, row) in new.iter().enumerate() {
                 if j >= had {
@@ -1144,7 +1269,7 @@ fn bold(s: &str) -> StyledText {
     }
 }
 
-fn rows(i: usize, item: &Item) -> Vec<Row> {
+fn rows(i: usize, item: &Item, view: View) -> Vec<Row> {
     let row = |kind, words, s: &str| Row { kind, words, plain: s.into(), item: i as i32, ..Row::default() };
     let plain = |kind, s: &str| row(kind, StyledText::from_plain_text(s), s);
     match item {
@@ -1165,6 +1290,12 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
                 Block::Code { language, text } => Row { label: language.into(), ..plain(Kind::Code, &text) },
             })
             .collect(),
+        // Something that went wrong or was refused can be the reason for what Claude says.
+        Item::Tool { change: None, allowed, done, open: false, .. }
+            if view == View::Answers && *allowed != Some(false) && !matches!(done, Some((false, _))) =>
+        {
+            vec![]
+        }
         Item::Tool { tool, details, allowed, done, change, open, .. } => {
             let outcome = match (allowed, done) {
                 (Some(false), _) => "You said no",
@@ -1189,7 +1320,8 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
                 ..plain(Kind::Tool, "")
             };
             let mut all = vec![head];
-            if *open {
+            // A press closes it when all are open.
+            if *open != (view == View::Everything) {
                 all.push(Row { label: "Asked".into(), ..plain(Kind::Code, details) });
                 if let Some((_, result)) = done {
                     all.push(Row { label: "Result".into(), ..plain(Kind::Code, result) });

@@ -6,7 +6,7 @@ use crate::notes::{self, Notes};
 use proven_link::{
     Card, Effort, Event, Found, Limit, Look, Message, Mode, Reply, Request, Span, State, Status,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 /// A card that has only just come up cannot be allowed yet. Otherwise a press meant for the card
@@ -253,6 +253,15 @@ pub enum Why {
     Other,
 }
 
+/// Something that the person may want to hear about while they look at something else.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Alert {
+    Done,
+    /// The turn ended in another way than it should.
+    Stopped,
+    NeedsYou,
+}
+
 #[derive(Debug, Default)]
 pub struct Model {
     pub chats: Vec<Chat>,
@@ -286,8 +295,12 @@ pub struct Model {
     /// `found` is the answer to `words`.
     pub searched: bool,
     pub found: Vec<Found>,
-    /// The chat that the person may want to delete, and since when they are asked.
-    deleting: Option<(u64, Instant)>,
+    /// The chats that the person may want to delete, and since when they are asked.
+    deleting: Option<(Vec<u64>, Instant)>,
+    /// The chats that the person picked in the list to do something with all of them.
+    pub picked: Option<BTreeSet<u64>>,
+    /// What happened in which chat, to be shown outside the window.
+    pub alerts: Vec<(u64, Alert)>,
     /// The page with shared notes, and how many wait for the person in each folder.
     pub notes: Notes,
     pub notes_waiting: BTreeMap<String, u32>,
@@ -581,9 +594,73 @@ impl Model {
         }
     }
 
-    /// The person may want to delete the selected chat, and is asked first.
+    /// The person may want to delete the picked chats, or else the selected one, and is asked first.
     pub fn ask_delete(&mut self, now: Instant) {
-        self.deleting = self.chat().filter(|c| c.may_delete()).map(|c| (c.id, now));
+        let ids: Vec<u64> = match &self.picked {
+            Some(picked) => {
+                self.chats.iter().filter(|c| picked.contains(&c.id) && c.may_delete()).map(|c| c.id).collect()
+            }
+            None => self.chat().filter(|c| c.may_delete()).map(|c| c.id).into_iter().collect(),
+        };
+        let picked = self.picked.as_ref().map_or(0, BTreeSet::len);
+        if ids.is_empty() {
+            self.stay(picked);
+            self.deleting = None;
+        } else {
+            self.deleting = Some((ids, now));
+        }
+    }
+
+    /// Says that this many of the picked chats are left as they are.
+    fn stay(&mut self, chats: usize) {
+        self.problem = match chats {
+            0 => return,
+            1 => Some("1 chat stays, because Claude is busy in it.".into()),
+            n => Some(format!("{n} chats stay, because Claude is busy in them.")),
+        };
+    }
+
+    /// The titles of the chats that the question is about.
+    pub fn to_delete(&self) -> Vec<String> {
+        let ids = self.deleting.as_ref().map_or(&[][..], |(ids, _)| ids);
+        self.chats.iter().rev().filter(|c| ids.contains(&c.id)).map(Chat::title).collect()
+    }
+
+    /// Begins or ends picking several chats.
+    pub fn pick_some(&mut self, on: bool) {
+        self.deleting = None;
+        self.picked = on.then(BTreeSet::new);
+    }
+
+    pub fn pick(&mut self, id: u64) {
+        let saved = self.chats.iter().any(|c| c.id == id && c.saved.is_some());
+        if let Some(picked) = self.picked.as_mut().filter(|_| saved && self.deleting.is_none()) {
+            if !picked.remove(&id) {
+                picked.insert(id);
+            }
+        }
+    }
+
+    /// Puts these chats away, and ends those that run. Returns their numbers in the history. A chat in which
+    /// Claude is busy stays.
+    pub fn archive(&mut self, ids: &[u64], now: Instant) -> Vec<u64> {
+        let mut saved = vec![];
+        for c in self.chats.iter().filter(|c| ids.contains(&c.id) && c.may_delete()) {
+            if let Some(thread) = c.thread {
+                if !self.connected {
+                    continue;
+                }
+                self.out.push((Request::End { thread }, Why::Other));
+            }
+            saved.extend(c.saved);
+        }
+        if self.chat().is_some_and(|c| c.saved.is_some_and(|s| saved.contains(&s))) {
+            self.new_chat(now);
+        }
+        if self.picked.take().is_some() {
+            self.stay(ids.len().saturating_sub(saved.len()));
+        }
+        saved
     }
 
     pub fn keep(&mut self) {
@@ -602,19 +679,26 @@ impl Model {
 
     /// Is the person being asked, and for long enough to mean the answer?
     pub fn deleting(&self, now: Instant) -> Option<bool> {
-        let (id, since) = self.deleting?;
-        (self.selected == Some(id)).then(|| self.connected && now.duration_since(since) >= SETTLE)
+        let (ids, since) = self.deleting.as_ref()?;
+        (self.picked.is_some() || ids.iter().all(|id| self.selected == Some(*id)))
+            .then(|| self.connected && now.duration_since(*since) >= SETTLE)
     }
 
     pub fn delete(&mut self, now: Instant) {
         if self.deleting(now) != Some(true) {
             return;
         }
-        self.deleting = None;
-        let Some(c) = self.selected.and_then(|id| self.get(id)).filter(|c| c.may_delete()) else { return };
+        self.picked = None;
+        for id in self.deleting.take().map(|(ids, _)| ids).unwrap_or_default() {
+            self.delete_one(id);
+        }
+    }
+
+    fn delete_one(&mut self, id: u64) {
+        let Some(c) = self.get(id).filter(|c| c.may_delete()) else { return };
         // Until the answer is here, nothing else can be done with it.
         c.doomed = true;
-        let (id, thread) = (c.id, c.thread);
+        let thread = c.thread;
         if let Some(thread) = thread {
             // Claude waits for the next message in it, so it has to end first.
             self.out.push((Request::End { thread }, Why::End(id)));
@@ -1397,6 +1481,7 @@ impl Model {
                 }
                 c.cards.push(card);
                 c.status = Status::Waiting;
+                self.alerts.push((id, Alert::NeedsYou));
             }
             Event::CardGone { card } => {
                 c.close(card, now);
@@ -1416,6 +1501,9 @@ impl Model {
                 c.status = if c.cards.is_empty() { Status::Idle } else { Status::Waiting };
                 if !ok {
                     c.note(format!("Stopped: {reason}"));
+                }
+                if c.cards.is_empty() {
+                    self.alerts.push((id, if ok { Alert::Done } else { Alert::Stopped }));
                 }
             }
             Event::ContextLost {} => {

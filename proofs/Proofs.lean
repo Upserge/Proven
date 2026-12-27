@@ -362,4 +362,109 @@ theorem opened_iff {init h g e g' a} (n : new = ok init) (H : History step init 
   rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
   rw [m]; simp only [inv n H]
 end chats
+
+/-! ## Saving and deleting chats -/
+namespace history
+open pairs
+
+/-- This thread was let onto the chat and its program has not exited. -/
+def Running (h : List (Event × Action)) (chat thread : Std.U64) : Prop :=
+  Since h (fun x => x = (.Begin chat thread, .Nothing)) (fun x => x.1 = .End chat thread)
+
+/-- The person asked to delete this chat, and that was allowed. -/
+def Deleted (h : List (Event × Action)) (chat : Std.U64) : Prop :=
+  (.UserDelete chat, .Delete ⟨chat⟩) ∈ h
+
+theorem facts (g : History) (e : Event) : ∃ g' a, step g e = ok (g', a) ∧
+    (∀ c t, (c, t) ∈ toList g'.running ↔
+      (e, a) = (.Begin c t, .Nothing) ∨ ((c, t) ∈ toList g.running ∧ e ≠ .End c t)) ∧
+    (∀ c, (∃ x, (c, x) ∈ toList g'.deleted) ↔
+      (e, a) = (.UserDelete c, .Delete ⟨c⟩) ∨ ∃ x, (c, x) ∈ toList g.deleted) ∧
+    (∀ c t, e = .Begin c t → (a = .Nothing ↔
+      (¬ ∃ x, (c, x) ∈ toList g.deleted) ∧ ¬ ∃ x, (c, x) ∈ toList g.running)) ∧
+    (∀ p, a = .Save p ↔ e = .Save p.chat p.thread ∧ (p.chat, p.thread) ∈ toList g.running) ∧
+    (∀ p, a = .Delete p ↔ e = .UserDelete p.chat ∧ ¬ ∃ t, (p.chat, t) ∈ toList g.running) := by
+  cases e with
+  | Begin c t =>
+    by_cases hd : ∃ b, (c, b) ∈ toList g.deleted
+    · exact ⟨g, .Refuse, by simp [step, has_first_eq, hd], by simp, by simp, by simp; grind, by simp, by simp⟩
+    · by_cases hr : ∃ b, (c, b) ∈ toList g.running
+      · exact ⟨g, .Refuse, by simp [step, has_first_eq, hd, hr], by simp, by simp, by simp; grind, by simp, by simp⟩
+      · exact ⟨{ g with running := .Cons c t g.running }, .Nothing,
+          by simp [step, has_first_eq, hd, hr, add_eq],
+          by intro i j; simp [toList]; grind, by simp, by simp; grind, by simp, by simp⟩
+  | Save c t =>
+    by_cases hr : (c, t) ∈ toList g.running
+    · exact ⟨g, .Save ⟨c, t⟩, by simp [step, has_eq, hr], by simp, by simp, by simp,
+        by rintro ⟨x, y⟩; simp; grind, by simp⟩
+    · exact ⟨g, .Refuse, by simp [step, has_eq, hr], by simp, by simp, by simp,
+        by rintro ⟨x, y⟩; simp; grind, by simp⟩
+  | End c t =>
+    obtain ⟨q, hq, hm⟩ := remove_eq g.running c t
+    refine ⟨_, _, by simp only [step, hq, Std.bind_ok]; rfl, ?_, by simp, by simp, by simp, by simp⟩
+    intro i j; simp [hm]; grind
+  | UserDelete c =>
+    by_cases hr : ∃ b, (c, b) ∈ toList g.running
+    · exact ⟨g, .Refuse, by simp [step, has_first_eq, hr], by simp, by simp, by simp, by simp,
+        by rintro ⟨x⟩; simp; grind⟩
+    · exact ⟨{ g with deleted := .Cons c c g.deleted }, .Delete ⟨c⟩, by simp [step, has_first_eq, hr, add_eq],
+        by simp, by intro i; simp [toList]; grind, by simp, by simp, by rintro ⟨x⟩; simp; grind⟩
+
+/-- RULE H1. Decisions about saving and deleting never crash or get stuck. -/
+theorem never_fails (g : History) (e : Event) : ∃ r, step g e = ok r := by
+  obtain ⟨g', a, h, _⟩ := facts g e; exact ⟨_, h⟩
+
+theorem inv {init h g} (n : new = ok init) (H : proven_core.History step init h g) :
+    (∀ c t, (c, t) ∈ toList g.running ↔ Running h c t) ∧
+    (∀ c, (∃ x, (c, x) ∈ toList g.deleted) ↔ Deleted h c) ∧
+    (∀ c t, Running h c t → ¬ Deleted h c) := by
+  induction H with
+  | start => simp [new] at n; subst n; simp [toList, Running, Deleted, since_nil]
+  | @next h g e g' a _ st ih =>
+    obtain ⟨g2, a2, st2, r, d, b, _, x⟩ := facts g e
+    rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+    obtain ⟨ir, id, ix⟩ := ih
+    have r' : ∀ c t, (c, t) ∈ toList g'.running ↔ Running ((e, a) :: h) c t := by
+      intro c t; rw [r, Running, since_cons, ir]; rfl
+    have d' : ∀ c, (∃ y, (c, y) ∈ toList g'.deleted) ↔ Deleted ((e, a) :: h) c := by
+      intro c; rw [d, id]; simp [Deleted, eq_comm]
+    refine ⟨r', d', ?_⟩
+    intro c t hr hd
+    rw [← r', r] at hr; rw [← d', d] at hd
+    rcases hr with hr | ⟨hr, _⟩ <;> rcases hd with hd | hd
+    · simp at hr hd; simp [hr.1] at hd
+    · simp at hr; exact ((b c t hr.1).1 hr.2).1 hd
+    · simp at hd; exact ((x ⟨c⟩).1 hd.2).2 ⟨t, hr⟩
+    · exact ix c t ((ir c t).1 hr) ((id c).1 hd)
+
+/-- RULE H2. A thread is let onto a chat exactly when the chat is not deleted and no thread is
+    running it. -/
+theorem begins_iff {init h g chat thread g' a} (n : new = ok init) (H : proven_core.History step init h g)
+    (st : step g (.Begin chat thread) = ok (g', a)) :
+    a = .Nothing ↔ ¬ Deleted h chat ∧ ¬ ∃ t, Running h chat t := by
+  obtain ⟨g2, a2, st2, _, _, b, _⟩ := facts g (.Begin chat thread)
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  rw [b _ _ rfl, (inv n H).2.1]; simp only [(inv n H).1]
+
+/-- RULE H3. Something is saved to a chat exactly when it comes from the thread that is running it. -/
+theorem saved_iff {init h g e g' a} (n : new = ok init) (H : proven_core.History step init h g)
+    (st : step g e = ok (g', a)) (p : SavePermit) :
+    a = .Save p ↔ e = .Save p.chat p.thread ∧ Running h p.chat p.thread := by
+  obtain ⟨g2, a2, st2, _, _, _, s, _⟩ := facts g e
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  rw [s, (inv n H).1]
+
+/-- RULE H4. A chat is deleted exactly when the person asks and no thread is running it. -/
+theorem deleted_iff {init h g e g' a} (n : new = ok init) (H : proven_core.History step init h g)
+    (st : step g e = ok (g', a)) (p : DeletePermit) :
+    a = .Delete p ↔ e = .UserDelete p.chat ∧ ¬ ∃ t, Running h p.chat t := by
+  obtain ⟨g2, a2, st2, _, _, _, _, d⟩ := facts g e
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  rw [d]; simp only [(inv n H).1]
+
+/-- RULE H5. A deleted chat never comes back: nothing is ever saved to it again. -/
+theorem stays_deleted {init h g e g' p} (n : new = ok init) (H : proven_core.History step init h g)
+    (st : step g e = ok (g', .Save p)) : ¬ Deleted h p.chat :=
+  (inv n H).2.2 _ _ ((saved_iff n H st p).1 rfl).2
+end history
 end proven_core

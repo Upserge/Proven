@@ -81,8 +81,8 @@ pub struct Chat {
     pub given_back: u64,
     /// The last reply is finished, so the next text begins a new one.
     over: bool,
-    /// How many shared notes go to Claude with the next message.
-    given: usize,
+    /// Claude is told about shared notes with the next message.
+    told: bool,
     /// To be said as soon as the thread runs.
     first: Option<String>,
     /// A start is on its way, so that a second press does nothing.
@@ -242,11 +242,11 @@ impl Model {
 
     /// Sends what the page of shared notes asked for.
     fn pass_on(&mut self) {
-        for (request, why) in std::mem::take(&mut self.notes.out) {
-            // Without a connection it is asked again when there is one.
+        while !self.notes.out.is_empty() {
+            let (request, why) = self.notes.out.remove(0);
             if self.connected {
                 self.out.push((request, Why::Notes(why)));
-            } else if matches!(why, notes::Why::List(_)) {
+            } else {
                 self.notes.failed(why, Instant::now());
             }
         }
@@ -255,8 +255,13 @@ impl Model {
     /// Shows the notes of the selected chat's folder.
     pub fn open_notes(&mut self, now: Instant) {
         if let Some(folder) = self.chat().filter(|c| !c.fresh()).map(|c| c.folder.clone()) {
-            self.on_notes(|n| n.open(&folder, now));
+            self.show_notes(&folder, now);
         }
+    }
+
+    fn show_notes(&mut self, folder: &str, now: Instant) {
+        self.deleting = None;
+        self.on_notes(|n| n.open(folder, now));
     }
 
     pub fn close_notes(&mut self, now: Instant) {
@@ -270,7 +275,7 @@ impl Model {
         let wanted = |f: &&String| page.map_or(chat == Some(f), |p| f.as_str() > p);
         let next = self.notes_waiting.keys().find(wanted).or(self.notes_waiting.keys().next());
         if let Some(folder) = next.cloned() {
-            self.on_notes(|n| n.open(&folder, now));
+            self.show_notes(&folder, now);
         }
     }
 
@@ -347,7 +352,7 @@ impl Model {
             draft: String::new(),
             given_back: 0,
             over: false,
-            given: 0,
+            told: false,
             first: None,
             starting: false,
             doomed: false,
@@ -509,6 +514,9 @@ impl Model {
             (c.since, c.seen) = (now, now);
         }
         self.notes.uncovered(now);
+        if let Some((_, since)) = &mut self.deleting {
+            *since = now;
+        }
     }
 
     pub fn draft(&mut self, text: &str) {
@@ -1011,10 +1019,8 @@ impl Model {
             Event::Said { text } => {
                 c.working();
                 c.items.push(Item::Said(text));
-                match std::mem::take(&mut c.given) {
-                    0 => {}
-                    1 => c.note("Claude got 1 shared note with this message."),
-                    n => c.note(format!("Claude got {n} shared notes with this message.")),
+                if std::mem::take(&mut c.told) {
+                    c.note("With this message, Claude was told what is new in the shared notes.");
                 }
                 self.first(id);
             }
@@ -1071,7 +1077,7 @@ impl Model {
             }
             Event::Complaint { text } => c.note(format!("claude: {text}")),
             Event::Notice { text } => c.note(text),
-            Event::Notes { notes } => c.given = notes.len(),
+            Event::Notes { .. } => c.told = true,
             Event::Ended { code } => {
                 c.stopped();
                 match code {
@@ -1135,8 +1141,7 @@ impl Model {
         self.trusted = s.trusted;
         self.trouble = s.trouble;
         self.notes_waiting = s.notes_waiting;
-        self.notes.ask();
-        self.pass_on();
+        self.on_notes(Notes::news);
         let mut ended = Vec::new();
         for c in &mut self.chats {
             if c.thread.is_some_and(|t| !s.threads.iter().any(|x| x.thread == t)) {

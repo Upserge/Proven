@@ -1282,6 +1282,9 @@ fn a_lost_connection_does_not_lose_or_repeat_anything_about_notes() {
     t.asks();
     t.m.disconnect();
     assert!(t.m.out.is_empty() && !t.m.may_change_notes(t.now + SETTLE));
+    // The button can still be pressed for a moment.
+    t.now += SETTLE;
+    t.on_notes(|n, now| n.save(now));
     let w = t.m.notes.writing().unwrap();
     assert!(w.text == "mine" && !w.saving);
     t.m.connect(1);
@@ -1328,5 +1331,35 @@ fn a_chat_shows_when_claude_gets_notes() {
     t.event(7, Event::Said { text: "next".into() });
     t.event(7, Event::Said { text: "last".into() });
     let last = t.items().iter().rev().take(3).collect::<Vec<_>>();
-    assert!(matches!(last[1], Item::Note(n) if n.contains("2 shared notes")), "{last:?}");
+    assert!(matches!(last[1], Item::Note(n) if n.contains("new in the shared notes")), "{last:?}");
+}
+
+#[test]
+fn notes_that_cannot_be_read_are_not_asked_for_over_and_over() {
+    let mut t = Test::notes(vec![note(1, NoteStatus::Waiting, None)]);
+    t.state(vec![]);
+    let (id, _) = t.asks();
+    t.answer(id, Err("Still busy with earlier requests. Try again."));
+    t.state(vec![]);
+    assert!(t.m.out.is_empty());
+    assert!(t.m.notes.failing() && t.asked_about().is_some(), "what was there stays");
+    t.now += SETTLE;
+    assert!(!t.m.may_change_notes(t.now), "it may be old");
+    t.on_notes(|n, _| n.ask());
+    t.lists(vec![note(1, NoteStatus::Waiting, None)]);
+    assert!(t.m.may_change_notes(t.now));
+}
+
+#[test]
+fn a_question_that_was_hidden_has_only_just_come_up() {
+    let mut t = Test::running();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    // About was in front of it.
+    t.m.uncovered(t.now);
+    assert_eq!(t.m.deleting(t.now), Some(false));
+    t.m.open_notes(t.now);
+    t.m.close_notes(t.now);
+    assert_eq!(t.m.deleting(t.now), None);
 }

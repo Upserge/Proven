@@ -34,6 +34,8 @@ struct Page {
     /// A list was asked for and is not here yet, and something changed after that.
     asked: bool,
     again: bool,
+    /// The last list was refused, so what is here may be old.
+    failed: bool,
     /// The answer to a press is not here yet.
     busy: bool,
     /// Waiting notes that the person will decide about later, in that order.
@@ -64,6 +66,7 @@ impl Notes {
             all: None,
             asked: false,
             again: false,
+            failed: false,
             busy: false,
             later: vec![],
             removing: None,
@@ -77,13 +80,24 @@ impl Notes {
         self.page = None;
     }
 
-    /// Something changed, or there is a new connection.
+    /// Something may have changed. After a refusal only the person or a new connection asks again.
+    pub fn news(&mut self) {
+        if !self.failing() {
+            self.ask();
+        }
+    }
+
+    /// The notes could not be read.
+    pub fn failing(&self) -> bool {
+        self.page.as_ref().is_some_and(|p| p.failed)
+    }
+
     pub fn ask(&mut self) {
         if let Some(p) = &mut self.page {
             if p.asked {
                 p.again = true;
             } else {
-                p.asked = true;
+                (p.asked, p.failed) = (true, false);
                 let folder = p.folder.clone();
                 self.out.push((Request::Notes { folder: folder.clone() }, Why::List(folder)));
             }
@@ -134,9 +148,18 @@ impl Notes {
     /// page, and not while it is about to change.
     pub fn may(&self, now: Instant) -> bool {
         let settled = |p: &Page| {
-            p.all.is_some() && !p.asked && !p.busy && now.saturating_duration_since(p.since) >= SETTLE
+            p.all.is_some()
+                && !p.asked
+                && !p.failed
+                && !p.busy
+                && now.saturating_duration_since(p.since) >= SETTLE
         };
         self.page.as_ref().is_some_and(settled) && !self.writing().is_some_and(|w| w.saving)
+    }
+
+    /// Has the page only just come up, so that a press will be possible without other news?
+    pub fn settling(&self, now: Instant) -> bool {
+        self.page.as_ref().is_some_and(|p| now.saturating_duration_since(p.since) < SETTLE)
     }
 
     /// The person lets the chats have this note, which must be the one on the page.
@@ -261,8 +284,7 @@ impl Notes {
         match why {
             Why::List(folder) => {
                 if let Some(p) = self.page.as_mut().filter(|p| p.folder == folder) {
-                    // The next change or connection asks again.
-                    (p.asked, p.again, p.all) = (false, false, None);
+                    (p.asked, p.again, p.failed) = (false, false, true);
                 }
             }
             Why::Change => self.settle(now),

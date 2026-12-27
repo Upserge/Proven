@@ -207,6 +207,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     });
     w.on_open_notes(on(app, |m| m.open_notes(Instant::now())));
     w.on_open_waiting_notes(on(app, |m| m.open_waiting(Instant::now())));
+    w.on_try_notes(on(app, |m| m.on_notes(Notes::ask)));
     w.on_close_notes(on(app, |m| m.close_notes(Instant::now())));
     w.on_keep_note(on(app, |m| m.on_notes(|n| n.keep(Instant::now()))));
     w.on_remove_note(on(app, |m| m.on_notes(|n| n.remove(Instant::now()))));
@@ -429,7 +430,7 @@ impl App {
         let trouble = [&m.problem, &m.trouble].into_iter().flatten().cloned().collect::<Vec<_>>().join("\n");
         w.set_problem(trouble.into());
         w.set_link(self.link.borrow().as_str().into());
-        let may_note = self.show_notes(&w, &m);
+        let notes_settle = self.show_notes(&w, &m);
         let Some(c) = m.chat() else { return };
 
         w.set_heading(match m.notes.folder() {
@@ -476,7 +477,7 @@ impl App {
         if m.connected
             && ((m.stopped && !may_resume)
                 || deleting == Some(false)
-                || !may_note
+                || notes_settle
                 || (c.look.is_some() && !may_trust)
                 || (!c.cards.is_empty() && !may))
         {
@@ -505,13 +506,13 @@ impl App {
         }
     }
 
-    /// The page with shared notes. Returns false if its presses have to wait a little.
+    /// The page with shared notes. Returns true if its presses have to wait a little.
     fn show_notes(&self, w: &Main, m: &Model) -> bool {
         let waiting: u32 = m.notes_waiting.values().sum();
         w.set_all_notes_waiting(waiting as i32);
         w.set_noting(m.notes.folder().is_some());
         if m.notes.folder().is_none() {
-            return true;
+            return false;
         }
         let shared = |n: &Note| Shared {
             id: n.note.to_string().into(),
@@ -544,9 +545,10 @@ impl App {
             w.set_note_draft(writing.map(|w| w.text.as_str()).unwrap_or_default().into());
         }
         w.set_note_writing(writing.is_some());
-        let may = m.may_change_notes(Instant::now());
-        w.set_may_note(may);
-        may
+        w.set_notes_failing(n.failing());
+        let now = Instant::now();
+        w.set_may_note(m.may_change_notes(now));
+        n.settling(now)
     }
 
     /// Goes to the end of the conversation. The list only learns how tall new rows are by drawing

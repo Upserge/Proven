@@ -262,6 +262,7 @@ component SharedView inherits Rectangle {
 // writes, or the notes.
 component SharedNotes inherits Rectangle {
     in property <bool> loaded;
+    in property <bool> failing;
     in property <bool> may;
     in property <bool> connected;
     in property <[Shared]> notes;
@@ -286,6 +287,7 @@ component SharedNotes inherits Rectangle {
     callback cancel();
     callback save();
     callback close();
+    callback try();
     min-height: 200px;
     VerticalLayout {
         // Its own place and size, so that the page does not take its size from what is in it.
@@ -296,6 +298,11 @@ component SharedNotes inherits Rectangle {
         padding: 20px;
         padding-top: 8px;
         spacing: 12px;
+        if failing: HorizontalLayout {
+            spacing: 8px;
+            Text { text: "The notes could not be read just now, so these may be out of date."; color: Look.ink; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+            Press { text: "Try again"; enabled: connected; clicked => { root.try(); } }
+        }
         if removing.id != "": VerticalLayout {
             spacing: 12px;
             Text { text: "Delete this note?"; font-size: 22px; font-weight: 600; color: Look.ink; }
@@ -399,7 +406,7 @@ component SharedNotes inherits Rectangle {
                     }
                 }
             }
-            if !loaded || notes.length == 0: Text { text: loaded ? "No notes are shared yet. Claude saves one when it learns something that other chats need." : "Loading"; color: Look.faint; wrap: word-wrap; }
+            if !failing && (!loaded || (notes.length == 0 && waiting.id == "")): Text { text: loaded ? "No notes are shared yet. Claude saves one when it learns something that other chats need." : "Loading"; color: Look.faint; wrap: word-wrap; }
             ListView {
                 vertical-stretch: 1;
                 min-height: 60px;
@@ -475,6 +482,8 @@ export component Main inherits Window {
     in property <int> chat-notes-waiting;
     in property <int> all-notes-waiting;
     in property <bool> notes-loaded;
+    in property <bool> notes-failing;
+    callback try-notes();
     in property <bool> may-note;
     in property <[Shared]> notes;
     in property <Shared> note-waiting;
@@ -662,6 +671,8 @@ export component Main inherits Window {
             if noting && !about: SharedNotes {
                 vertical-stretch: 1;
                 loaded: notes-loaded;
+                failing: notes-failing;
+                try => { root.try-notes(); }
                 may: may-note;
                 connected: root.connected;
                 notes: root.notes;

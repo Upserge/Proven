@@ -121,32 +121,37 @@ fn value_at(rest: &str, least: usize, letters: bool) -> bool {
 
 /// `password: hunter2`, `DB_TOKEN="…"`, `the api key is …`, `--password hunter2`, `Bearer …`
 fn labelled(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase().replace(['_', '-'], " "); // keeps every position the same
-    let after =
-        |label: &'static str| lower.match_indices(label).map(move |(at, _)| &text[at + label.len()..]);
-    LABELS.iter().flat_map(|l| after(l)).any(|rest| {
-        let rest = rest.strip_prefix('s').unwrap_or(rest);
+    // Both keep every position the same. Labels and small words are looked for here, and what follows
+    // them in the text itself.
+    let small = text.to_ascii_lowercase();
+    let labels = small.replace(['_', '-'], " ");
+    let ends = |label: &'static str| labels.match_indices(label).map(move |(at, _)| at + label.len());
+    LABELS.iter().flat_map(|l| ends(l)).any(|at| {
+        let at = if small[at..].starts_with('s') { at + 1 } else { at };
         // Without a separator, a short word is more likely a name such as `sha256` or `OAuth2`.
-        if rest.starts_with(char::is_whitespace) && value_at(rest, 7, false) {
+        if small[at..].starts_with(char::is_whitespace) && value_at(&text[at..], 7, false) {
             return true;
         }
-        let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || quote(c));
-        [(":=", true), (":", true), ("=", true), ("is ", false), ("is: ", true)]
+        let at = text.len() - text[at..].trim_start_matches(|c: char| c.is_whitespace() || quote(c)).len();
+        [(":=", true), ("=>", true), ("->", true), (":", true), ("=", true), ("is ", false), ("is: ", true)]
             .iter()
-            .any(|(sep, letters)| rest.strip_prefix(sep).is_some_and(|value| value_at(value, 6, *letters)))
-            || described(rest)
-    }) || after("bearer ").any(|rest| value_at(rest, 16, false))
-        || after("basic ").any(|rest| value_at(rest, 12, false))
+            .any(|(sep, letters)| {
+                small[at..].starts_with(sep) && value_at(&text[at + sep.len()..], 6, *letters)
+            })
+            || described(&small[at..], &text[at..])
+    }) || ends("bearer ").any(|at| value_at(&text[at..], 16, false))
+        || ends("basic ").any(|at| value_at(&text[at..], 12, false))
 }
 
 /// `for staging is hunter2`, after a label. Only a few words further on, and in the same sentence.
-fn described(rest: &str) -> bool {
-    let near: String = rest.chars().take(60).take_while(|c| *c != '\n').collect();
+/// `small` is the text in small letters.
+fn described(small: &str, text: &str) -> bool {
+    let near: String = small.chars().take(60).take_while(|c| *c != '\n').collect();
     let near = near.split(". ").next().unwrap_or("");
     ["for ", "of ", "to ", "on ", "in ", "at "].iter().any(|word| near.starts_with(word))
-        && [" is ", ": ", "=", " = "]
+        && [" is ", ": ", "="]
             .iter()
-            .any(|sep| near.find(sep).is_some_and(|at| value_at(&rest[at + sep.len()..], 6, false)))
+            .any(|sep| near.find(sep).is_some_and(|at| value_at(&text[at + sep.len()..], 6, false)))
 }
 
 /// `https://name:password@host`
@@ -194,6 +199,10 @@ mod tests {
             "The password is let!me!in".into(),
             "The password for staging is hunter2".into(),
             "Passwords: hunter2".into(),
+            "API_KEYS=abc12345".into(),
+            "PASSWORDS: HUNTER2".into(),
+            "PASSWORD FOR ÜBUNG IS HUNTER2".into(),
+            "'password' => 'hunter2'".into(),
             "token={abc12345".into(),
             "{\"api_key\": \"abc12345\"}".into(),
             "postgres://admin:letmein@db.internal/app".into(),

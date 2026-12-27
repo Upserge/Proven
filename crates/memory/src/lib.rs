@@ -509,19 +509,25 @@ impl Change<'_> {
         let (mut replaces, mut unasked) = (replaces, None);
         if let Some(old) = replaces {
             let old = self.fact(old)?.ok_or(Error::NoSuchFact)?;
+            let savers = self.knowing(old.id)?; // only these know of a fact that waits
             match (old.status, store::current(&self.tx, old.id)?) {
                 (Status::InUse, _) if old.text.as_deref() == Some(text) => {
                     self.told(who, old.id)?;
                     return Ok(Saved::Already(old.id));
                 }
                 (Status::InUse, _) => {}
-                // The person, or the chat that asked, rewrites something still waiting. The new text
-                // takes its place, and corrects what it would have corrected.
-                (Status::Waiting, _) if who.is_none_or(|(chat, _)| old.chat == Some(chat)) => {
+                // The person, or a chat that saved it, rewrites something still waiting. The new text
+                // takes its place, and corrects what it would have corrected. If another chat saved
+                // the same, its question stays.
+                (Status::Waiting, _) if who.is_none_or(|(chat, _)| savers.contains(&chat)) => {
                     if old.text.as_deref() == Some(text) && who.is_some() {
                         return Ok(Saved::Waits(old.id));
                     }
-                    (replaces, unasked) = (old.replaces, Some(old.id));
+                    replaces = old.replaces;
+                    match who {
+                        Some((chat, _)) if savers.len() > 1 => self.no_longer_knows(chat, old.id)?,
+                        _ => unasked = Some(old.id),
+                    }
                 }
                 (Status::Replaced, Some(by)) => return Err(Error::AlreadyReplaced { by }),
                 _ => return Err(Error::NoSuchFact),
@@ -657,6 +663,13 @@ impl Change<'_> {
         let mut q = self.tx.prepare("INSERT OR REPLACE INTO known (chat, fact) VALUES (?, ?)")?;
         q.execute([store::to(chat), store::to(fact)])?;
         Ok(())
+    }
+
+    /// The chats that were given or saved this fact.
+    fn knowing(&self, fact: u64) -> Result<Vec<u64>> {
+        let mut q = self.tx.prepare("SELECT chat FROM known WHERE fact = ?")?;
+        let rows = q.query_map([store::to(fact)], |r| Ok(store::from(r.get(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn no_longer_knows(&self, chat: u64, fact: u64) -> Result<()> {

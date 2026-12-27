@@ -224,6 +224,15 @@ fn a_chat_can_rewrite_its_own_waiting_fact() {
     m.save(A, "Port is 84", None).unwrap();
     assert_eq!(m.save(A, "Port is 83", Some(6)), Ok(Saved::Already(5)));
     assert_eq!(m.approve(10, 6, None), Err(Error::NoSuchFact));
+
+    // Two chats saved the same: each can rewrite it, and the other's question stays.
+    read_web(&mut m, B);
+    m.save(A, "Host is a", None).unwrap();
+    assert_eq!(m.save(B, "Host is a", None), Ok(Saved::Waits(7)));
+    assert_eq!(m.save(B, "Host is b", Some(7)), Ok(Saved::Waits(8)));
+    assert_eq!(m.save(B, "Host is c", Some(7)), Err(Error::NoSuchFact));
+    m.approve(10, 7, None).unwrap();
+    assert!(hear(&mut m, B).contains("Host is a"));
 }
 
 #[test]

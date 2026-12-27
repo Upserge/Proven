@@ -170,6 +170,13 @@ fn names_network(command: &str) -> bool {
     })
 }
 
+fn reads_network(text: &str) -> bool {
+    let mut chars = text.chars();
+    // `-f//server/share`
+    let attached = chars.next() == Some('-') && chars.next().is_some() && on_network(chars.as_str());
+    attached || names_network(text) || text.contains("/dev/tcp") || text.contains("/dev/udp")
+}
+
 /// Could this tool bring in text from another computer? Shell commands count unless every part is
 /// known to be local, because there are too many ways to download something to list them. A project's
 /// own scripts and tests are trusted here: the person's approval of the command is the protection.
@@ -183,10 +190,13 @@ pub fn reads_outside(tool: &str, input: &Value) -> bool {
     let Some(command) = input.get("command").and_then(Value::as_str) else { return true };
     let command = command.to_lowercase();
     // Looked for everywhere, also inside quotes, where some of them still work.
-    let suspicious = ["$(", "`", "<<", "<#", "://", "/dev/tcp", "/dev/udp"];
+    let suspicious = ["$(", "`", "<<", "<#", "--%", "://"];
     suspicious.iter().any(|s| command.contains(s))
-        || names_network(&command)
-        || !parts(&command, tool == "PowerShell").is_some_and(|parts| parts.iter().all(|p| is_local(p)))
+        || reads_network(&command)
+        || !parts(&command, tool == "PowerShell").is_some_and(|parts| {
+            // Again without quotes, which can be put in the middle of a path.
+            parts.iter().all(|p| is_local(p) && !p.iter().any(|word| reads_network(word)))
+        })
 }
 
 /// Splits a command into programs with their arguments, without quotes. `None` if it uses anything
@@ -200,6 +210,10 @@ fn parts(command: &str, powershell: bool) -> Option<Vec<Vec<String>>> {
         match c {
             // PowerShell also takes these as quotes.
             '\u{2018}'..='\u{201F}' if powershell => return None,
+            // Both shells have more kinds of quotes, which start with one of these. Bash only goes on to
+            // a new line at `\n`.
+            '\'' | '"' if word.as_ref().is_some_and(|w| w.ends_with(['$', '@'])) => return None,
+            '\r' if !powershell => return None,
             '\'' | '"' => {
                 let word = word.get_or_insert_default();
                 loop {
@@ -342,6 +356,11 @@ mod tests {
             "cat <<EOF\nhello\nEOF",
             "# don't\ncurl example.com\n# don't",
             "X=1 ls",
+            "echo $'a\\'' ; curl example.com #'",
+            "# x\recho '\ncurl example.com\n#'",
+            "cat </dev/t''cp/evil.example/80",
+            "cat /\"\"/evil.example/s/a",
+            "grep x -f//evil.example/s/a",
             "echo 'not closed",
             "echo & curl example.com",
             "echo x\u{2028}curl example.com",
@@ -362,6 +381,8 @@ mod tests {
             "gc a.txt,\\\\evil.example\\s\\a.txt",
             "gc \\\\$h\\s\\a.txt",
             "$x = iwr example.com",
+            "echo @\"\n\"x' \n\"@ ; iwr example.com #'",
+            "gc \\\\\"evil.example\\s\\a\"",
         ] {
             assert!(reads_outside("PowerShell", &json!({ "command": command })), "{command}");
         }

@@ -4,9 +4,10 @@
 mod ui {
     slint::include_modules!();
 }
-use proven_link::{open, Message, OpenError, Sender, Status};
+use proven_link::{open, Author, Message, Note, OpenError, Sender, Status};
 use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{short_folder, summary, Chat, Item, Model};
+use proven_window::notes::Notes;
 use slint::{ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use ui::{Entry, Kind, Main, Row};
+use ui::{Entry, Kind, Main, Row, Shared};
 
 /// The least time between two drawings while a reply arrives.
 const FRAME: Duration = Duration::from_millis(33);
@@ -47,6 +48,8 @@ struct App {
     rows: Rc<VecModel<Row>>,
     shown: RefCell<Shown>,
     link: RefCell<String>,
+    /// Which version of the written note is in its box.
+    note_box: Cell<u64>,
     frame: Timer,
     settle: Timer,
     end: Timer,
@@ -78,6 +81,7 @@ fn run() -> Result<(), String> {
         rows: Rc::default(),
         shown: RefCell::default(),
         link: RefCell::default(),
+        note_box: Cell::default(),
         frame: Timer::default(),
         settle: Timer::default(),
         end: Timer::default(),
@@ -171,6 +175,16 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
             app.refresh();
         }
     }
+    /// Does something with the note that has this number on the page.
+    fn on_note(app: &Rc<App>, f: impl Fn(&mut Notes, u64, Instant) + 'static) -> impl Fn(SharedString) {
+        let app = Rc::clone(app);
+        move |note| {
+            if let Ok(note) = note.parse() {
+                app.model.borrow_mut().on_notes(|n| f(n, note, Instant::now()));
+            }
+            app.refresh();
+        }
+    }
     w.on_new_chat(on(app, |m| m.new_chat(Instant::now())));
     w.on_interrupt(on(app, Model::interrupt));
     w.on_stop_everything(on(app, Model::stop_everything));
@@ -189,6 +203,24 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     let a = Rc::clone(app);
     w.on_search(move |t| {
         a.model.borrow_mut().search(&t);
+        a.refresh();
+    });
+    w.on_open_notes(on(app, |m| m.open_notes(Instant::now())));
+    w.on_open_waiting_notes(on(app, |m| m.open_waiting(Instant::now())));
+    w.on_try_notes(on(app, |m| m.on_notes(Notes::ask)));
+    w.on_close_notes(on(app, |m| m.close_notes(Instant::now())));
+    w.on_keep_note(on(app, |m| m.on_notes(|n| n.keep(Instant::now()))));
+    w.on_remove_note(on(app, |m| m.on_notes(|n| n.remove(Instant::now()))));
+    w.on_cancel_note(on(app, |m| m.on_notes(|n| n.cancel(Instant::now()))));
+    w.on_save_note(on(app, |m| m.on_notes(|n| n.save(Instant::now()))));
+    let a = Rc::clone(app);
+    w.on_note_typed(move |t| a.model.borrow_mut().notes.typed(&t));
+    w.on_approve_note(on_note(app, |n, note, now| n.approve(note, now)));
+    w.on_later_note(on_note(app, |n, note, now| n.later(note, now)));
+    w.on_ask_remove_note(on_note(app, |n, note, now| n.ask_remove(note, now)));
+    let a = Rc::clone(app);
+    w.on_write_note(move |note| {
+        a.model.borrow_mut().on_notes(|n| n.write(note.parse().ok(), Instant::now()));
         a.refresh();
     });
     w.on_close_problem(on(app, |m| m.problem = None));
@@ -398,9 +430,15 @@ impl App {
         let trouble = [&m.problem, &m.trouble].into_iter().flatten().cloned().collect::<Vec<_>>().join("\n");
         w.set_problem(trouble.into());
         w.set_link(self.link.borrow().as_str().into());
+        let notes_settle = self.show_notes(&w, &m);
         let Some(c) = m.chat() else { return };
 
-        w.set_heading(c.title().into());
+        w.set_heading(match m.notes.folder() {
+            Some(f) => format!("Shared notes in {}", short_folder(f)).into(),
+            None => c.title().into(),
+        });
+        w.set_has_notes(!c.fresh());
+        w.set_chat_notes_waiting(m.notes_waiting.get(&c.folder).map_or(0, |n| *n as i32));
         w.set_status(if m.connected { status(c) } else { "Connecting" }.into());
         w.set_working(matches!(c.status, Status::Working | Status::Waiting) && c.thread.is_some());
         w.set_running(c.thread.is_some());
@@ -439,6 +477,7 @@ impl App {
         if m.connected
             && ((m.stopped && !may_resume)
                 || deleting == Some(false)
+                || notes_settle
                 || (c.look.is_some() && !may_trust)
                 || (!c.cards.is_empty() && !may))
         {
@@ -465,6 +504,51 @@ impl App {
         if changed && self.follow.get() {
             self.to_end();
         }
+    }
+
+    /// The page with shared notes. Returns true if its presses have to wait a little.
+    fn show_notes(&self, w: &Main, m: &Model) -> bool {
+        let waiting: u32 = m.notes_waiting.values().sum();
+        w.set_all_notes_waiting(waiting as i32);
+        w.set_noting(m.notes.folder().is_some());
+        if m.notes.folder().is_none() {
+            return false;
+        }
+        let shared = |n: &Note| Shared {
+            id: n.note.to_string().into(),
+            text: n.text.as_deref().unwrap_or_default().into(),
+            from: match n.from {
+                Author::Person => "You wrote this.".into(),
+                Author::Chat(chat) => match m.chats.iter().find(|c| c.saved == chat && chat.is_some()) {
+                    Some(c) => format!("From the chat “{}”.", c.title()).into(),
+                    None => "From another chat.".into(),
+                },
+            },
+        };
+        let n = &m.notes;
+        w.set_notes_loaded(n.loaded());
+        same_or_set(&w.get_notes(), n.in_use().map(shared).collect(), |v| w.set_notes(v));
+        let (asked, count) = n.waiting().map_or((None, 0), |(n, count)| (Some(n), count));
+        w.set_note_waiting(asked.map(shared).unwrap_or_default());
+        w.set_note_waiting_count(count as i32);
+        let old = asked.and_then(|a| a.replaces).map(|old| {
+            n.find(old).and_then(|o| o.text.as_deref()).unwrap_or("A note that is not in use any more.")
+        });
+        w.set_note_replaces(old.unwrap_or_default().into());
+        w.set_note_removing(n.removing().map(shared).unwrap_or_default());
+        let writing = n.writing();
+        w.set_note_saving(writing.is_some_and(|w| w.saving));
+        w.set_note_correcting(
+            writing.and_then(|w| w.changes.as_ref()).map(|n| n.note.to_string()).unwrap_or_default().into(),
+        );
+        if self.note_box.replace(n.given_back) != n.given_back {
+            w.set_note_draft(writing.map(|w| w.text.as_str()).unwrap_or_default().into());
+        }
+        w.set_note_writing(writing.is_some());
+        w.set_notes_failing(n.failing());
+        let now = Instant::now();
+        w.set_may_note(m.may_change_notes(now));
+        n.settling(now)
     }
 
     /// Goes to the end of the conversation. The list only learns how tall new rows are by drawing
@@ -590,8 +674,13 @@ fn rows(i: usize, item: &Item) -> Vec<Row> {
                 (_, Some((true, _))) => "Done",
                 (_, Some((false, _))) => "Failed",
             };
+            let name = match tool.as_str() {
+                "mcp__proven-memory__remember" => "Save a shared note",
+                "mcp__proven-memory__recall" => "Read shared notes",
+                other => other,
+            };
             let head = Row {
-                label: tool.into(),
+                label: name.into(),
                 detail: summary(details).into(),
                 outcome: outcome.into(),
                 ..plain(Kind::Tool, "")

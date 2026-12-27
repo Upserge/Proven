@@ -340,6 +340,10 @@ impl Engine {
 
     pub fn notes_trouble(&self, problem: Option<String>) {
         let mut all = self.lock();
+        // A window asks for the notes after every change, so saying the same again would never end.
+        if all.notes_trouble == problem {
+            return;
+        }
         all.notes_trouble = problem;
         all.version += 1;
         drop(all);

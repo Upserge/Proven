@@ -16,6 +16,9 @@ export struct Row {
 }
 export struct Entry { id: string, title: string, folder: string, status: string, waiting: bool, current: bool }
 
+// One thing that the chats in a folder know.
+export struct Shared { id: string, text: string, from: string }
+
 export global Look {
     in-out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
     out property <color> page: dark ? #262624 : #faf9f5;
@@ -235,6 +238,189 @@ component Field inherits Panel {
     }
 }
 
+component SharedView inherits Rectangle {
+    in property <Shared> note;
+    in property <bool> enabled;
+    callback change();
+    callback remove();
+    height: column.preferred-height;
+    column := VerticalLayout {
+        padding-top: 10px;
+        spacing: 4px;
+        Text { text: note.text; color: Look.ink; wrap: word-wrap; accessible-role: text; accessible-label: note.text; }
+        HorizontalLayout {
+            spacing: 6px;
+            Text { text: note.from; color: Look.faint; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Press { height: 26px; text: "Change"; quiet: true; enabled: root.enabled; clicked => { root.change(); } }
+            Press { height: 26px; text: "Delete"; quiet: true; enabled: root.enabled; clicked => { root.remove(); } }
+        }
+        Rectangle { height: 1px; background: Look.line; }
+    }
+}
+
+// What the chats in a folder tell each other. One of three things is on it: a note to delete, what the person
+// writes, or the notes.
+component SharedNotes inherits Rectangle {
+    in property <bool> loaded;
+    in property <bool> failing;
+    in property <bool> may;
+    in property <bool> connected;
+    in property <[Shared]> notes;
+    // The note that waits for the person. Its number is empty if there is none.
+    in property <Shared> waiting;
+    in property <int> waiting-count;
+    // What it would replace, if anything.
+    in property <string> replaces;
+    in property <Shared> removing;
+    in property <bool> writing;
+    in property <bool> saving;
+    in property <string> correcting;
+    in-out property <string> draft;
+    callback approve(string);
+    callback later(string);
+    callback change(string);
+    callback ask-remove(string);
+    callback keep();
+    callback remove();
+    callback write();
+    callback typed(string);
+    callback cancel();
+    callback save();
+    callback close();
+    callback try();
+    min-height: 200px;
+    VerticalLayout {
+        // Its own place and size, so that the page does not take its size from what is in it.
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: min(780px, root.width);
+        height: root.height;
+        padding: 20px;
+        padding-top: 8px;
+        spacing: 12px;
+        if failing: HorizontalLayout {
+            spacing: 8px;
+            Text { text: "The notes could not be read just now, so these may be out of date."; color: Look.ink; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+            Press { text: "Try again"; enabled: connected; clicked => { root.try(); } }
+        }
+        if removing.id != "": VerticalLayout {
+            spacing: 12px;
+            Text { text: "Delete this note?"; font-size: 22px; font-weight: 600; color: Look.ink; }
+            Text { text: "Its older versions are deleted too, and chats that have it are told that it no longer holds. This cannot be undone."; color: Look.ink; wrap: word-wrap; }
+            Reader {
+                height: min(self.wanted, root.height * 0.5);
+                name: "The note";
+                of: removing.id;
+                text: removing.text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                Press { text: "Keep it"; clicked => { root.keep(); } }
+                Press { text: "Delete for good"; strong: true; enabled: may; clicked => { root.remove(); } }
+            }
+            Rectangle { }
+        }
+        if removing.id == "" && writing: VerticalLayout {
+            spacing: 12px;
+            Text { text: correcting == "" ? "Write a note" : "Change this note"; font-size: 22px; font-weight: 600; color: Look.ink; }
+            Text { text: "Every chat in this folder gets it with your next message. Do not write passwords or keys here."; color: Look.faint; wrap: word-wrap; }
+            Panel {
+                height: min(260px, root.height * 0.5);
+                border-color: words.has-focus ? Look.accent : Look.line;
+                area := Flickable {
+                    x: 12px;
+                    y: 10px;
+                    width: parent.width - 24px;
+                    height: parent.height - 20px;
+                    content-width: self.width;
+                    content-height: max(self.height, words.preferred-height);
+                    interactive: false;
+                    words := TextInput {
+                        width: parent.width;
+                        height: max(self.preferred-height, area.height);
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-size: 15px;
+                        color: Look.ink;
+                        read-only: saving;
+                        selection-background-color: Look.accent.with-alpha(0.35);
+                        text <=> root.draft;
+                        accessible-role: text-input;
+                        accessible-label: "Note";
+                        init => { self.focus(); self.set-selection-offsets(100000, 100000); }
+                        edited => { root.typed(self.text); }
+                        cursor-position-changed(c) => {
+                            if (c.y + area.content-y < 0) { area.content-y = -c.y; }
+                            if (c.y + 24px + area.content-y > area.height) { area.content-y = area.height - c.y - 24px; }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: words.text.character-count > 1000 ? "Too long: a note can have at most 1000 characters." : saving ? "Saving" : ""; color: Look.faint; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                Press { text: "Cancel"; enabled: !saving; clicked => { root.cancel(); } }
+                Press { text: "Save and share"; strong: true; enabled: may && words.text != "" && words.text.character-count <= 1000; clicked => { root.save(); } }
+            }
+            Rectangle { }
+        }
+        if removing.id == "" && !writing: VerticalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "What the chats in this folder tell each other. Each of them gets new notes with your next message to it."; color: Look.faint; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                Press { text: "Write a note"; enabled: loaded && connected; clicked => { root.write(); } }
+                Press { text: "Close"; quiet: true; clicked => { root.close(); } }
+            }
+            if waiting.id != "": Panel {
+                vertical-stretch: 0;
+                max-height: self.preferred-height;
+                border-color: Look.accent;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    Text { text: "This note waits for you" + (waiting-count > 1 ? " (1 of " + waiting-count + ")" : ""); font-weight: 600; color: Look.ink; }
+                    Text { text: waiting.from + " Its chat may have read something from the web or a connected tool, so no other chat gets it until you share it."; color: Look.faint; font-size: 12px; wrap: word-wrap; }
+                    asked := Reader {
+                        height: min(self.wanted, root.height * 0.25);
+                        name: "The note";
+                        of: waiting.id;
+                        text: waiting.text;
+                    }
+                    if replaces != "": Text { text: "It would replace this one:"; color: Look.faint; font-size: 12px; }
+                    if replaces != "": Reader {
+                        height: min(self.wanted, root.height * 0.18);
+                        name: "The note that it would replace";
+                        of: waiting.id;
+                        text: replaces;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Unread { visible: !asked.read; }
+                        if waiting-count > 1: Press { text: "Later"; quiet: true; clicked => { root.later(waiting.id); } }
+                        Press { text: "Delete"; enabled: connected; clicked => { root.ask-remove(waiting.id); } }
+                        Press { text: "Change"; enabled: connected && asked.read; clicked => { root.change(waiting.id); } }
+                        Press { text: "Share"; strong: true; enabled: may && asked.read; clicked => { root.approve(waiting.id); } }
+                    }
+                }
+            }
+            if !failing && (!loaded || (notes.length == 0 && waiting.id == "")): Text { text: loaded ? "No notes are shared yet. Claude saves one when it learns something that other chats need." : "Loading"; color: Look.faint; wrap: word-wrap; }
+            ListView {
+                vertical-stretch: 1;
+                min-height: 60px;
+                for n in notes: SharedView {
+                    note: n;
+                    enabled: connected;
+                    change => { root.change(n.id); }
+                    remove => { root.ask-remove(n.id); }
+                }
+            }
+        }
+    }
+}
+
 export component Main inherits Window {
     title: "Proven";
     preferred-width: 1100px;
@@ -289,6 +475,40 @@ export component Main inherits Window {
 
     in-out property <string> draft;
     property <bool> about;
+
+    // The page with shared notes.
+    in property <bool> noting;
+    in property <bool> has-notes;
+    in property <int> chat-notes-waiting;
+    in property <int> all-notes-waiting;
+    in property <bool> notes-loaded;
+    in property <bool> notes-failing;
+    callback try-notes();
+    in property <bool> may-note;
+    in property <[Shared]> notes;
+    in property <Shared> note-waiting;
+    in property <int> note-waiting-count;
+    in property <string> note-replaces;
+    in property <Shared> note-removing;
+    in property <bool> note-writing;
+    in property <bool> note-saving;
+    in property <string> note-correcting;
+    in-out property <string> note-draft;
+    callback open-notes();
+    callback open-waiting-notes();
+    callback close-notes();
+    callback approve-note(string);
+    callback later-note(string);
+    // Empty for a new one.
+    callback write-note(string);
+    callback ask-remove-note(string);
+    callback keep-note();
+    callback remove-note();
+    callback note-typed(string);
+    callback cancel-note();
+    callback save-note();
+    // Something else is where the chat would be.
+    property <bool> covered: about || noting;
     property <string> look;
 
     callback new-chat();
@@ -369,6 +589,10 @@ export component Main inherits Window {
                         }
                     }
                 }
+                if all-notes-waiting > 0: Press {
+                    text: all-notes-waiting == 1 ? "1 note to approve" : all-notes-waiting + " notes to approve";
+                    clicked => { renamed = ""; about = false; root.open-waiting-notes(); }
+                }
                 if stopped: Press { text: "Resume"; strong: true; enabled: may-resume; clicked => { root.resume(); } }
                 if !stopped: Press { text: "Stop everything"; enabled: connected; clicked => { root.stop-everything(); } }
                 Press { text: "About"; quiet: true; clicked => { if (about) { close-about(); } else { about = true; } } }
@@ -381,11 +605,18 @@ export component Main inherits Window {
                 height: 48px;
                 spacing: 12px;
                 Text { text: heading; color: Look.ink; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                Text { text: status; color: Look.faint; font-size: 12px; vertical-alignment: center; }
-                if saved && !asking && !about: Press { height: 26px; text: "Rename"; quiet: true; enabled: connected; clicked => { renamed = renaming ? "" : chat; } }
-                if saved && !asking && !about: Press { height: 26px; text: "Delete"; quiet: true; enabled: can-delete; clicked => { renamed = ""; root.ask-delete(); } }
+                Text { text: noting ? "" : status; color: Look.faint; font-size: 12px; vertical-alignment: center; }
+                if has-notes && !asking && !covered: Press {
+                    height: 26px;
+                    text: chat-notes-waiting > 0 ? "Notes (" + chat-notes-waiting + " to approve)" : "Notes";
+                    quiet: true;
+                    enabled: connected;
+                    clicked => { renamed = ""; root.open-notes(); }
+                }
+                if saved && !asking && !covered: Press { height: 26px; text: "Rename"; quiet: true; enabled: connected; clicked => { renamed = renaming ? "" : chat; } }
+                if saved && !asking && !covered: Press { height: 26px; text: "Delete"; quiet: true; enabled: can-delete; clicked => { renamed = ""; root.ask-delete(); } }
             }
-            if renaming && saved: HorizontalLayout {
+            if renaming && saved && !covered: HorizontalLayout {
                 padding: 8px;
                 padding-left: 20px;
                 spacing: 10px;
@@ -400,7 +631,7 @@ export component Main inherits Window {
                 }
                 Press { text: "Cancel"; quiet: true; clicked => { renamed = ""; } }
             }
-            if deleting: Rectangle {
+            if deleting && !covered: Rectangle {
                 background: Look.mine;
                 HorizontalLayout {
                     padding: 8px;
@@ -437,7 +668,35 @@ export component Main inherits Window {
                 Press { text: "Close"; clicked => { close-about(); } }
                 Rectangle { }
             }
-            if !about && choosing && !asking: Rectangle {
+            if noting && !about: SharedNotes {
+                vertical-stretch: 1;
+                loaded: notes-loaded;
+                failing: notes-failing;
+                try => { root.try-notes(); }
+                may: may-note;
+                connected: root.connected;
+                notes: root.notes;
+                waiting: note-waiting;
+                waiting-count: note-waiting-count;
+                replaces: note-replaces;
+                removing: note-removing;
+                writing: note-writing;
+                saving: note-saving;
+                correcting: note-correcting;
+                draft <=> root.note-draft;
+                approve(n) => { root.approve-note(n); }
+                later(n) => { root.later-note(n); }
+                change(n) => { root.write-note(n); }
+                ask-remove(n) => { root.ask-remove-note(n); }
+                keep => { root.keep-note(); }
+                remove => { root.remove-note(); }
+                write => { root.write-note(""); }
+                typed(t) => { root.note-typed(t); }
+                cancel => { root.cancel-note(); }
+                save => { root.save-note(); }
+                close => { root.close-notes(); box.focus(); }
+            }
+            if !covered && choosing && !asking: Rectangle {
                 vertical-stretch: 1;
                 VerticalLayout {
                     width: min(560px, parent.width - 40px);
@@ -470,7 +729,7 @@ export component Main inherits Window {
                     for r in recent: Press { text: r; quiet: true; clicked => { root.folder = r; root.set-folder(r); box.focus(); } }
                 }
             }
-            if !about && asking: VerticalLayout {
+            if !covered && asking: VerticalLayout {
                 padding: 24px;
                 spacing: 12px;
                 vertical-stretch: 1;
@@ -499,10 +758,10 @@ export component Main inherits Window {
                     Press { text: "Trust and start"; strong: true; enabled: may-trust && all.read; clicked => { root.trust(); box.focus(); } }
                 }
             }
-            if !about && !choosing && !asking: Rectangle { height: 0px; }
+            if !covered && !choosing && !asking: Rectangle { height: 0px; }
             list := ListView {
                 scrolled => { root.scrolled(); }
-                visible: !about && !choosing && !asking;
+                visible: !covered && !choosing && !asking;
                 vertical-stretch: self.visible ? 1 : 0;
                 preferred-height: 0px;
                 min-height: 0px;
@@ -514,7 +773,7 @@ export component Main inherits Window {
                 }
             }
             HorizontalLayout {
-                visible: cards > 0 && !about;
+                visible: cards > 0 && !covered;
                 height: self.visible ? min(self.preferred-height, root.height * 0.55) : 0px;
                 padding-left: 20px;
                 padding-right: 20px;
@@ -543,7 +802,7 @@ export component Main inherits Window {
                 }
             }
             HorizontalLayout {
-                visible: !asking && !about;
+                visible: !asking && !covered;
                 height: self.visible ? self.preferred-height : 0px;
                 padding: 14px;
                 alignment: center;

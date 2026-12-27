@@ -1,7 +1,8 @@
 //! Everything the window shows, and what each press asks for. It never decides what Claude may do: it
 //! reports presses to the background process and shows what that says.
+use crate::notes::{self, Notes};
 use proven_link::{Card, Event, Found, Look, Message, Reply, Request, State, Status};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 /// A card that has only just come up cannot be allowed yet. Otherwise a press meant for the card
@@ -80,6 +81,8 @@ pub struct Chat {
     pub given_back: u64,
     /// The last reply is finished, so the next text begins a new one.
     over: bool,
+    /// Claude is told about shared notes with the next message.
+    told: bool,
     /// To be said as soon as the thread runs.
     first: Option<String>,
     /// A start is on its way, so that a second press does nothing.
@@ -174,6 +177,8 @@ pub enum Why {
     Delete(u64),
     /// Ending a thread to delete its chat.
     End(u64),
+    /// Something on the page with shared notes.
+    Notes(notes::Why),
     Other,
 }
 
@@ -200,6 +205,9 @@ pub struct Model {
     pub found: Vec<Found>,
     /// The chat that the person may want to delete, and since when they are asked.
     deleting: Option<(u64, Instant)>,
+    /// The page with shared notes, and how many wait for the person in each folder.
+    pub notes: Notes,
+    pub notes_waiting: BTreeMap<String, u32>,
     waiting: HashMap<u64, Why>,
     process: u32,
     last: u64,
@@ -218,10 +226,61 @@ impl Model {
         }
         self.ask_chats(0);
         self.look_for();
+        self.notes.ask();
+        self.pass_on();
     }
 
     fn ask_chats(&mut self, skip: u32) {
         self.out.push((Request::Chats { most: PAGE, skip }, Why::Chats(skip)));
+    }
+
+    /// Does something with the page of shared notes.
+    pub fn on_notes(&mut self, f: impl FnOnce(&mut Notes)) {
+        f(&mut self.notes);
+        self.pass_on();
+    }
+
+    /// Sends what the page of shared notes asked for.
+    fn pass_on(&mut self) {
+        while !self.notes.out.is_empty() {
+            let (request, why) = self.notes.out.remove(0);
+            if self.connected {
+                self.out.push((request, Why::Notes(why)));
+            } else {
+                self.notes.failed(why, Instant::now());
+            }
+        }
+    }
+
+    /// Shows the notes of the selected chat's folder.
+    pub fn open_notes(&mut self, now: Instant) {
+        if let Some(folder) = self.chat().filter(|c| !c.fresh()).map(|c| c.folder.clone()) {
+            self.show_notes(&folder, now);
+        }
+    }
+
+    fn show_notes(&mut self, folder: &str, now: Instant) {
+        self.deleting = None;
+        self.on_notes(|n| n.open(folder, now));
+    }
+
+    pub fn close_notes(&mut self, now: Instant) {
+        self.notes.close();
+        self.uncovered(now);
+    }
+
+    /// Shows notes that wait for the person: in the folder on the screen, or else in the next one.
+    pub fn open_waiting(&mut self, now: Instant) {
+        let (page, chat) = (self.notes.folder(), self.chat().map(|c| c.folder.as_str()));
+        let wanted = |f: &&String| page.map_or(chat == Some(f), |p| f.as_str() > p);
+        let next = self.notes_waiting.keys().find(wanted).or(self.notes_waiting.keys().next());
+        if let Some(folder) = next.cloned() {
+            self.show_notes(&folder, now);
+        }
+    }
+
+    pub fn may_change_notes(&self, now: Instant) -> bool {
+        self.connected && self.notes.may(now)
     }
 
     /// Another background process counts its events from 1 again.
@@ -293,6 +352,7 @@ impl Model {
             draft: String::new(),
             given_back: 0,
             over: false,
+            told: false,
             first: None,
             starting: false,
             doomed: false,
@@ -306,6 +366,7 @@ impl Model {
     /// Opens an empty chat, or the one that is already there.
     pub fn new_chat(&mut self, now: Instant) {
         let empty = self.chats.iter().find(|c| c.fresh());
+        self.notes.close();
         self.selected = Some(match empty.map(|c| c.id) {
             Some(id) => id,
             None => {
@@ -317,6 +378,7 @@ impl Model {
 
     pub fn select(&mut self, id: u64, now: Instant) {
         self.selected = Some(id);
+        self.notes.close();
         self.deleting = None;
         self.uncovered(now);
         self.load();
@@ -450,6 +512,10 @@ impl Model {
     pub fn uncovered(&mut self, now: Instant) {
         if let Some(c) = self.selected.and_then(|id| self.get(id)) {
             (c.since, c.seen) = (now, now);
+        }
+        self.notes.uncovered(now);
+        if let Some((_, since)) = &mut self.deleting {
+            *since = now;
         }
     }
 
@@ -730,6 +796,11 @@ impl Model {
                 }
                 self.remove(id, now);
             }
+            (Why::Notes(notes::Why::List(folder)), Reply::Notes(all)) => {
+                self.problem = self.notes.listed(&folder, all, now).or(self.problem.take());
+                self.pass_on();
+            }
+            (Why::Notes(why), _) => self.on_notes(|n| n.done(why, now)),
             _ => {}
         }
     }
@@ -902,6 +973,7 @@ impl Model {
                     c.note(format!("This chat was not deleted. {problem}"));
                 }
             }
+            Why::Notes(why) => self.on_notes(|n| n.failed(why, Instant::now())),
             Why::Answer(_) | Why::Other | Why::Chats(_) | Why::Rename(..) => {}
         }
         self.problem = Some(problem);
@@ -947,6 +1019,9 @@ impl Model {
             Event::Said { text } => {
                 c.working();
                 c.items.push(Item::Said(text));
+                if std::mem::take(&mut c.told) {
+                    c.note("With this message, Claude was told what is new in the shared notes.");
+                }
                 self.first(id);
             }
             Event::Text { text } => {
@@ -1002,7 +1077,7 @@ impl Model {
             }
             Event::Complaint { text } => c.note(format!("claude: {text}")),
             Event::Notice { text } => c.note(text),
-            Event::Notes { .. } => {}
+            Event::Notes { .. } => c.told = true,
             Event::Ended { code } => {
                 c.stopped();
                 match code {
@@ -1065,6 +1140,8 @@ impl Model {
         self.stopped = s.stopped;
         self.trusted = s.trusted;
         self.trouble = s.trouble;
+        self.notes_waiting = s.notes_waiting;
+        self.on_notes(Notes::news);
         let mut ended = Vec::new();
         for c in &mut self.chats {
             if c.thread.is_some_and(|t| !s.threads.iter().any(|x| x.thread == t)) {

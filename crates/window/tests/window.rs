@@ -1,6 +1,8 @@
 //! What the window shows and asks for, without opening one.
 #![allow(clippy::unwrap_used, clippy::panic)]
-use proven_link::{Card, Event, Look, Message, Reply, Request, State, Status, Thread};
+use proven_link::{
+    Author, Card, Event, Look, Message, Note, NoteStatus, Reply, Request, State, Status, Thread,
+};
 use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{summary, Item, Loaded, Model, GONE, PAGE, SETTLE};
 use std::time::Instant;
@@ -1114,4 +1116,276 @@ fn a_start_refused_because_the_chat_is_gone_settles_what_was_not_known() {
         "a missing part is still told"
     );
     assert_eq!(t.items().len(), earlier + 3);
+}
+
+fn note(note: u64, status: NoteStatus, replaces: Option<u64>) -> Note {
+    let text = Some(format!("text {note}"));
+    Note { note, text, from: Author::Chat(Some(70)), at: 0, status, replaces, replaced_by: None }
+}
+
+impl Test {
+    /// The page with shared notes, which holds these.
+    fn notes(notes: Vec<Note>) -> Self {
+        let mut t = Self::running();
+        t.m.open_notes(t.now);
+        t.lists(notes);
+        t
+    }
+    /// Answers the one request there is, which is for all notes.
+    fn lists(&mut self, notes: Vec<Note>) {
+        let (id, r) = self.asks();
+        assert_eq!(r, Request::Notes { folder: "/work/app".into() });
+        self.answer(id, Ok(Reply::Notes(notes)));
+    }
+    fn on_notes(&mut self, f: impl FnOnce(&mut proven_window::notes::Notes, Instant)) {
+        let now = self.now;
+        self.m.on_notes(|n| f(n, now));
+    }
+    /// Which note the person is asked about.
+    fn asked_about(&self) -> Option<(u64, usize)> {
+        self.m.notes.waiting().map(|(n, count)| (n.note, count))
+    }
+}
+
+#[test]
+fn a_waiting_note_is_shared_only_after_it_was_on_the_screen() {
+    use NoteStatus::{InUse, Waiting};
+    let mut t = Test::notes(vec![note(1, InUse, None), note(2, Waiting, Some(1)), note(3, Waiting, None)]);
+    assert_eq!(t.asked_about(), Some((2, 2)));
+    t.on_notes(|n, now| n.approve(2, now));
+    assert!(t.m.out.is_empty(), "it has only just come up");
+    t.now += SETTLE;
+    t.on_notes(|n, now| n.approve(3, now));
+    assert!(t.m.out.is_empty(), "that one is not on the screen");
+    t.on_notes(|n, now| n.approve(2, now));
+    t.on_notes(|n, now| n.approve(2, now));
+    let (id, r) = t.asks();
+    let folder = "/work/app".to_owned();
+    assert_eq!(r, Request::ApproveNote { folder, note: 2, replaces: Some(1), text: None });
+    t.answer(id, Ok(Reply::NoteSaved { note: 2 }));
+    // The list on the screen is old until the new one is here.
+    t.now += SETTLE;
+    t.on_notes(|n, now| n.approve(2, now));
+    t.lists(vec![note(1, NoteStatus::Replaced, None), note(2, InUse, Some(1)), note(3, Waiting, None)]);
+    assert_eq!(t.asked_about(), Some((3, 1)));
+    assert_eq!(t.m.notes.in_use().map(|n| n.note).collect::<Vec<_>>(), [2]);
+    // The second half of a double click.
+    t.on_notes(|n, now| n.approve(3, now));
+    assert!(t.m.out.is_empty());
+}
+
+#[test]
+fn a_waiting_note_can_be_left_for_later() {
+    use NoteStatus::Waiting;
+    let mut t = Test::notes(vec![note(1, Waiting, None), note(2, Waiting, None)]);
+    t.now += SETTLE;
+    t.on_notes(|n, now| n.later(1, now));
+    assert_eq!(t.asked_about(), Some((2, 2)));
+    t.on_notes(|n, now| n.approve(2, now));
+    assert!(t.m.out.is_empty(), "it has only just come up");
+    t.on_notes(|n, now| n.later(2, now));
+    assert_eq!(t.asked_about(), Some((1, 2)));
+}
+
+#[test]
+fn a_note_is_deleted_as_it_was_shown_and_only_after_a_question() {
+    use NoteStatus::{InUse, Waiting};
+    let mut t = Test::notes(vec![note(1, InUse, None), note(2, Waiting, None)]);
+    t.now += SETTLE;
+    t.on_notes(|n, now| n.ask_remove(1, now));
+    t.on_notes(|n, now| n.remove(now));
+    assert!(t.m.out.is_empty(), "the question has only just come up");
+    t.now += SETTLE;
+    t.on_notes(|n, now| n.approve(2, now));
+    assert!(t.m.out.is_empty(), "the question hides that one");
+    t.on_notes(|n, now| n.remove(now));
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::RemoveNote { folder: "/work/app".into(), note: 1, status: InUse });
+    t.answer(id, Err("This note changed since it was shown. Look at it again."));
+    assert!(t.m.problem.is_some());
+    t.lists(vec![note(1, InUse, None)]);
+    // It changes while the person is asked.
+    t.on_notes(|n, now| n.ask_remove(1, now));
+    t.state(vec![]);
+    t.lists(vec![note(1, NoteStatus::Replaced, None), note(3, InUse, Some(1))]);
+    assert!(t.m.notes.removing().is_none());
+}
+
+#[test]
+fn what_the_person_writes_stays_until_it_is_saved() {
+    use NoteStatus::{InUse, Waiting};
+    let mut t = Test::notes(vec![note(1, InUse, None), note(2, Waiting, None)]);
+    t.on_notes(|n, now| n.write(None, now));
+    t.on_notes(|n, _| n.typed(" mine "));
+    // Looking at something else keeps it.
+    let id = t.m.selected.unwrap();
+    t.m.select(id, t.now);
+    assert_eq!(t.m.notes.folder(), None);
+    t.m.open_notes(t.now);
+    t.lists(vec![note(1, InUse, None), note(2, Waiting, None)]);
+    t.now += SETTLE;
+    t.on_notes(|n, now| n.save(now));
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::SaveNote { folder: "/work/app".into(), text: "mine".into(), replaces: None });
+    t.on_notes(|n, _| n.typed("too late"));
+    t.answer(id, Err("Not saved: this looks like a password."));
+    assert_eq!(t.m.notes.writing().unwrap().text, " mine ");
+    t.lists(vec![note(1, InUse, None), note(2, Waiting, None)]);
+    t.now += SETTLE;
+    t.on_notes(|n, now| n.save(now));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::NoteSaved { note: 3 }));
+    assert!(t.m.notes.writing().is_none());
+    t.lists(vec![note(1, InUse, None), note(2, Waiting, None)]);
+    // A better version of one that is in use, and of one that waits.
+    for (which, request) in [
+        (1, Request::SaveNote { folder: "/work/app".into(), text: "text 1".into(), replaces: Some(1) }),
+        (
+            2,
+            Request::ApproveNote {
+                folder: "/work/app".into(),
+                note: 2,
+                replaces: None,
+                text: Some("text 2".into()),
+            },
+        ),
+    ] {
+        t.on_notes(|n, now| n.write(Some(which), now));
+        t.now += SETTLE;
+        t.on_notes(|n, now| n.save(now));
+        let (id, r) = t.asks();
+        assert_eq!(r, request);
+        t.answer(id, Ok(Reply::NoteSaved { note: 4 }));
+        t.lists(vec![note(1, InUse, None), note(2, Waiting, None)]);
+    }
+}
+
+#[test]
+fn a_note_that_changes_while_the_person_writes_becomes_a_new_one() {
+    let mut t = Test::notes(vec![note(1, NoteStatus::Waiting, None)]);
+    t.on_notes(|n, now| n.write(Some(1), now));
+    t.on_notes(|n, _| n.typed("better"));
+    t.state(vec![]);
+    t.lists(vec![note(1, NoteStatus::InUse, None)]);
+    let w = t.m.notes.writing().unwrap();
+    assert_eq!((w.text.as_str(), &w.changes), ("better", &None));
+    assert!(t.m.problem.is_some());
+}
+
+#[test]
+fn a_lost_connection_does_not_lose_or_repeat_anything_about_notes() {
+    let mut t = Test::notes(vec![note(1, NoteStatus::Waiting, None)]);
+    t.on_notes(|n, now| n.write(None, now));
+    t.on_notes(|n, _| n.typed("mine"));
+    t.now += SETTLE;
+    t.on_notes(|n, now| n.save(now));
+    t.asks();
+    t.m.disconnect();
+    assert!(t.m.out.is_empty() && !t.m.may_change_notes(t.now + SETTLE));
+    // The button can still be pressed for a moment.
+    t.now += SETTLE;
+    t.on_notes(|n, now| n.save(now));
+    let w = t.m.notes.writing().unwrap();
+    assert!(w.text == "mine" && !w.saving);
+    t.m.connect(1);
+    let asked: Vec<_> = t.m.out.iter().map(|(r, _)| r).collect();
+    assert!(matches!(asked[..], [Request::Chats { .. }, Request::Notes { .. }]), "{asked:?}");
+}
+
+#[test]
+fn a_change_during_a_request_for_notes_is_asked_for_again() {
+    let mut t = Test::notes(vec![]);
+    t.state(vec![]);
+    let (id, _) = t.asks();
+    t.state(vec![]);
+    assert!(t.m.out.is_empty(), "one at a time");
+    t.answer(id, Ok(Reply::Notes(vec![])));
+    t.lists(vec![note(1, NoteStatus::Waiting, None)]);
+    assert_eq!(t.asked_about(), Some((1, 1)));
+}
+
+#[test]
+fn waiting_notes_are_found_in_every_folder() {
+    let mut t = Test::running();
+    let state = |t: &mut Test, folders: &[&str]| {
+        let notes_waiting = folders.iter().map(|f| ((*f).to_owned(), 1)).collect();
+        let s = State { number: t.event, notes_waiting, threads: vec![thread(vec![])], ..State::default() };
+        t.m.receive(Message::State(s), t.now);
+        t.m.out.clear();
+    };
+    state(&mut t, &["/a", "/work/app", "/z"]);
+    for folder in ["/work/app", "/z", "/a", "/work/app"] {
+        t.m.open_waiting(t.now);
+        assert_eq!(t.m.notes.folder(), Some(folder));
+    }
+    t.m.close_notes(t.now);
+    state(&mut t, &["/z"]);
+    t.m.open_waiting(t.now);
+    assert_eq!(t.m.notes.folder(), Some("/z"));
+}
+
+#[test]
+fn a_chat_shows_when_claude_gets_notes() {
+    let mut t = Test::running();
+    t.event(7, Event::Notes { notes: vec![1, 2] });
+    t.event(7, Event::Said { text: "next".into() });
+    t.event(7, Event::Said { text: "last".into() });
+    let last = t.items().iter().rev().take(3).collect::<Vec<_>>();
+    assert!(matches!(last[1], Item::Note(n) if n.contains("new in the shared notes")), "{last:?}");
+}
+
+#[test]
+fn notes_that_cannot_be_read_are_not_asked_for_over_and_over() {
+    let mut t = Test::notes(vec![note(1, NoteStatus::Waiting, None)]);
+    t.state(vec![]);
+    let (id, _) = t.asks();
+    t.answer(id, Err("Still busy with earlier requests. Try again."));
+    t.state(vec![]);
+    assert!(t.m.out.is_empty());
+    assert!(t.m.notes.failing() && t.asked_about().is_some(), "what was there stays");
+    t.now += SETTLE;
+    assert!(!t.m.may_change_notes(t.now), "it may be old");
+    t.on_notes(|n, _| n.ask());
+    t.lists(vec![note(1, NoteStatus::Waiting, None)]);
+    assert!(t.m.may_change_notes(t.now));
+}
+
+#[test]
+fn a_question_that_was_hidden_has_only_just_come_up() {
+    let mut t = Test::running();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    // About was in front of it.
+    t.m.uncovered(t.now);
+    assert_eq!(t.m.deleting(t.now), Some(false));
+    t.m.open_notes(t.now);
+    t.m.close_notes(t.now);
+    assert_eq!(t.m.deleting(t.now), None);
+}
+
+#[test]
+fn there_is_one_request_for_notes_at_a_time() {
+    for refused in [false, true] {
+        let mut t = Test::running();
+        t.m.open_notes(t.now);
+        let (first, _) = t.asks();
+        t.m.close_notes(t.now);
+        t.m.open_notes(t.now);
+        assert!(t.m.out.is_empty());
+        t.now += SETTLE;
+        t.answer(first, if refused { Err("Still busy.") } else { Ok(Reply::Notes(vec![])) });
+        assert!(!t.m.may_change_notes(t.now), "the answer can be from before the page was opened");
+        t.lists(vec![note(2, NoteStatus::Waiting, None)]);
+        assert_eq!(t.asked_about(), Some((2, 1)));
+        assert!(!t.m.notes.failing() && t.m.may_change_notes(t.now + SETTLE));
+        // Nobody looks when the answer comes, and later somebody does.
+        t.state(vec![]);
+        let (id, _) = t.asks();
+        t.m.close_notes(t.now);
+        t.answer(id, Ok(Reply::Notes(vec![])));
+        t.m.open_notes(t.now);
+        assert!(!t.m.notes.loaded());
+        t.lists(vec![]);
+    }
 }

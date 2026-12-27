@@ -2,3 +2,4 @@
 #![forbid(unsafe_code)]
 pub mod markdown;
 pub mod model;
+pub mod notes;

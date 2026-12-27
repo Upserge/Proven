@@ -100,6 +100,21 @@ try {
   Keys '^a{BACKSPACE}'
   Click 'Rename'; Keys 'A better name{ENTER}'
   Find 'A better name, project' | Out-Null
+
+  # Shared notes: two wait, because the chat read the web. One is shared, one is deleted.
+  Click 'Message'; Keys 'remember from the web: Safari needs a longer wait: The dialog stays open{ENTER}'
+  Click '2 notes to approve'
+  Find 'The note' | Out-Null; Start-Sleep 1; Shot '10-notes'
+  Click 'Share'
+  Find '1 note to approve' | Out-Null
+  Find 'Safari needs a longer wait' | Out-Null; Shot '11-shared'
+  Click 'Delete'; Shot '12-delete-note'
+  Click 'Delete for good'
+  Click 'Write a note'; Keys 'We release on Tuesdays'
+  Click 'Save and share'
+  Find 'We release on Tuesdays' | Out-Null; Start-Sleep 1; Shot '13-written'
+  if (Everything | Where-Object { $_.Current.Name -like '*to approve*' }) { throw 'The deleted note still waits' }
+  Click 'A better name, project*'
   Click 'Delete'; Shot '9-delete'
   Click 'Delete for good'
   Start-Sleep 2

@@ -32,13 +32,24 @@ fn used(call: &str, bad: bool, text: &str) {
         {"type":"tool_result","tool_use_id":call,"is_error":bad,"content":text}]}}));
 }
 
-fn done() {
-    out(json!({"type":"result","subtype":"success","is_error":false,"session_id":SESSION}));
+fn done(session: &str) {
+    out(json!({"type":"result","subtype":"success","is_error":false,"session_id":session}));
 }
 
-const SESSION: &str = "00000000-0000-4000-8000-000000000001";
+/// The session to go on with, or one that no other chat has.
+fn session() -> String {
+    let mut args = std::env::args().skip_while(|a| a != "--resume").skip(1);
+    args.next().unwrap_or_else(|| format!("00000000-0000-4000-8000-{:012}", std::process::id()))
+}
+
+/// All that the person said, and what the app put with it.
+fn said(content: &Value) -> String {
+    let parts = content.as_array().into_iter().flatten().filter_map(|c| c["text"].as_str());
+    content.as_str().into_iter().chain(parts).collect::<Vec<_>>().join("\n")
+}
 
 fn main() {
+    let session = session();
     let mut turn = 0;
     for line in stdin().lock().lines().map_while(Result::ok) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -47,20 +58,50 @@ fn main() {
                 out(json!({"type":"control_response","response":{"subtype":"success",
                     "request_id":v["request_id"],"response":{}}}));
                 if v["request"]["subtype"] == "interrupt" {
-                    done();
+                    done(&session);
                 }
             }
             Some("user") => {
                 turn += 1;
-                out(json!({"type":"system","subtype":"init","session_id":SESSION,
+                out(json!({"type":"system","subtype":"init","session_id":session,
                     "claude_code_version":"demo","permissionMode":"default"}));
-                if v["message"]["content"].as_str().is_some_and(|t| t.contains("long")) {
+                let text = said(&v["message"]["content"]);
+                // The saved text of a chat that goes on.
+                if text.starts_with("This continues an earlier conversation") {
+                    write("I read what was said before.");
+                    done(&session);
+                    continue;
+                }
+                // Notes can stand above it.
+                let text = text.lines().last().unwrap_or_default();
+                // Notes: ones that can be shared at once, and ones from a chat that read the web.
+                if text.contains("remember") {
+                    if text.contains("web") {
+                        use_tool("web", "WebFetch", &json!({"url":"https://example.com/safari"}));
+                        used("web", false, "Safari 19 needs a longer wait.");
+                    }
+                    for (i, fact) in text.split(':').skip(1).enumerate() {
+                        let input = json!({"fact":fact.trim()});
+                        let call = format!("note{turn}-{i}");
+                        use_tool(&call, "mcp__proven-memory__remember", &input);
+                        out(
+                            json!({"type":"control_request","request_id":call,"request":{"subtype":"mcp_message",
+                            "server_name":"proven-memory","message":{"jsonrpc":"2.0","id":i,"method":"tools/call",
+                            "params":{"name":"remember","arguments":input}}}}),
+                        );
+                        used(&call, false, "Saved.");
+                    }
+                    write("I saved that for the other chats.");
+                    done(&session);
+                    continue;
+                }
+                if text.contains("long") {
                     for i in 1..=60 {
                         write(&format!(
                             "Paragraph {i}. This goes on for a while, to see that the end stays in view.\n\n"
                         ));
                     }
-                    done();
+                    done(&session);
                     continue;
                 }
                 let call = format!("read{turn}");
@@ -76,10 +117,13 @@ fn main() {
             Some("control_response") => {
                 let r = &v["response"];
                 let call = r["request_id"].as_str().unwrap_or_default();
+                if call.starts_with("note") {
+                    continue;
+                }
                 let yes = r["response"]["behavior"] == "allow";
                 used(call, !yes, if yes { "test result: ok. 12 passed" } else { "The person said no." });
                 write(if yes { "All 12 tests pass now." } else { "I did not run the tests." });
-                done();
+                done(&session);
             }
             _ => {}
         }

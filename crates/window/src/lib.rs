@@ -7,3 +7,4 @@ pub mod markdown;
 pub mod model;
 pub mod notes;
 pub mod prefs;
+pub mod usage;

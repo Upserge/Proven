@@ -3,7 +3,9 @@
 use crate::changes::Change;
 use crate::files;
 use crate::notes::{self, Notes};
-use proven_link::{Card, Event, Found, Look, Message, Mode, Reply, Request, State, Status};
+use proven_link::{
+    Card, Effort, Event, Found, Limit, Look, Message, Mode, Reply, Request, Span, State, Status,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
@@ -96,6 +98,11 @@ pub struct Chat {
     pub model: Option<String>,
     /// It began here without one, so `claude` chose.
     pub usual: bool,
+    /// How much the person wants Claude to think before it answers.
+    pub effort: Option<Effort>,
+    /// How much it does while it runs, and how full the conversation is, as Claude says.
+    doing: Option<Effort>,
+    pub context: Option<(u64, u64)>,
     /// How much Claude may do in it without asking, as the person chose or as Claude says. `None` until
     /// either did, and then it is what the person chose last in this folder.
     pub mode: Option<Mode>,
@@ -199,7 +206,7 @@ impl Chat {
 
     fn stopped(&mut self) {
         self.over = true;
-        self.thread = None;
+        (self.thread, self.doing) = (None, None);
         self.cards.clear();
         self.starting = false;
         self.status = Status::Idle;
@@ -253,6 +260,10 @@ pub struct Model {
     pub trusted: Vec<String>,
     /// The model for new chats.
     pub model: Option<String>,
+    /// The same for how much Claude thinks.
+    pub effort: Option<Effort>,
+    /// How much of the person's plan is used.
+    pub limits: BTreeMap<Span, Limit>,
     /// The mode that the person chose last in each folder. New chats there begin with it.
     pub modes: BTreeMap<String, Mode>,
     /// Changes of `modes` to keep for the next time.
@@ -427,6 +438,9 @@ impl Model {
             given_back: 0,
             model: None,
             usual: false,
+            effort: None,
+            doing: None,
+            context: None,
             mode: None,
             wanted: None,
             going: None,
@@ -463,9 +477,9 @@ impl Model {
             }
             None => {
                 let id = self.add(folder, None, now);
-                let model = self.model.clone();
+                let (model, effort) = (self.model.clone(), self.effort);
                 if let Some(c) = self.get(id) {
-                    c.model = model;
+                    (c.model, c.effort) = (model, effort);
                 }
                 id
             }
@@ -693,6 +707,35 @@ impl Model {
             }
             None if c.fresh() => self.model = model,
             None => {}
+        }
+    }
+
+    /// How much Claude thinks before it answers in this chat, if that is known.
+    pub fn effort_of(c: &Chat) -> Option<Effort> {
+        c.doing.filter(|_| c.thread.is_some()).or(c.effort)
+    }
+
+    /// Can that be chosen now? It counts from the next message, so also while Claude is busy.
+    pub fn may_choose_effort(&self) -> bool {
+        self.connected && self.chat().is_some_and(|c| !c.starting && !c.restarting && !c.doomed)
+    }
+
+    /// `None` leaves it to Claude, which only a chat that does not run can go back to.
+    pub fn choose_effort(&mut self, effort: Option<Effort>) {
+        if !self.may_choose_effort() {
+            return;
+        }
+        let Some(c) = self.selected.and_then(|id| self.get(id)) else { return };
+        match (c.thread, effort) {
+            (Some(thread), Some(effort)) => {
+                self.out.push((Request::SetEffort { thread, effort }, Why::Other));
+            }
+            (Some(_), None) => return,
+            (None, _) if c.fresh() => self.effort = effort,
+            (None, _) => {}
+        }
+        if let Some(c) = self.selected.and_then(|id| self.get(id)) {
+            c.effort = effort;
         }
     }
 
@@ -1163,7 +1206,7 @@ impl Model {
     fn start(&mut self, id: u64) {
         let Some(mode) = self.chats.iter().find(|c| c.id == id).map(|c| self.mode_of(c)) else { return };
         let Some(c) = self.get(id) else { return };
-        let (folder, chat, model) = (c.folder.clone(), c.saved, c.model.clone());
+        let (folder, chat, model, effort) = (c.folder.clone(), c.saved, c.model.clone(), c.effort);
         let picked = std::mem::take(&mut c.picked_mode);
         c.usual |= chat.is_none() && model.is_none();
         if chat.is_none() && !c.items.is_empty() {
@@ -1173,7 +1216,7 @@ impl Model {
             // Its usual name is only known now.
             self.keep_mode(folder.clone(), mode);
         }
-        self.out.push((Request::Start { folder, chat, model, mode }, Why::Start(id)));
+        self.out.push((Request::Start { folder, chat, model, effort, mode }, Why::Start(id)));
     }
 
     fn started(&mut self, id: u64, thread: u64, now: Instant) {
@@ -1453,6 +1496,7 @@ impl Model {
         self.trusted = s.trusted;
         self.trouble = s.trouble;
         self.notes_waiting = s.notes_waiting;
+        self.limits = s.limits;
         self.on_notes(Notes::news);
         let (mut ended, mut again) = (Vec::new(), Vec::new());
         for c in &mut self.chats {
@@ -1489,6 +1533,7 @@ impl Model {
             };
             let Some(c) = self.get(id) else { continue };
             (c.folder, c.status) = (t.folder, t.status);
+            (c.doing, c.context) = (t.effort, t.context.or(c.context));
             c.is_in(t.mode);
             c.saved = t.chat.or(c.saved);
             self.only(id);

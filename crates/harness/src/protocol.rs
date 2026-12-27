@@ -37,7 +37,13 @@ pub enum Incoming {
         ok: bool,
         /// The mode that `claude` says it is in now, after a change of mode.
         mode: Option<String>,
+        /// How much of the conversation fits, if it was asked: what is used, and all there is.
+        context: Option<(u64, u64)>,
+        /// How much `claude` thinks before it answers, if it was asked.
+        effort: Option<String>,
     },
+    /// How much of the person's plan is used, for each limit that `claude` named.
+    Limits(Vec<Limit>),
     /// `claude` is in this mode now.
     Mode(String),
     /// A session began or a turn began. Lists what was loaded.
@@ -61,6 +67,30 @@ pub enum Incoming {
     Other(String),
     /// Not a message at all.
     Garbage,
+}
+
+/// How much of a plan is used, as the model service counts it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Limit {
+    /// Such as "five_hour".
+    pub name: String,
+    pub percent: u32,
+    /// Seconds since 1970, when it begins again.
+    pub resets: u64,
+}
+
+/// Newer versions list every limit. Older ones name only the one that matters most (2.1.128).
+fn limits(v: &Value) -> Vec<Limit> {
+    let info = v.get("rate_limit_info").unwrap_or(&Value::Null);
+    let one = |name: &str, w: &Value| {
+        let used = w.get("utilization")?.as_f64().filter(|u| (0.0..100.0).contains(u))?;
+        let resets = w.get("resetsAt")?.as_u64()?;
+        Some(Limit { name: name.to_owned(), percent: (used * 100.0).round() as u32, resets })
+    };
+    match info.get("unifiedWindows").and_then(Value::as_object) {
+        Some(all) => all.iter().filter_map(|(name, w)| one(name, w)).collect(),
+        None => field(info, "rateLimitType").and_then(|name| one(&name, info)).into_iter().collect(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,10 +154,16 @@ pub fn parse(line: &str) -> Incoming {
                     request,
                     ok: text(r, "subtype") == "success",
                     mode: r.get("response").and_then(|r| field(r, "mode")),
+                    context: r.get("response").and_then(|r| {
+                        let n = |k: &str| r.get(k).and_then(Value::as_u64);
+                        Some((n("totalTokens")?, n("maxTokens").filter(|n| *n > 0)?))
+                    }),
+                    effort: r.pointer("/response/applied").and_then(|r| field(r, "effort")),
                 },
                 None => Incoming::Garbage,
             }
         }
+        "rate_limit_event" => Incoming::Limits(limits(&v)),
         "system" if text(&v, "subtype") == "init" => Incoming::Init {
             session: text(&v, "session_id"),
             version: text(&v, "claude_code_version"),
@@ -201,6 +237,23 @@ pub fn hello(id: &str) -> Value {
 
 pub fn interrupt(id: &str) -> Value {
     json!({"type":"control_request","request_id":id,"request":{"subtype":"interrupt"}})
+}
+
+/// Asks how full the conversation is.
+pub fn context(id: &str) -> Value {
+    json!({"type":"control_request","request_id":id,"request":{"subtype":"get_context_usage"}})
+}
+
+/// Asks which settings count. Only what `Incoming::Response` has is read from the answer.
+pub fn applied(id: &str) -> Value {
+    json!({"type":"control_request","request_id":id,"request":{"subtype":"get_settings"}})
+}
+
+/// Chooses how much `claude` thinks before it answers. It says yes even if its model cannot.
+/// The other settings that this app gave it stay (seen with 2.1.128 and 2.1.358).
+pub fn set_effort(id: &str, level: &str) -> Value {
+    json!({"type":"control_request","request_id":id,
+        "request":{"subtype":"apply_flag_settings","settings":{"effortLevel":level}}})
 }
 
 /// What `claude` calls this mode.

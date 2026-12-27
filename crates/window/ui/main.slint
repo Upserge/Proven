@@ -1,9 +1,9 @@
 import { ListView, ScrollView, AboutSlint } from "std-widgets.slint";
-import { Look, Press, Words, Panel, Reader, Unread, Field, Icon, IconPress, LinePress, ThemePress, Choice, Choices, Drawn } from "parts.slint";
+import { Look, Press, Words, Panel, Reader, Unread, Field, Icon, IconPress, LinePress, ThemePress, Choice, Choices, Drawn, Ring, Bar, Used } from "parts.slint";
 import { Kind, Row, RowView } from "rows.slint";
 import { Shared, SharedNotes } from "notes.slint";
 import { Changed, Changes, Line, Sign } from "changes.slint";
-export { Look, Kind, Row, Shared, Choice, Changed, Line, Sign }
+export { Look, Kind, Row, Shared, Choice, Used, Changed, Line, Sign }
 
 // A line in the list of chats: a chat, or a heading above some.
 export struct Entry {
@@ -58,6 +58,10 @@ export component Main inherits Window {
     in property <string> model-name;
     in property <[Choice]> models;
     in property <bool> may-model;
+    in property <bool> may-effort;
+    // How full the conversation is, and how much of the plan is used. Empty if nobody knows.
+    in property <[Used]> usage;
+    callback look-at-usage();
     in property <string> mode-name;
     in property <[Choice]> modes;
     in property <bool> may-mode;
@@ -246,7 +250,8 @@ export component Main inherits Window {
         menu = m;
     }
     function open-folders() { open-menu("folder", folder-press.absolute-position.x, folder-press.absolute-position.y + (start ? folder-press.height + 4px : -6px), !start); }
-    function open-models() { if (may-model) { open-menu("model", model-press.absolute-position.x + model-press.width - 300px, model-press.absolute-position.y + (start ? model-press.height + 4px : -6px), !start); } }
+    function open-usage() { root.look-at-usage(); open-menu("usage", usage-press.absolute-position.x + usage-press.width - 300px, usage-press.absolute-position.y + (start ? usage-press.height + 4px : -6px), !start); }
+    function open-models() { if (may-model || may-effort) { open-menu("model", model-press.absolute-position.x + model-press.width - 300px, model-press.absolute-position.y + (start ? model-press.height + 4px : -6px), !start); } }
     function open-modes() { if (may-mode) { open-menu("mode", mode-press.absolute-position.x, mode-press.absolute-position.y + (start ? mode-press.height + 4px : -6px), !start); } }
     function open-chat(id: string) { renamed = ""; page = ""; root.pick(id); to-box(); }
     function begin() { renamed = ""; page = ""; menu = ""; if (searching) { searching = false; root.search(""); } root.new-chat(); to-box(); }
@@ -309,7 +314,7 @@ export component Main inherits Window {
             if (e.text == ",") { if (!searching) { open-page("settings"); } return accept; }
             if (front) { return reject; }
             if (e.text == Key.Tab || e.text == Key.Backtab) { page = ""; renamed = ""; root.step(e.modifiers.shift || e.text == Key.Backtab ? -1 : 1); to-box(); return accept; }
-            if (e.modifiers.shift && (e.text == "I" || e.text == "i") && !covered && !asking) { open-models(); return accept; }
+            if (e.modifiers.shift && (e.text == "I" || e.text == "i" || e.text == "E" || e.text == "e") && !covered && !asking) { open-models(); return accept; }
             if (e.modifiers.shift && (e.text == "M" || e.text == "m") && !covered && !asking) { open-modes(); return accept; }
             return reject;
         }
@@ -550,7 +555,7 @@ export component Main inherits Window {
                                 { does: "Send", keys: "Enter" },
                                 { does: "New line", keys: "Shift+Enter" },
                                 { does: "Stop Claude's reply", keys: "Esc" },
-                                { does: "Choose the model", keys: "Ctrl+Shift+I" },
+                                { does: "Choose the model or the effort", keys: "Ctrl+Shift+I, Ctrl+Shift+E" },
                                 { does: "Name a file in the folder", keys: "@" },
                                 { does: "Add a copied picture or file", keys: "Ctrl+V" },
                                 { does: "Permission mode", keys: "Ctrl+Shift+M" },
@@ -842,9 +847,23 @@ export component Main inherits Window {
                             enabled: choosing;
                             clicked => { open-folders(); }
                         }
-                        mode-press := LinePress { height: 30px; max-width: self.preferred-width; draws: Drawn.hand; text: mode-name; name: "Permission mode: " + mode-name; opens: true; enabled: may-mode; clicked => { open-modes(); } }
+                        // What Claude may do stays readable in a narrow window.
+                        mode-press := LinePress { height: 30px; min-width: self.preferred-width; max-width: self.preferred-width; draws: Drawn.hand; text: mode-name; name: "Permission mode: " + mode-name; opens: true; enabled: may-mode; clicked => { open-modes(); } }
                         Rectangle { horizontal-stretch: 1; }
-                        model-press := LinePress { height: 30px; max-width: self.preferred-width; text: model-name; name: "Model: " + model-name; opens: true; enabled: may-model; clicked => { open-models(); } }
+                        model-press := LinePress { height: 30px; max-width: self.preferred-width; text: model-name; name: "Model: " + model-name; opens: true; enabled: may-model || may-effort; clicked => { open-models(); } }
+                        usage-press := Rectangle {
+                            width: self.visible ? 30px : 0px;
+                            visible: usage.length > 0;
+                            VerticalLayout {
+                                alignment: center;
+                                around := IconPress {
+                                    name: usage.length > 0 ? usage[0].name + ": " + usage[0].text : "";
+                                    enabled: usage-press.visible;
+                                    clicked => { open-usage(); }
+                                    Ring { x: 7px; y: 7px; part: usage.length > 0 ? usage[0].part : 0; ink: self.part > 0.85 ? Look.accent : Look.faint; }
+                                }
+                            }
+                        }
                     }
                 }
                 Rectangle { visible: start; vertical-stretch: start ? 1.3 : 0; preferred-height: 0px; max-height: start ? 100000px : 0px; }
@@ -900,9 +919,11 @@ export component Main inherits Window {
                     padding: 5px;
                     spacing: 5px;
                     list-of-choices := Choices {
+                        tight: root.height < 560px;
                         items: menu == "folder" ? folders
                             : menu == "model" ? models
                             : menu == "mode" ? modes
+                            : menu == "usage" ? []
                             : menu == "sort" ? [
                                 { id: "by-time", text: "Newest first", on: !by-folder },
                                 { id: "by-folder", text: "Group by folder", on: by-folder },
@@ -924,7 +945,13 @@ export component Main inherits Window {
                         property <bool> typing: menu-field;
                         changed typing => { if (typing) { self.start(); } else { list-of-choices.take-keys(); } }
                     }
-                    if menu == "model" && running: Text { text: "Claude restarts in this chat when you change it."; font-size: 11px; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+                    if menu == "usage": VerticalLayout {
+                        padding: 8px;
+                        padding-top: 0px;
+                        spacing: 14px;
+                        for u in usage: Bar { of: u; }
+                    }
+                    if menu == "model" && running && may-model: Text { text: "Claude restarts in this chat when you change the model."; font-size: 11px; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
                 }
             }
         }

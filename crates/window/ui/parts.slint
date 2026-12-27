@@ -157,11 +157,14 @@ export component LinePress inherits Rectangle {
     if scope.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
 }
 
-export struct Choice { id: string, text: string, hint: string, on: bool, off: bool }
+// "above" is what this choice and the ones after it are about.
+export struct Choice { id: string, text: string, hint: string, on: bool, off: bool, above: string }
 
 // What a menu offers. The keyboard goes through it with the arrows, Enter and the numbers.
 export component Choices inherits Rectangle {
     in property <[Choice]> items;
+    // There is little room, so the hints are left out.
+    in property <bool> tight;
     callback chosen(string);
     callback escaped();
     public function take-keys() { keys.focus(); }
@@ -184,28 +187,31 @@ export component Choices inherits Rectangle {
         }
     }
     column := VerticalLayout {
-        for c[i] in items: Rectangle {
-            height: c.hint == "" ? 32px : 48px;
-            border-radius: 6px;
-            opacity: c.off ? 0.45 : 1;
-            background: !c.off && (t.has-hover || at == i) ? Look.hover : transparent;
-            accessible-role: button;
-            accessible-label: c.text;
-            accessible-enabled: !c.off;
-            accessible-action-default => { take(i); }
-            t := TouchArea { enabled: !c.off; clicked => { take(i); } }
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 8px;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    horizontal-stretch: 1;
-                    Text { accessible-role: none; text: c.text; font-size: 13px; color: Look.ink; overflow: elide; }
-                    if c.hint != "": Text { accessible-role: none; text: c.hint; font-size: 11px; color: Look.faint; overflow: elide; }
+        for c[i] in items: VerticalLayout {
+            if c.above != "": HorizontalLayout { height: 26px; padding-left: 10px; Text { accessible-role: none; text: c.above; font-size: 11px; color: Look.faint; vertical-alignment: center; } }
+            Rectangle {
+                height: c.hint == "" || tight ? 32px : 48px;
+                border-radius: 6px;
+                opacity: c.off ? 0.45 : 1;
+                background: !c.off && (t.has-hover || at == i) ? Look.hover : transparent;
+                accessible-role: button;
+                accessible-label: c.text;
+                accessible-enabled: !c.off;
+                accessible-action-default => { take(i); }
+                t := TouchArea { enabled: !c.off; clicked => { take(i); } }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text { accessible-role: none; text: c.text; font-size: 13px; color: Look.ink; overflow: elide; }
+                        if c.hint != "" && !tight: Text { accessible-role: none; text: c.hint; font-size: 11px; color: Look.faint; overflow: elide; }
+                    }
+                    if c.on: VerticalLayout { alignment: center; Icon { size: 16px; draws: Drawn.check; ink: Look.accent; } }
                 }
-                if c.on: VerticalLayout { alignment: center; Icon { size: 16px; draws: Drawn.check; ink: Look.accent; } }
             }
         }
     }
@@ -401,4 +407,44 @@ export component ThemePress inherits Rectangle {
         }
     }
     TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// How much of something is used: a ring that fills up.
+export component Ring inherits Rectangle {
+    in property <float> part;
+    in property <color> ink: Look.faint;
+    property <float> shown: min(0.999, max(0, part));
+    accessible-role: none;
+    width: 16px;
+    height: 16px;
+    Rectangle { border-radius: 8px; border-width: 2px; border-color: Look.line; }
+    if shown > 0.005: Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        stroke: ink;
+        stroke-width: 2px;
+        MoveTo { x: 8; y: 1; }
+        ArcTo { radius-x: 7; radius-y: 7; sweep: true; large-arc: shown > 0.5; x: 8 + 7 * sin(shown * 360deg); y: 8 - 7 * cos(shown * 360deg); }
+    }
+}
+
+export struct Used { name: string, part: float, text: string }
+
+// How much of something is used: a name, a bar and words.
+export component Bar inherits VerticalLayout {
+    in property <Used> of;
+    spacing: 5px;
+    accessible-role: text;
+    accessible-label: of.name + ": " + of.text;
+    Text { accessible-role: none; text: of.name; font-size: 13px; color: Look.ink; }
+    Rectangle {
+        height: 5px;
+        border-radius: 2.5px;
+        background: Look.line;
+        clip: true;
+        Rectangle { x: 0; width: parent.width * min(1, max(0, of.part)); background: Look.accent; }
+    }
+    Text { accessible-role: none; text: of.text; font-size: 11px; color: Look.faint; wrap: word-wrap; }
 }

@@ -61,6 +61,10 @@ fn main() {
     let mut allowed = Vec::new();
     let began = args.iter().find_map(|a| a.strip_prefix("--permission-mode="));
     let mut mode = began.unwrap_or("bypassPermissions").to_owned();
+    // "max" is more than it can do, which it does not say.
+    let given = args.iter().find_map(|a| a.strip_prefix("--effort="));
+    let mut effort = given.unwrap_or("medium").to_owned();
+    let mut said = 0;
     let in_mode = |mode: &str| {
         out(
             json!({"type":"system","subtype":"status","status":null,"permissionMode":mode,"session_id":"s1"}),
@@ -77,6 +81,23 @@ fn main() {
                     if std::path::Path::new("leave-when-ready").exists() {
                         std::process::exit(1);
                     }
+                }
+                let about = match v["request"]["subtype"].as_str() {
+                    Some("get_context_usage") => json!({"totalTokens":said * 1000,"maxTokens":200_000}),
+                    Some("get_settings") => json!({"effective":{},"applied":{"effort":effort}}),
+                    Some("apply_flag_settings") => {
+                        let new = v["request"]["settings"]["effortLevel"].as_str().unwrap();
+                        if new != "max" {
+                            new.clone_into(&mut effort);
+                        }
+                        json!({})
+                    }
+                    _ => Value::Null,
+                };
+                // Only on demand, because most tests look at every message.
+                if !about.is_null() && std::path::Path::new("tells").exists() {
+                    out(json!({"type":"control_response","response":{"subtype":"success",
+                        "request_id":v["request_id"],"response":about}}));
                 }
                 if v["request"]["subtype"] == "set_permission_mode" {
                     if std::path::Path::new("old-mode").exists() {
@@ -102,6 +123,7 @@ fn main() {
                 say(&format!("answer {} {}", r["request_id"].as_str().unwrap(), r));
             }
             Some("user") => {
+                said += 1;
                 let content = &v["message"]["content"];
                 // What this app puts in front of the person's words is a part of its own.
                 let before = content[0]["text"].as_str().unwrap_or_default();
@@ -238,6 +260,12 @@ fn main() {
                             "message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"done"}]}}),
                         );
                         say("edited");
+                    }
+                    "limits" => {
+                        out(
+                            json!({"type":"rate_limit_event","rate_limit_info":serde_json::from_str::<Value>(rest).unwrap()}),
+                        );
+                        say("limited");
                     }
                     "compact" => {
                         out(json!({"type":"system","subtype":"compact_boundary"}));

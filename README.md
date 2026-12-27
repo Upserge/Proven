@@ -36,6 +36,8 @@ These checks stop scripts and accidents, not a determined attack: a program you 
 
 Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
 
+A ring next to the model shows how full the conversation is and how much of your plan is used, as `claude` reports it. The menu of the model also chooses how much Claude thinks before it answers.
+
 The page with changes lists what Claude's own editing tools changed in a chat. Where `claude` does not say which lines those were, as for its helper agents and notebooks, the page says so. What a command changed is not in it.
 
 Files that you add to a message are read by `claude` itself, wherever they are, because you named them. Pictures that you paste are kept in the app's own folder until you delete the chat.

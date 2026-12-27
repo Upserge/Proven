@@ -2,7 +2,7 @@
 use crate::change::asked;
 use crate::locate;
 use crate::process::Family;
-use crate::protocol::{self, Incoming};
+use crate::protocol::{self, Incoming, Limit};
 use crate::text::{exact, line, reveal, short};
 use proven_core::approval::{self, Action, Approval, Event, Gate};
 use proven_core::modes::{self, Mode, ModePermit, Modes};
@@ -27,6 +27,8 @@ const HELLO: &str = "proven-hello";
 const STOP: &str = "proven-stop";
 /// The number of the choice follows.
 const MODE: &str = "proven-mode-";
+/// For questions about how things are now.
+const ABOUT: &str = "proven-about";
 
 pub struct Options {
     /// Checked by `locate::check`.
@@ -162,6 +164,15 @@ pub enum Update {
         call: String,
         change: String,
     },
+    /// How full the conversation is: what is used, and all there is.
+    Context {
+        used: u64,
+        most: u64,
+    },
+    /// How much `claude` thinks before it answers. Not safe to show.
+    Effort(String),
+    /// How much of the person's plan is used.
+    Limits(Vec<Limit>),
     /// claude replaced the conversation so far with a summary.
     Compacted,
     TurnEnded {
@@ -355,8 +366,9 @@ impl Shared {
             Incoming::OtherRequest { request, kind } => self.refuse(&request, &kind),
             Incoming::Response { request, ok, .. } if request == HELLO => {
                 self.tell(if ok { Update::Ready } else { Update::HandshakeFailed });
+                lock(&self.state).send(&protocol::applied(ABOUT));
             }
-            Incoming::Response { request, ok, mode } if request.starts_with(MODE) => {
+            Incoming::Response { request, ok, mode, .. } if request.starts_with(MODE) => {
                 let Ok(change) = request[MODE.len()..].parse() else { return };
                 lock(&self.state).decide_mode(modes::Event::Answered { change });
                 match mode {
@@ -366,6 +378,15 @@ impl Shared {
                     None => {}
                 }
             }
+            Incoming::Response { request, context, effort, .. } if request == ABOUT => {
+                if let Some((used, most)) = context {
+                    self.tell(Update::Context { used, most });
+                }
+                if let Some(effort) = effort {
+                    self.tell(Update::Effort(effort));
+                }
+            }
+            Incoming::Limits(limits) => self.tell(Update::Limits(limits)),
             Incoming::Init { session, version, mode } => {
                 self.in_mode(&mode);
                 self.tell(Update::Loaded { session, version, mode });
@@ -398,7 +419,11 @@ impl Shared {
             }
             Incoming::Compacted => self.tell(Update::Compacted),
             Incoming::TurnEnded { session, ok, reason } => {
-                self.tell(Update::TurnEnded { session, ok, reason })
+                self.tell(Update::TurnEnded { session, ok, reason });
+                // A command can have changed the effort too.
+                let s = lock(&self.state);
+                s.send(&protocol::context(ABOUT));
+                s.send(&protocol::applied(ABOUT));
             }
             Incoming::Garbage => {
                 lock(&self.state).decide(Event::Unknown);
@@ -672,6 +697,14 @@ impl Session {
     /// is too late.
     pub fn set_mode(&self, mode: Mode) -> bool {
         lock(&self.shared.state).choose(mode)
+    }
+
+    /// The person chose how much `claude` thinks before it answers, from the next message on.
+    /// `Update::Effort` says what it really does, because not every model can do all of them. Returns
+    /// false if it is too late.
+    pub fn set_effort(&self, level: &str) -> bool {
+        let s = lock(&self.shared.state);
+        s.send(&protocol::set_effort(ABOUT, level)) && s.send(&protocol::applied(ABOUT))
     }
 
     /// Stop the current reply. Open cards are cancelled by `claude`.

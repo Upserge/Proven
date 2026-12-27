@@ -20,7 +20,7 @@ use std::path::PathBuf;
 /// Goes up with every change to the messages. A window only works with a background process of the same
 /// version. `Hello`, `Welcome`, `Request::Quit` and `Answer` must stay readable by every version, so that a
 /// newer window in the same folder can ask an older background process to make way.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// The folder in `home` for pictures that the person pasted. A message names each one as `@"path"`, and
 /// deleting its chat deletes it.
@@ -78,7 +78,15 @@ pub enum Request {
         /// A saved chat to continue. A new chat when left out.
         chat: Option<u64>,
         model: Option<String>,
+        /// What `claude` chooses when left out.
+        effort: Option<Effort>,
         mode: Mode,
+    },
+    /// The person chose how much Claude thinks before it answers. `Thread::effort` says what it does,
+    /// because not every model can do all of them.
+    SetEffort {
+        thread: u64,
+        effort: Effort,
     },
     /// The person chose how much Claude may do without asking in a running thread. A change of
     /// `Thread::mode` follows.
@@ -188,6 +196,35 @@ pub enum Mode {
     Ask,
     /// It changes and deletes files in the folder without asking, and asks for everything else.
     Edits,
+}
+
+/// How much Claude thinks before it answers. These are also the names that `claude` uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    pub const ALL: [(Self, &str); 5] = [
+        (Self::Low, "low"),
+        (Self::Medium, "medium"),
+        (Self::High, "high"),
+        (Self::Xhigh, "xhigh"),
+        (Self::Max, "max"),
+    ];
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(e, _)| *e == self).map_or("", |(_, name)| name)
+    }
+
+    pub fn read(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, n)| *n == name).map(|(e, _)| *e)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -435,8 +472,26 @@ pub struct State {
     /// How many notes wait for the person, for each folder that has any. A new state follows every change
     /// to a note, so a window that shows them can ask again.
     pub notes_waiting: BTreeMap<String, u32>,
+    /// How much of the person's plan is used, as the model service last said.
+    pub limits: BTreeMap<Span, Limit>,
     /// A problem the person should know about, such as a full disk.
     pub trouble: Option<String>,
+}
+
+/// What a limit of the person's plan counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Span {
+    FiveHours,
+    Week,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limit {
+    /// It can be more than 100.
+    pub percent: u32,
+    /// Seconds since 1970, when it begins again.
+    pub resets: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -447,6 +502,10 @@ pub struct Thread {
     pub session: Option<String>,
     pub status: Status,
     pub mode: Mode,
+    /// `None` until `claude` says it, or if its model has none.
+    pub effort: Option<Effort>,
+    /// How full the conversation is: what is used, and all there is. `None` until the first answer.
+    pub context: Option<(u64, u64)>,
     pub cards: Vec<Card>,
     pub reply: Option<Reading>,
 }

@@ -1,6 +1,7 @@
 //! The background process with real windows and a `claude` that misbehaves on demand.
 use proven_link::{
-    open, Author, Card, Event, Message, Mode, NoteStatus, Reply, Request, Sender, State, Status,
+    open, Author, Card, Effort, Event, Limit, Message, Mode, NoteStatus, Reply, Request, Sender, Span, State,
+    Status,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -134,7 +135,13 @@ impl Window {
     }
 
     fn try_start(&mut self, folder: &str, chat: Option<u64>) -> Result<u64, String> {
-        match self.ask(Request::Start { folder: folder.into(), chat, model: None, mode: Mode::Ask })? {
+        match self.ask(Request::Start {
+            folder: folder.into(),
+            chat,
+            model: None,
+            effort: None,
+            mode: Mode::Ask,
+        })? {
             Reply::Started { thread, .. } => Ok(thread),
             r => panic!("{r:?}"),
         }
@@ -269,7 +276,7 @@ fn the_person_chooses_the_mode() {
     let _e = p.engine();
     let mut w = p.window();
     let folder = w.trust(&p);
-    let start = Request::Start { folder, chat: None, model: None, mode: Mode::Edits };
+    let start = Request::Start { folder, chat: None, model: None, effort: None, mode: Mode::Edits };
     let Ok(Reply::Started { thread: t, .. }) = w.ask(start) else { panic!("not started") };
     let mode = |w: &mut Window| {
         w.event(t, "mode", |e| match e {
@@ -312,6 +319,37 @@ fn the_person_chooses_the_mode() {
     assert!(w.ask(Request::SetMode { thread: t, mode: Mode::Ask }).is_err());
 }
 
+#[test]
+fn windows_know_how_full_a_chat_is_and_how_much_claude_thinks() {
+    let p = Place::new();
+    std::fs::write(p.project.join("tells"), "").unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let effort = Some(Effort::High);
+    let start = Request::Start { folder, chat: None, model: None, effort, mode: Mode::Ask };
+    let Ok(Reply::Started { thread: t, .. }) = w.ask(start) else { panic!("not started") };
+    assert!(w.turn(t, "args").contains("--effort=high"));
+    let until = |w: &mut Window, f: &dyn Fn(&State) -> bool| while !f(&w.state()) {};
+    until(&mut w, &|s| {
+        s.threads.first().is_some_and(|t| t.effort == effort && t.context == Some((1000, 200_000)))
+    });
+    // It says what claude does, and not only what the person chose.
+    w.ask(Request::SetEffort { thread: t, effort: Effort::Low }).unwrap();
+    until(&mut w, &|s| s.threads[0].effort == Some(Effort::Low));
+    w.ask(Request::SetEffort { thread: t, effort: Effort::Max }).unwrap();
+    w.say(t, r#"limits {"unifiedWindows":{"five_hour":{"utilization":0.834,"resetsAt":5},"seven_day":{"utilization":1.2,"resetsAt":6},"new":{"utilization":1,"resetsAt":6},"seven_day_x":{}}}"#);
+    let limit = |percent, resets| Limit { percent, resets };
+    until(&mut w, &|s| {
+        s.limits == [(Span::FiveHours, limit(83, 5)), (Span::Week, limit(120, 6))].into()
+            && s.threads[0].context == Some((2000, 200_000))
+    });
+    // An older claude names one limit. The other one still counts.
+    w.say(t, r#"limits {"rateLimitType":"five_hour","utilization":0.9,"resetsAt":7}"#);
+    until(&mut w, &|s| s.limits.len() == 2 && s.limits[&Span::FiveHours] == limit(90, 7));
+    assert_eq!(p.window().state().threads[0].effort, Some(Effort::Low), "a new window knows it too");
+}
+
 /// What the person decided is kept in the app's own folder, which Claude must not change unseen.
 #[test]
 fn edits_are_not_accepted_where_this_app_keeps_its_files() {
@@ -322,7 +360,13 @@ fn edits_are_not_accepted_where_this_app_keeps_its_files() {
         let look = Request::Look { folder: folder.to_str().unwrap().into(), program: Some(CLAUDE.into()) };
         let Ok(Reply::Look(l)) = w.ask(look) else { panic!("no look at {folder:?}") };
         w.ask(Request::Trust { folder: l.folder.clone(), seen: l.seen }).unwrap();
-        let start = Request::Start { folder: l.folder.clone(), chat: None, model: None, mode: Mode::Edits };
+        let start = Request::Start {
+            folder: l.folder.clone(),
+            chat: None,
+            model: None,
+            effort: None,
+            mode: Mode::Edits,
+        };
         assert!(w.ask(start).unwrap_err().contains("own files"));
         let t = w.try_start(&l.folder, None).unwrap();
         assert!(w.ask(Request::SetMode { thread: t, mode: Mode::Edits }).unwrap_err().contains("own files"));
@@ -884,8 +928,14 @@ fn a_chat_that_starts_during_a_change_gets_the_newest_notes() {
         let save = Request::SaveNote { folder: folder.clone(), text: format!("Old {i}."), replaces: None };
         let Ok(Reply::NoteSaved { note }) = w.ask(save) else { panic!("not saved") };
         let start =
-            w.s.send(Request::Start { folder: folder.clone(), chat: None, model: None, mode: Mode::Ask })
-                .unwrap();
+            w.s.send(Request::Start {
+                folder: folder.clone(),
+                chat: None,
+                model: None,
+                effort: None,
+                mode: Mode::Ask,
+            })
+            .unwrap();
         std::thread::sleep(Duration::from_millis(i));
         w.ask(Request::RemoveNote { folder: folder.clone(), note, status: NoteStatus::InUse }).unwrap();
         let save = Request::SaveNote { folder: folder.clone(), text: format!("New {i}."), replaces: None };

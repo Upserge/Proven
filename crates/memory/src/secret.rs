@@ -216,6 +216,8 @@ fn labelled(text: &str) -> bool {
             ("— ", false),
             ("→", false),
             ("was ", false),
+            ("|", false),
+            (",", false),
         ]
         .iter()
         .any(|(sep, letters)| small[at..].starts_with(sep) && value_at(&text[at + sep.len()..], 6, *letters))
@@ -317,6 +319,8 @@ mod tests {
             "Staging login is admin, pass: hunter2".into(),
             "postgres://admin:2024/xKq@db/app".into(),
             "password: \"correct horse battery staple\"".into(),
+            "| password | hunter2 |".into(),
+            "password, hunter2".into(),
             "API_KEYS=abc12345".into(),
             "PASSWORDS: HUNTER2".into(),
             "PASSWORD FOR ÜBUNG IS HUNTER2".into(),

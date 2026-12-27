@@ -202,6 +202,12 @@ fn on_network(path: &str) -> bool {
 
 /// `\??\UNC\server\share` leads to the same place, and so does a folder that Git Bash adds.
 fn system_path(path: &str) -> bool {
+    // `--file=/proc/x` and `-f/proc/x`
+    if let Some(option) = path.strip_prefix('-') {
+        let value = option.split_once('=').map(|(_, value)| value);
+        let attached = option.char_indices().nth(1).map(|(at, _)| &option[at..]);
+        return [value, attached].into_iter().flatten().any(system_path);
+    }
     let folders = folders(path);
     let first = folders.first().copied().unwrap_or("");
     let from_top = path.starts_with(['/', '\\']);
@@ -229,6 +235,9 @@ fn folders(path: &str) -> Vec<&str> {
 /// There are too many ways to download something, and to hide it in a command, to list them. So a shell
 /// command counts unless it is written plainly and every part of it is known to be local. A project's own
 /// scripts and tests are trusted here: the person's approval of the command is the protection.
+///
+/// This stops accidents and ordinary downloads. It cannot stop a command built to get past it: such a
+/// command can climb to the top folder and use a pattern there, or run a script that it wrote before.
 pub fn reads_outside(tool: &str, input: &Value) -> bool {
     if tool != "Bash" && tool != "PowerShell" {
         let text = |name: &&str| input.get(*name).and_then(Value::as_str);
@@ -311,7 +320,9 @@ fn parts(command: &str, powershell: bool) -> Option<Vec<Vec<String>>> {
                 // Its older versions also pass on quotes inside quotes wrongly.
                 let curly =
                     powershell && inside.contains(|c| c == '"' || ('\u{2018}'..='\u{201F}').contains(&c));
-                if special || curly || !ends_word(after) {
+                // Those also let a last backslash escape the quote that they add themselves.
+                let open = powershell && inside.ends_with('\\') && inside.contains(char::is_whitespace);
+                if special || curly || open || !ends_word(after) {
                     return None;
                 }
                 add(std::mem::take(&mut word) + inside, &mut to_file, &mut part)?;
@@ -543,6 +554,8 @@ mod tests {
             "cd /; cat proc/sys/x",
             "cat /pro?/sys/x",
             "cat /./pro?/sys/x",
+            "grep -f/proc/sys/x y",
+            "grep --file=/proc/sys/x y",
             "find . \"-ex\\\nec\" curl example.com ';'",
             "cat \"/pr\\\noc/sys/x\"",
             "cat /a/../pro?/sys/x",
@@ -600,6 +613,7 @@ mod tests {
             "gc FileSystem::C:\\a",
             "$x = iwr example.com",
             "rg x '\" --pre curl \"'",
+            "rg 'x \\' ' --pre curl '",
         ] {
             assert!(reads_outside("PowerShell", &json!({ "command": command })), "{command}");
         }

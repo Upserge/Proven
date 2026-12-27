@@ -215,7 +215,9 @@ fn a_chat_can_rewrite_its_own_waiting_fact() {
 
     // The person can rewrite one too, which also approves it.
     m.save(A, "Port is 82", Some(3)).unwrap();
-    assert_eq!(m.save_for_person(10, "Port is 83", Some(4)), Ok(Saved::InUse(5)));
+    assert_eq!(m.save_for_person(10, "Port is 83", Some(4)), Err(Error::NoSuchFact));
+    assert_eq!(m.approve_as(10, 4, None, "Port is 83"), Err(Error::Changed));
+    assert_eq!(m.approve_as(10, 4, Some(3), "Port is 83"), Ok(Saved::InUse(5)));
     let in_use: Vec<_> =
         m.list(10).unwrap().into_iter().filter(|f| f.status != Status::Replaced).map(|f| f.id).collect();
     assert_eq!(in_use, [5]);

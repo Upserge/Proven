@@ -231,17 +231,36 @@ impl Memory {
     /// The person writes a fact, or corrects one.
     pub fn save_for_person(&mut self, project: u64, text: &str, replaces: Option<u64>) -> Result<Saved> {
         let text = clean(text)?;
-        self.change(project, |c| c.put(None, &text, replaces))
+        self.change(project, |c| {
+            // Only `approve_as` knows what the person was shown.
+            if let Some(old) = replaces {
+                c.fact(old)?.filter(|f| f.status != Status::Waiting).ok_or(Error::NoSuchFact)?;
+            }
+            c.put(None, &text, replaces)
+        })
+    }
+
+    /// The person changes the words of a waiting fact, which also approves it. `replaces` is as in
+    /// `approve`.
+    pub fn approve_as(
+        &mut self,
+        project: u64,
+        fact: u64,
+        replaces: Option<u64>,
+        text: &str,
+    ) -> Result<Saved> {
+        let text = clean(text)?;
+        self.change(project, |c| {
+            c.waiting(fact, replaces)?;
+            c.put(None, &text, Some(fact))
+        })
     }
 
     /// The person approves a waiting fact. `replaces` is the fact it was shown as replacing: if that
     /// changed in the meantime, nothing happens and the person has to look again.
     pub fn approve(&mut self, project: u64, fact: u64, replaces: Option<u64>) -> Result<()> {
         self.change(project, |c| {
-            let found = c.fact(fact)?.filter(|f| f.status == Status::Waiting).ok_or(Error::NoSuchFact)?;
-            if found.replaces != replaces {
-                return Err(Error::Changed);
-            }
+            c.waiting(fact, replaces)?;
             if replaces.is_none() {
                 c.room(Status::InUse, MOST_IN_USE)?;
             }
@@ -491,6 +510,15 @@ impl Change<'_> {
         let sql = format!("{} WHERE id = ? AND project = ? AND status <> 'removed'", store::FACT);
         let mut q = self.tx.prepare(&sql)?;
         Ok(q.query_row([store::to(id), store::to(self.project)], store::fact).optional()?)
+    }
+
+    /// Checks that this fact still waits, and would still replace what the person was shown.
+    fn waiting(&self, id: u64, replaces: Option<u64>) -> Result<()> {
+        match self.fact(id)?.filter(|f| f.status == Status::Waiting) {
+            None => Err(Error::NoSuchFact),
+            Some(f) if f.replaces != replaces => Err(Error::Changed),
+            Some(_) => Ok(()),
+        }
     }
 
     fn room(&self, status: Status, most: u64) -> Result<()> {

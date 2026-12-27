@@ -3346,6 +3346,7 @@ version = "0.1.0"
 dependencies = [
  "proven-core",
  "proven-harness",
+ "proven-history",
  "proven-link",
  "serde",
  "serde_json",

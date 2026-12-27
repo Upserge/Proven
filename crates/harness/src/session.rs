@@ -2,7 +2,7 @@
 use crate::locate;
 use crate::process::Family;
 use crate::protocol::{self, Incoming};
-use crate::text::{line, reveal, short};
+use crate::text::{exact, line, reveal, short};
 use proven_core::approval::{self, Action, Approval, Event, Gate};
 use proven_core::project::StartPermit;
 use serde_json::{Map, Value};
@@ -119,7 +119,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// A tool's input, safe to show.
 fn pretty(input: &Value) -> String {
-    reveal(&serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()))
+    exact(&serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()))
 }
 
 impl State {

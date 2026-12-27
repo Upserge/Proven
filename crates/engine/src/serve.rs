@@ -35,7 +35,9 @@ pub fn serve(home: &Path, idle: Duration, windows: Option<PathBuf>) -> io::Resul
         Err(TryLockError::Error(e)) => return Err(e),
     }
     let mut listener = Listener::new(home)?;
-    let engine = Arc::new(Engine::new(home));
+    let engine = Engine::new(home)?;
+    let tidying = Arc::clone(&engine);
+    std::thread::Builder::new().name("tidy".into()).spawn(move || tidying.tidy())?;
     let letting_in = Arc::clone(&engine);
     std::thread::Builder::new().name("door".into()).spawn(move || loop {
         match listener.accept() {
@@ -58,6 +60,7 @@ pub fn serve(home: &Path, idle: Duration, windows: Option<PathBuf>) -> io::Resul
         if all.quitting {
             // Let the answer reach the window.
             drop(all);
+            engine.save_all();
             std::thread::sleep(Duration::from_millis(200));
             return Ok(());
         }
@@ -147,7 +150,7 @@ impl Window {
             // Anything not understood is refused, and the window carries on.
             let (id, result) = match serde_json::from_slice::<Ask>(line) {
                 Ok(Ask { request: Request::Bye {}, .. }) => return Ok(()),
-                Ok(ask) if matches!(ask.request, Request::Look { .. } | Request::Start { .. }) => {
+                Ok(ask) if slow(&ask.request) => {
                     if self.slow.fetch_add(1, Ordering::Relaxed) < SLOW {
                         let me = Arc::clone(self);
                         std::thread::Builder::new().name("slow-request".into()).spawn(move || {
@@ -220,6 +223,31 @@ impl Window {
 
     fn send(&self, line: &str) -> io::Result<()> {
         (&self.conn).write_all(format!("{line}\n").as_bytes())
+    }
+}
+
+/// Requests that can wait for a disk. The others must never wait behind these.
+fn slow(r: &Request) -> bool {
+    match r {
+        Request::Look { .. }
+        | Request::Start { .. }
+        | Request::Chats { .. }
+        | Request::Search { .. }
+        | Request::Entries { .. }
+        | Request::RenameChat { .. }
+        | Request::DeleteChat { .. } => true,
+        Request::Trust { .. }
+        | Request::Distrust { .. }
+        | Request::Say { .. }
+        | Request::Allow { .. }
+        | Request::Deny { .. }
+        | Request::Interrupt { .. }
+        | Request::Close { .. }
+        | Request::End { .. }
+        | Request::StopEverything {}
+        | Request::Resume {}
+        | Request::Quit {}
+        | Request::Bye {} => false,
     }
 }
 

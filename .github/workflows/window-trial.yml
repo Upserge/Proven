@@ -18,15 +18,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: claude/window
+      - run: echo ${{ github.sha }}
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           cache-on-failure: true
       - run: cargo build --locked --release --bins --examples
-      - run: crates/window/tests/use.ps1 *>&1 | Tee-Object log.txt
+      - run: crates/window/tests/use.ps1
       - if: always()
         shell: bash
         run: |
-          mkdir -p shots; cp log.txt shots/ || true; cd shots
+          mkdir -p shots; cd shots
           git init -q -b window-trial-pictures
           git add .
           git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "Pictures from run $GITHUB_RUN_ID"

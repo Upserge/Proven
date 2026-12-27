@@ -66,7 +66,13 @@ fn main() {
                 out(json!({"type":"system","subtype":"init","session_id":session,
                     "claude_code_version":"demo","permissionMode":"default"}));
                 let text = said(&v["message"]["content"]);
-                // Notes and what was said before can stand above it.
+                // The saved text of a chat that goes on.
+                if text.starts_with("This continues an earlier conversation") {
+                    write("I read what was said before.");
+                    done(&session);
+                    continue;
+                }
+                // Notes can stand above it.
                 let text = text.lines().last().unwrap_or_default();
                 // Notes: ones that can be shared at once, and ones from a chat that read the web.
                 if text.contains("remember") {

@@ -197,7 +197,12 @@ const GIT: &[&str] = &[
 fn on_network(path: &str) -> bool {
     let mut c = path.trim_start().chars();
     let slash = |c: Option<char>| matches!(c, Some('/' | '\\'));
-    slash(c.next()) && slash(c.next())
+    (slash(c.next()) && slash(c.next())) || system_path(path)
+}
+
+/// `\??\UNC\server\share` leads to the same place, and so does a folder that Git Bash adds.
+fn system_path(path: &str) -> bool {
+    ["/??", "\\??", "/proc/"].iter().any(|s| path.contains(s))
 }
 
 /// Could this tool bring in text from another computer?
@@ -332,7 +337,7 @@ fn parts(command: &str, powershell: bool) -> Option<Vec<Vec<String>>> {
 
 /// `//server/share`, also after an option or a comma.
 fn has_two_slashes(word: &str) -> bool {
-    ["//", "\\\\", "/\\", "\\/"].iter().any(|s| word.contains(s))
+    ["//", "\\\\", "/\\", "\\/"].iter().any(|s| word.contains(s)) || system_path(word)
 }
 
 fn ends_word(rest: &str) -> bool {
@@ -406,7 +411,12 @@ mod tests {
         assert!(reads_outside("ToolSearch", &json!({"query": "issues"})));
         assert!(!reads_outside("TaskCreate", &json!({"subject": "plan"})));
         assert!(!reads_outside("Write", &json!({"file_path": "C:\\a.js", "content": "// a comment"})));
-        for path in ["\\\\evil.example\\share\\a.txt", "//evil.example/share/a.txt", "/\\evil.example\\a"] {
+        for path in [
+            "\\\\evil.example\\share\\a.txt",
+            "//evil.example/share/a.txt",
+            "/\\evil.example\\a",
+            "\\??\\UNC\\evil.example\\s\\a",
+        ] {
             assert!(reads_outside("Read", &json!({ "file_path": path })), "{path}");
             assert!(reads_outside("Grep", &json!({ "pattern": "x", "path": path })), "{path}");
             assert!(reads_outside("Glob", &json!({ "pattern": path })), "{path}");
@@ -498,6 +508,8 @@ mod tests {
             "echo tcp; cat </dev/$_/evil.example/80",
             "cat <//evil.example/s/a",
             "cd /; cat ~+/evil.example/s/a",
+            "cat '\\??\\UNC\\evil.example\\s\\a'",
+            "cat /proc/sys/x",
             "cat /\"\"/evil.example/s/a",
             "cat \\\\\\\\evil.example\\\\s\\\\a",
             "grep -rf//evil.example/s/a x",

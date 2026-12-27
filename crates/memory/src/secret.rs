@@ -211,8 +211,20 @@ fn labelled(text: &str) -> bool {
         .iter()
         .any(|(sep, letters)| small[at..].starts_with(sep) && value_at(&text[at + sep.len()..], 6, *letters))
             || described(&small[at..], &text[at..])
-    }) || ends("bearer ").any(|at| value_at(&text[at..], 16, false))
+    }) || short_label(&labels, text)
+        || ends("bearer ").any(|at| value_at(&text[at..], 16, false))
         || ends("basic ").any(|at| value_at(&text[at..], 12, false))
+}
+
+/// `pass: hunter2`. The word has other uses, as in `tests pass: 120`, so this needs both letters and digits.
+fn short_label(labels: &str, text: &str) -> bool {
+    labels.match_indices("pass").any(|(at, _)| {
+        let rest = text[at + 4..].trim_start();
+        !labels[..at].ends_with(char::is_alphanumeric)
+            && rest.starts_with([':', '='])
+            && value_at(&rest[1..], 6, false)
+            && mixed(first_word(&rest[1..]))
+    })
 }
 
 /// `for staging is hunter2` or `was changed to hunter2`, after a label. Only a few words further on, and in the same sentence.
@@ -291,6 +303,7 @@ mod tests {
             "password - hunter2".into(),
             "Set the password to hunter2".into(),
             "The password was changed to hunter2".into(),
+            "Staging login is admin, pass: hunter2".into(),
             "API_KEYS=abc12345".into(),
             "PASSWORDS: HUNTER2".into(),
             "PASSWORD FOR ÜBUNG IS HUNTER2".into(),
@@ -323,6 +336,7 @@ mod tests {
             "Design tokens = tailwind.config.js",
             "Max tokens: 200000, token_limit=200000, and we refer to the token as described in RFC6750",
             "The password (see the vault) changes monthly",
+            "All tests pass: 1200000 of them, bypass=abc1234",
             "Tokens expire after 15 minutes",
             "Fixed in 7fb2fda0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",
             "AbstractSingletonProxyFactoryBean2ConfigurationForTests is generated",

@@ -2,8 +2,8 @@
 """Writes the licence files that go into the Windows download, into the folder given.
 
 Looks up every library that ends up in the programs, whatever system this runs on, and takes its
-licence files and the copyright notices in its source. Stops if one comes without its licence text: put the text from its repository in release/licences/ and name it
-in MISSING.
+licence files and the copyright notices in its source. Stops if one comes without its licence text:
+put the text from its repository in release/licences/ and name it in MISSING.
 """
 import json
 import re

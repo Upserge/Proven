@@ -34,6 +34,13 @@ impl Log {
         }
     }
 
+    /// Drops every line, because some of them must not be sent any more.
+    pub fn clear(&mut self) {
+        self.first += self.lines.len() as u64;
+        self.lines.clear();
+        self.size = 0;
+    }
+
     /// Lines after number `seen`, up to roughly `most` bytes, the number of the last of them, and
     /// whether any were missed.
     pub fn after(&self, seen: u64, most: usize) -> (Vec<Arc<str>>, u64, bool) {
@@ -80,5 +87,7 @@ mod tests {
         assert!(missed && last == 50 && lines.len() == 10);
         log.add("x".repeat(500));
         assert_eq!(log.after(50, 10).0.len(), 1, "one that is too big still arrives");
+        log.clear();
+        assert_eq!((log.after(50, 10), log.after(51, 10)), ((vec![], 51, true), (vec![], 51, false)));
     }
 }

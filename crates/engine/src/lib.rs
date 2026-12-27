@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 mod engine;
 mod files;
+mod keeper;
 mod log;
 mod record;
 mod serve;

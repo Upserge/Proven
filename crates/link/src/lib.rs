@@ -19,7 +19,7 @@ use std::path::PathBuf;
 /// Goes up with every change to the messages. A window only works with a background process of the same
 /// version. `Hello`, `Welcome`, `Request::Quit` and `Answer` must stay readable by every version, so that a
 /// newer window in the same folder can ask an older background process to make way.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The person's private folder for this app. `PROVEN_HOME` replaces it.
 pub fn home() -> Option<PathBuf> {
@@ -48,7 +48,8 @@ pub struct Ask {
 }
 
 /// What the person did. Every request gets exactly one answer. Answers to `Look` and `Start` can come
-/// after answers to later requests, so that a slow folder never holds up a stop.
+/// after answers to later requests, so that a slow disk never holds up a stop. So can the answers about
+/// saved chats, from `Chats` to `DeleteChat`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
@@ -69,8 +70,8 @@ pub enum Request {
     /// Start `claude` in a trusted folder. Answered with `Reply::Started`.
     Start {
         folder: String,
-        /// The ID of an earlier session to continue.
-        resume: Option<String>,
+        /// A saved chat to continue. A new chat when left out.
+        chat: Option<u64>,
         model: Option<String>,
     },
     Say {
@@ -102,6 +103,32 @@ pub enum Request {
     /// End every thread and start nothing until `Resume`.
     StopEverything {},
     Resume {},
+    /// Saved chats, most recently used first. Answered with `Reply::Chats`.
+    Chats {
+        most: u32,
+        skip: u32,
+    },
+    /// Chats where one entry, or the title, contains every word. Answered with `Reply::Found`.
+    Search {
+        words: String,
+        most: u32,
+    },
+    /// The newest entries of a chat before entry `before`, oldest first. Answered with
+    /// `Reply::Entries`.
+    Entries {
+        chat: u64,
+        before: Option<u64>,
+        most: u32,
+    },
+    RenameChat {
+        chat: u64,
+        title: String,
+    },
+    /// Deletes every copy, including what `claude` keeps and the activity record. Refused while a
+    /// thread is running the chat. Answered with `Reply::Deleted`.
+    DeleteChat {
+        chat: u64,
+    },
     /// End the background process. Refused while a thread is running.
     Quit {},
     /// This window is closing. Threads carry on.
@@ -113,7 +140,58 @@ pub enum Request {
 pub enum Reply {
     Done {},
     Look(Look),
-    Started { thread: u64 },
+    Started {
+        thread: u64,
+        /// `None` when the chat cannot be saved. `State::trouble` says why.
+        chat: Option<u64>,
+    },
+    Chats(Vec<Chat>),
+    Found(Vec<Found>),
+    Entries(Vec<Entry>),
+    /// Files that could not be removed yet, and why. They are tried again later.
+    Deleted {
+        left: Vec<String>,
+    },
+}
+
+/// A saved chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Chat {
+    pub chat: u64,
+    /// Empty until the person has said something.
+    pub title: String,
+    pub folder: String,
+    /// Milliseconds since 1970.
+    pub changed: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Found {
+    pub chat: Chat,
+    /// The newest entry that fits and the words around the match. `None` when only the title fits.
+    pub entry: Option<(u64, String)>,
+}
+
+/// One thing said or done in a saved chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub entry: u64,
+    pub kind: Kind,
+    /// Milliseconds since 1970.
+    pub at: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Said,
+    Reply,
+    /// A tool that needed an answer. The first line of the text is its name.
+    Allowed,
+    Denied,
+    /// It was never answered.
+    Unanswered,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158,6 +236,8 @@ pub enum Event {
     Started {
         folder: String,
         program: String,
+        chat: Option<u64>,
+        /// The session that is continued, or the file it is continued from.
         resume: Option<String>,
         /// What the folder was allowed to make `claude` do by itself.
         findings: Vec<String>,
@@ -246,6 +326,7 @@ pub struct State {
 pub struct Thread {
     pub thread: u64,
     pub folder: String,
+    pub chat: Option<u64>,
     pub session: Option<String>,
     pub status: Status,
     pub cards: Vec<Card>,

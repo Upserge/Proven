@@ -47,6 +47,10 @@ fn main() {
         Some("press") => return print!("{}", press(&args[1])),
         _ => {}
     }
+    if args.iter().any(|a| a.starts_with("--resume=")) && std::path::Path::new("refuse-resume").exists() {
+        eprintln!("No conversation found");
+        std::process::exit(1);
+    }
     let mut allowed = Vec::new();
     for line in stdin().lock().lines() {
         let v: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -56,6 +60,9 @@ fn main() {
                     out(
                         json!({"type":"control_response","response":{"subtype":"success","request_id":v["request_id"],"response":{}}}),
                     );
+                    if std::path::Path::new("leave-when-ready").exists() {
+                        std::process::exit(1);
+                    }
                 }
             }
             Some("control_response") => {
@@ -115,6 +122,7 @@ fn main() {
                             .unwrap();
                         say(&format!("child {}", c.id()));
                     }
+                    "args" => say(&format!("args {}", args.join(" "))),
                     "pid" => say(&format!("pid {}", std::process::id())),
                     // A reply that never ends.
                     "partial" => ["half ", "a reply"].iter().for_each(|t| {

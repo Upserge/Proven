@@ -1,28 +1,34 @@
 //! All threads, and what the person decided about them.
 use crate::files::{Decisions, Trusted};
+use crate::keeper::Keeper;
 use crate::log::Log;
-use crate::record::{now, Entry, Record};
+use crate::record::{now, Entry, Record, Removal};
 use proven_core::chats::{self, ChatPermit, Chats};
 use proven_core::project::{self, Project, StartPermit};
 use proven_harness::look::{self, look};
 use proven_harness::session::{Options, Session, Update};
 use proven_harness::text;
-use proven_link::{Card, Event, Look, Message, Reading, Reply, Request, State, Status};
-use std::collections::{BTreeMap, HashMap};
+use proven_history::{ChatId, Reopen};
+use proven_link::{Card, Event, Found, Look, Message, Reading, Reply, Request, State, Status};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Threads that may run in one folder at the same time.
 const LIMIT: u32 = 16;
 /// Memory for recent events.
 const LOG: usize = 16 << 20;
+/// Saved chats or entries in one answer.
+const MOST: u32 = 500;
 
 pub struct Engine {
     home: PathBuf,
     all: Mutex<All>,
     changed: Condvar,
+    history: Keeper,
 }
 
 /// Everything that changes. A slow disk or a new `claude` can hold this for a moment, but never a
@@ -34,11 +40,15 @@ pub struct All {
     /// `None` only while a decision is being made. If that were ever interrupted, no chat could be
     /// opened again.
     chats: Option<Chats>,
-    /// Our own number for each session ID.
+    /// Our own number for each session ID and each saved chat.
     chat_numbers: HashMap<String, u64>,
     decisions: Decisions,
     looks: u64,
     trouble: Option<String>,
+    history_trouble: Option<String>,
+    /// Chats whose session could not be resumed. Next time their saved text is used instead.
+    retell: HashSet<u64>,
+    history: Keeper,
     pub log: Log,
     /// Goes up when something changed that no event tells.
     pub version: u64,
@@ -56,6 +66,11 @@ struct Desk {
 
 struct Thread {
     folder: String,
+    chat: Option<u64>,
+    /// It continues an earlier session.
+    resumed: bool,
+    /// The chat has something in it.
+    used: bool,
     session: Session,
     /// It has been told to end. It stays here until it really has, because until then it must be
     /// recognised as claude's.
@@ -123,9 +138,9 @@ impl All {
     }
 
     /// Takes hold of a chat, so that no other thread can run it.
-    fn open_chat(&mut self, session: &str, thread: u64) -> Option<ChatPermit> {
+    fn open_chat(&mut self, name: &str, thread: u64) -> Option<ChatPermit> {
         let next = self.chat_numbers.len() as u64 + 1;
-        let chat = *self.chat_numbers.entry(session.to_owned()).or_insert(next);
+        let chat = *self.chat_numbers.entry(name.to_owned()).or_insert(next);
         match self.chat(chats::Event::Open { chat, holder: thread }) {
             chats::Action::Opened(permit) => Some(permit),
             _ => None,
@@ -152,6 +167,9 @@ impl All {
                 }
                 _ => {}
             }
+        }
+        if self.threads.get(&thread).is_some_and(|t| t.chat.is_some()) {
+            self.history.save(thread, &event);
         }
         // Reply text belongs to the chat history. The record is about what was done.
         if !matches!(event, Event::Text { .. }) {
@@ -195,13 +213,17 @@ impl All {
                 .map(|(n, t)| proven_link::Thread {
                     thread: *n,
                     folder: t.folder.clone(),
+                    chat: t.chat,
                     session: t.session_id.clone(),
                     status: status(t),
                     cards: t.cards.clone(),
                     reply: t.reply.clone(),
                 })
                 .collect(),
-            trouble: self.trouble.clone(),
+            trouble: match (&self.trouble, &self.history_trouble) {
+                (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+                (a, b) => a.clone().or(b.clone()),
+            },
         }
     }
 
@@ -220,7 +242,8 @@ impl All {
 }
 
 impl Engine {
-    pub fn new(home: &Path) -> Self {
+    pub fn new(home: &Path) -> io::Result<Arc<Self>> {
+        let (history, todo) = Keeper::new();
         let (decisions, trouble) = match Decisions::load(home) {
             Ok(d) => (d, None),
             // The person may have stopped everything, so that is what counts until they say otherwise.
@@ -242,12 +265,50 @@ impl Engine {
             decisions,
             looks: numbers,
             trouble,
+            history_trouble: None,
+            retell: HashSet::new(),
+            history: history.clone(),
             log: Log::new(LOG),
             version: 0,
             windows: 0,
             quitting: false,
         };
-        Self { home: home.to_owned(), all: Mutex::new(all), changed: Condvar::new() }
+        let (all, changed) = (Mutex::new(all), Condvar::new());
+        let me = Arc::new(Self { home: home.to_owned(), all, changed, history });
+        todo.run(home.join("history"), Arc::downgrade(&me))?;
+        Ok(me)
+    }
+
+    /// Finishes deletions that a crash interrupted.
+    pub fn tidy(&self) {
+        for removal in Removal::interrupted(&self.home) {
+            self.settle(removal);
+        }
+    }
+
+    /// Finishes a removal if the chat is gone, and calls it off if the chat is still there.
+    fn settle(&self, removal: Removal) {
+        let Some(thread) = removal.thread() else { return removal.cancel() };
+        match self.history.ask(move |h| h.chat_of(thread)) {
+            Ok(Some(_)) => removal.cancel(),
+            Ok(None) => drop(removal.carry_out(&self.home)),
+            // Tried again next time.
+            Err(_) => {}
+        }
+    }
+
+    /// Waits until everything that happened is saved.
+    pub fn save_all(&self) {
+        // An error has been shown to the person already, if there was anyone to see it.
+        let _ = self.history.ask(|h| h.flush());
+    }
+
+    pub fn history_trouble(&self, problem: Option<String>) {
+        let mut all = self.lock();
+        all.history_trouble = problem;
+        all.version += 1;
+        drop(all);
+        self.wake();
     }
 
     pub fn lock(&self) -> MutexGuard<'_, All> {
@@ -278,7 +339,7 @@ impl Engine {
                 all.decisions.trusted.remove(&folder);
                 all.save(&self.home).and(done)
             }
-            Request::Start { folder, resume, model } => self.start(&folder, resume, model),
+            Request::Start { folder, chat, model } => self.start(&folder, chat, model),
             Request::Say { thread, text } => self.say(thread, text).and(done),
             Request::Allow { thread, card } => self.answer(thread, card, None).and(done),
             Request::Deny { thread, card, why } => self.answer(thread, card, Some(&why)).and(done),
@@ -302,6 +363,31 @@ impl Engine {
                 }
                 done
             }
+            Request::Chats { most, skip } => {
+                let chats = self.history.ask(move |h| h.list(most.min(MOST), skip));
+                chats.map(|c| Reply::Chats(c.into_iter().map(shown_chat).collect()))
+            }
+            Request::Search { words, most } => {
+                let found = self.history.ask(move |h| h.search(&words, most.min(MOST)));
+                found.map(|f| {
+                    let one = |f: proven_history::Found| Found {
+                        chat: shown_chat(f.chat),
+                        entry: f.entry.map(|(n, words)| (n, text::reveal(&words))),
+                    };
+                    Reply::Found(f.into_iter().map(one).collect())
+                })
+            }
+            Request::Entries { chat, before, most } => {
+                let entries = self.history.ask(move |h| {
+                    h.chat(ChatId(chat))?;
+                    h.entries(ChatId(chat), before, most.min(MOST))
+                });
+                entries.map(|e| Reply::Entries(e.into_iter().map(shown_entry).collect()))
+            }
+            Request::RenameChat { chat, title } => {
+                self.history.ask(move |h| h.rename(ChatId(chat), &title)).and(done)
+            }
+            Request::DeleteChat { chat } => self.delete(chat),
             Request::Quit {} => {
                 let mut all = self.lock();
                 if all.threads.is_empty() {
@@ -364,8 +450,111 @@ impl Engine {
         Ok(())
     }
 
-    fn start(self: &Arc<Self>, folder: &str, resume: Option<String>, model: Option<String>) -> Answer {
-        let resume = resume.map(|r| session_id(&r).ok_or("That is not a session ID.")).transpose()?;
+    fn start(self: &Arc<Self>, folder: &str, chat: Option<u64>, model: Option<String>) -> Answer {
+        let mut all = self.lock();
+        if !all.decisions.trusted.contains_key(folder) {
+            return Err("You have not trusted this folder.".into());
+        }
+        let thread = all.next_thread;
+        all.next_thread += 1;
+        // Held from here on, so that nothing else can run, reopen or delete this chat meanwhile.
+        let mut held = match chat {
+            None => vec![],
+            Some(c) => {
+                vec![all.open_chat(&chat_name(c), thread).ok_or("Another thread is running this chat.")?]
+            }
+        };
+        drop(all);
+        let answer = self.prepare(thread, chat, folder, &mut held).and_then(|from| {
+            let new = from.chat.filter(|_| from.new);
+            let started = self.launch(thread, folder, from, model, &mut held);
+            if started.is_err() {
+                // Nothing happened in it, so a new chat leaves no trace and an old one is free again.
+                let _ = self.history.ask(move |h| {
+                    h.record(thread, proven_history::Event::Ended)?;
+                    new.map_or(Ok(()), |c| h.delete(ChatId(c)).map(drop))
+                });
+            }
+            started
+        });
+        // Empty if the thread has them now.
+        self.lock().close_chats(held);
+        answer
+    }
+
+    /// Finds out how to continue the chat, and starts saving.
+    fn prepare(
+        &self,
+        thread: u64,
+        chat: Option<u64>,
+        folder: &str,
+        held: &mut Vec<ChatPermit>,
+    ) -> Result<From, String> {
+        let at = PathBuf::from(folder);
+        let Some(chat) = chat else {
+            // A new chat can go on without being saved. The person is told.
+            return Ok(match self.history.ask_and_report(move |h| h.begin(thread, None, &at)) {
+                Ok(ChatId(c)) => {
+                    held.extend(self.lock().open_chat(&chat_name(c), thread));
+                    From { chat: Some(c), new: true, ..From::default() }
+                }
+                Err(_) => From::default(),
+            });
+        };
+        let retell = self.lock().retell.contains(&chat);
+        let reopened = self.history.ask(move |h| {
+            let id = ChatId(chat);
+            let how = if retell { Reopen::Recover(h.recover(id)?) } else { h.reopen(id, &at)? };
+            h.begin(thread, Some(id), &at)?;
+            Ok(how)
+        })?;
+        Ok(match reopened {
+            Reopen::Resume(r) => From { chat: Some(chat), resume: Some(r), ..From::default() },
+            Reopen::Recover(t) => From { chat: Some(chat), tell: Some(t), ..From::default() },
+        })
+    }
+
+    fn delete(&self, chat: u64) -> Answer {
+        let mut all = self.lock();
+        // A number that no thread has, so that the chat is held by nobody else.
+        let holder = all.next_thread;
+        all.next_thread += 1;
+        let held =
+            all.open_chat(&chat_name(chat), holder).ok_or("A thread is running this chat. End it first.")?;
+        drop(all);
+        let ours = |thread| self.history.ask(move |h| h.chat_of(thread)).map(|c| c == Some(ChatId(chat)));
+        let removal = Removal::plan(&self.home, chat, ours);
+        let answer = match removal {
+            Err(e) => {
+                Err(format!("Nothing was deleted, because its activity record could not be found: {e}"))
+            }
+            Ok(removal) => match self.history.ask(move |h| h.delete(ChatId(chat))) {
+                Ok(deleted) => {
+                    let mut left = deleted.left;
+                    left.extend(removal.carry_out(&self.home));
+                    // What was said in it may still be here, for windows that open later.
+                    self.lock().log.clear();
+                    Ok(Reply::Deleted { left })
+                }
+                Err(e) => {
+                    self.settle(removal);
+                    Err(e)
+                }
+            },
+        };
+        self.lock().close_chats(vec![held]);
+        answer
+    }
+
+    /// Starts `claude`. Takes what is in `held` if that works.
+    fn launch(
+        self: &Arc<Self>,
+        thread: u64,
+        folder: &str,
+        from: From,
+        model: Option<String>,
+        held: &mut Vec<ChatPermit>,
+    ) -> Answer {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let Some(agreed) = self.lock().decisions.trusted.get(folder).cloned() else {
             return Err("You have not trusted this folder.".into());
@@ -395,17 +584,10 @@ impl Engine {
         if all.quitting {
             return Err("The background process is ending. Try again.".into());
         }
-        let thread = all.next_thread;
-        all.next_thread += 1;
         let mut record = Record::new(&self.home, thread).map_err(|e| {
             format!("Nothing was started, because the activity record cannot be written: {e}")
         })?;
-        let chats = match &resume {
-            None => vec![],
-            Some(r) => vec![all.open_chat(r, thread).ok_or("Another thread is running this chat.")?],
-        };
         let Some(permit) = all.desk(folder).start() else {
-            all.close_chats(chats);
             return Err(if all.decisions.stopped {
                 "Everything is stopped. Resume first.".into()
             } else {
@@ -416,13 +598,20 @@ impl Engine {
         let started = Event::Started {
             folder: folder.to_owned(),
             program: agreed.program,
-            resume: resume.clone(),
+            chat: from.chat,
+            resume: from.resume.as_deref().map(text::line),
             findings: agreed.findings,
         };
         let (updates, from_claude) = channel();
         // One argument, so a name that starts with a dash cannot become an option.
         let extra = model.map(|m| format!("--model={m}")).into_iter().collect();
-        let o = Options { program: found.program, folder: found.folder, path, resume, extra };
+        let o = Options {
+            program: found.program,
+            folder: found.folder,
+            path,
+            resume: from.resume.clone(),
+            extra,
+        };
         let session = record.add_for_sure(Entry::Event(&started)).and_then(|()| {
             let me = Arc::clone(self);
             // Ready before `claude` is, so that a session never runs without anyone listening.
@@ -435,7 +624,6 @@ impl Engine {
             Ok(s) => s,
             Err(e) => {
                 all.desk(folder).decide(project::Event::ThreadEnded);
-                all.close_chats(chats);
                 let text = format!("claude did not start: {e}");
                 let _ = record.add(Entry::Event(&Event::Notice { text: text.clone() }));
                 return Err(text);
@@ -443,10 +631,13 @@ impl Engine {
         };
         let t = Thread {
             folder: folder.to_owned(),
+            chat: from.chat,
+            resumed: from.resume.is_some(),
+            used: !from.new,
             session,
             ending: false,
             session_id: None,
-            chats,
+            chats: std::mem::take(held),
             ready: false,
             working: false,
             cards: vec![],
@@ -455,7 +646,18 @@ impl Engine {
         };
         all.threads.insert(thread, t);
         all.show(thread, started);
-        Ok(Reply::Started { thread })
+        if from.chat.is_none() {
+            all.emit(thread, Event::Notice { text: "This chat is not being saved.".into() });
+        }
+        if let Some(words) = from.tell {
+            // Not `Said`, because the person did not say it.
+            if let Some(t) = all.threads.get_mut(&thread) {
+                t.working = t.session.say(&words);
+            }
+            let text = "This chat could not be reopened, so Claude was given its saved text.".into();
+            all.emit(thread, Event::Notice { text });
+        }
+        Ok(Reply::Started { thread, chat: from.chat })
     }
 
     fn say(&self, thread: u64, text: String) -> Result<(), String> {
@@ -464,7 +666,7 @@ impl Engine {
         if !t.session.say(&text) {
             return Err(NOT_RUNNING.into());
         }
-        t.working = true;
+        (t.working, t.used) = (true, true);
         let folder = t.folder.clone();
         all.desk(&folder).decide(project::Event::UserSpoke);
         all.emit(thread, Event::Said { text });
@@ -548,10 +750,14 @@ impl Engine {
             }
             Update::Loaded { session, version, mode } => {
                 let session = text::line(&session);
+                let chat = t.chat;
                 let before = t.session_id.replace(session.clone());
                 if before.as_ref().is_some_and(|b| *b != session) {
                     // This is what "/clear" does.
                     all.emit(thread, Event::ContextLost {});
+                }
+                if let Some(c) = chat {
+                    all.retell.remove(&c);
                 }
                 if before.as_ref() != Some(&session) {
                     all.hold(thread, &session);
@@ -621,13 +827,64 @@ impl All {
 
     /// `claude` has ended, and so has everything it started.
     fn ended(&mut self, thread: u64, code: Option<i32>) {
-        if self.threads.contains_key(&thread) {
+        if let Some(t) = self.threads.get(&thread) {
+            // A session that cannot be resumed ends before it is ready.
+            if let (true, false, false, Some(chat)) = (t.resumed, t.ready, t.ending, t.chat) {
+                self.retell.insert(chat);
+                let text = "This chat could not be reopened. Start it again to continue from its saved text.";
+                self.emit(thread, Event::Notice { text: text.into() });
+            }
             self.emit(thread, Event::Ended { code });
         }
         let Some(t) = self.threads.remove(&thread) else { return };
         self.desk(&t.folder).decide(project::Event::ThreadEnded);
         self.close_chats(t.chats);
+        if let (Some(chat), false) = (t.chat, t.used) {
+            self.history.forget(chat);
+        }
     }
+}
+
+/// How a thread begins.
+#[derive(Default)]
+struct From {
+    chat: Option<u64>,
+    /// The chat did not exist before.
+    new: bool,
+    resume: Option<String>,
+    /// Said to `claude` first, when there is nothing to resume.
+    tell: Option<String>,
+}
+
+fn chat_name(chat: u64) -> String {
+    format!("chat {chat}")
+}
+
+fn millis(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn shown_chat(c: proven_history::Chat) -> proven_link::Chat {
+    proven_link::Chat {
+        chat: c.id.0,
+        title: text::line(&c.title),
+        // Unchanged for every folder that can be trusted, so it can be used to start the chat again.
+        folder: text::reveal(&c.folder.to_string_lossy()),
+        changed: millis(c.changed),
+    }
+}
+
+fn shown_entry(e: proven_history::Entry) -> proven_link::Entry {
+    use proven_history::{Answer, Kind};
+    use proven_link::Kind as Shown;
+    let kind = match e.kind {
+        Kind::Said => Shown::Said,
+        Kind::Reply => Shown::Reply,
+        Kind::Tool(Some(Answer::Allowed)) => Shown::Allowed,
+        Kind::Tool(Some(Answer::Denied)) => Shown::Denied,
+        Kind::Tool(Some(Answer::Cancelled) | None) => Shown::Unanswered,
+    };
+    proven_link::Entry { entry: e.id, kind, at: millis(e.at), text: text::reveal(&e.text) }
 }
 
 fn trusted(l: &look::Look) -> Option<Trusted> {

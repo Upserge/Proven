@@ -42,13 +42,13 @@ fn files_are_found_by_what_follows_the_sign() {
 #[test]
 fn the_folder_is_looked_through_without_what_nobody_wrote() {
     let root = std::env::temp_dir().join(format!("proven-names-{}", std::process::id()));
-    for f in ["a.txt", "src/deep/b.rs", "node_modules/c.js", ".git/d", ".github/e.yml"] {
+    for f in ["C#/x.cs", "a.txt", "src/deep/b.rs", "node_modules/c.js", ".git/d", ".github/e.yml"] {
         let f = root.join(f);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, "").unwrap();
     }
     let mut all = names(&root);
     all.sort();
-    assert_eq!(all, [".github/e.yml", "a.txt", "src/deep/b.rs"]);
+    assert_eq!(all, [".github/e.yml", "C#/x.cs", "a.txt", "src/deep/b.rs"]);
     std::fs::remove_dir_all(root).unwrap();
 }

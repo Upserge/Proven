@@ -245,7 +245,7 @@ export component Main inherits Window {
     function to-box() { if (covered) { all-keys.focus(); } else if (at == 0) { left.to-box(); } else { right.to-box(); } }
     // The box comes and goes with what is shown.
     property <bool> boxed: !covered && !now.asking;
-    changed boxed => { if (!front && !renaming && !note-writing) { to-box(); } }
+    changed boxed => { if (!front && !renaming && !note-writing && !(docked && files-panel.typing)) { to-box(); } }
 
     changed at => { if (!front && !renaming && !note-writing) { to-box(); } }
     // The person went on in the other chat by pressing something there.

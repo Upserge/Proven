@@ -172,6 +172,83 @@ fn a_change_by_someone_else_is_shown_and_never_lost() {
 }
 
 #[test]
+fn what_the_file_held_before_can_be_saved_over_a_change() {
+    let mut t = Test::new("back", &[("a", b"old")]);
+    t.show("a");
+    t.b.typed("mine");
+    t.put("a", b"theirs");
+    t.look();
+    t.b.typed("old");
+    assert!(t.warning());
+    t.b.save_over();
+    t.work();
+    assert_eq!(t.has("a"), b"old");
+}
+
+#[test]
+fn copied_line_ends_become_those_of_the_file() {
+    let mut t = Test::new("paste", &[("dos", b"1\r\n"), ("unix", b"1\n")]);
+    for (file, then) in [("dos", &b"1\r\n2\r\n"[..]), ("unix", b"1\n2\n")] {
+        t.show(file);
+        t.b.typed("1\n2\r\n");
+        t.b.save();
+        t.work();
+        assert_eq!(t.has(file), then);
+    }
+}
+
+#[test]
+fn a_text_that_becomes_too_long_is_not_saved_and_can_be_taken_back() {
+    let mut t = Test::new("long", &[("a", b"1")]);
+    t.show("a");
+    t.b.typed(&"x".repeat((1 << 20) + 1));
+    t.b.save();
+    t.work();
+    assert!(t.warning());
+    assert_eq!(t.has("a"), b"1");
+    t.b.typed("12");
+    t.b.save();
+    t.work();
+    assert!(!t.warning());
+    assert_eq!(t.has("a"), b"12");
+}
+
+/// Where a shorter text cannot be written either, this would have to be tried on a full disk.
+#[test]
+fn a_file_that_cannot_be_written_keeps_what_it_had() {
+    let mut t = Test::new("fixed", &[("a", b"old")]);
+    t.show("a");
+    let at = t.root.join("a");
+    let mut may = std::fs::metadata(&at).unwrap().permissions();
+    let before = may.clone();
+    may.set_readonly(true);
+    std::fs::set_permissions(&at, may).unwrap();
+    t.b.typed("new");
+    t.b.save();
+    t.work();
+    // The account that may do everything writes it all the same.
+    assert_eq!(t.warning(), t.has("a") == b"old");
+    std::fs::set_permissions(&at, before).unwrap();
+    t.b.save();
+    t.work();
+    assert!(!t.warning());
+    assert_eq!(t.has("a"), b"new");
+}
+
+#[test]
+fn edits_that_are_not_saved_go_to_another_window() {
+    let mut t = Test::new("adopt", &[("a", b"old"), ("b", b"")]);
+    t.show("a");
+    t.b.typed("mine");
+    t.put("a", b"theirs");
+    t.look();
+    let old = std::mem::replace(&mut t.b, Browse::new(t.root.to_str().unwrap()));
+    t.b.adopt(old);
+    t.show("a");
+    assert!(t.warning() && t.text() == "mine");
+}
+
+#[test]
 fn a_deleted_file_comes_back_only_if_the_person_wants_it() {
     let mut t = Test::new("gone", &[("a", b"old")]);
     t.show("a");
@@ -211,6 +288,13 @@ fn what_is_no_text_or_decides_what_starts_cannot_be_edited() {
         t.work();
         assert_eq!(t.has(f), b"{}", "{f}");
     }
+    // The same when the folder of the chat is the one with the settings.
+    let folder = t.root.join(".claude");
+    let mut b = Browse::new(folder.to_str().unwrap());
+    b.show("settings.json");
+    let done = work(b.out.remove(0));
+    b.done(done);
+    assert!(!b.file.unwrap().may_edit);
 }
 
 #[test]

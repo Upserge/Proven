@@ -57,7 +57,7 @@ pub fn names(folder: &Path) -> Vec<String> {
                 if !SKIP.contains(&name.as_str()) {
                     todo.push_back((e.path(), format!("{path}/")));
                 }
-            } else if may_attach(&path) {
+            } else {
                 all.push(path);
                 if all.len() >= MOST {
                     return all;

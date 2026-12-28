@@ -407,6 +407,7 @@ export component Field inherits Panel {
     callback escaped();
     // An arrow key: down is 1, up is -1.
     callback moved(int);
+    out property <bool> focused: line.has-focus;
     public function start() { line.focus(); line.select-all(); }
     border-radius: 8px;
     border-color: line.has-focus ? Look.accent : Look.line;

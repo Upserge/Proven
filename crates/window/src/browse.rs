@@ -4,7 +4,7 @@ use crate::files::{fitting, names};
 use crate::model::short_folder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::FileType;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -125,8 +125,10 @@ fn encode(text: &str, form: Form) -> Vec<u8> {
 
 /// These decide what `claude` starts by itself, so they are not changed by a slip in a panel. The same goes
 /// for what git keeps.
-fn only_to_read(path: &str) -> bool {
-    path.split('/').any(|p| [".claude", ".mcp.json", ".git"].iter().any(|k| p.eq_ignore_ascii_case(k)))
+fn only_to_read(folder: &str, path: &str) -> bool {
+    std::iter::once(short_folder(folder))
+        .chain(path.split('/'))
+        .any(|p| [".claude", ".claude.json", ".mcp.json", ".git"].iter().any(|k| p.eq_ignore_ascii_case(k)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -141,6 +143,8 @@ pub enum Shown {
 #[derive(Debug, Clone)]
 pub struct File {
     pub path: String,
+    /// It decides what is started, wherever it says so.
+    fixed: bool,
     pub shown: Shown,
     pub text: String,
     pub may_edit: bool,
@@ -158,9 +162,10 @@ pub struct File {
 }
 
 impl File {
-    fn new(path: &str) -> Self {
+    fn new(folder: &str, path: &str) -> Self {
         Self {
             path: path.to_owned(),
+            fixed: only_to_read(folder, path),
             shown: Shown::Loading,
             text: String::new(),
             may_edit: false,
@@ -197,6 +202,11 @@ impl File {
             return None;
         }
         let bytes = encode(&self.text, self.form);
+        if bytes.len() as u64 > SHOW {
+            // It could not be opened here again.
+            self.trouble = Some("this is too long for a file that is edited here.".into());
+            return None;
+        }
         self.writing = Some(bytes.clone());
         let (folder, path) = (folder.to_owned(), self.path.clone());
         Some(Job::Write { folder, path, bytes, over: self.was.clone() })
@@ -214,7 +224,7 @@ impl File {
             Content::Bytes(b) => match decode(&b) {
                 None => Shown::Not("This file has no text that can be shown.".into()),
                 Some((text, form, same)) => {
-                    self.may_edit = same && b.len() <= EDIT && !only_to_read(&self.path);
+                    self.may_edit = same && b.len() <= EDIT && !self.fixed;
                     (self.text, self.form, self.was) = (text, form, Some(b));
                     Shown::Text
                 }
@@ -357,7 +367,7 @@ impl Browse {
         }
         self.leave();
         let held = self.held.iter().position(|f| f.path == path).map(|at| self.held.remove(at));
-        self.file = Some(held.unwrap_or_else(|| File::new(path)));
+        self.file = Some(held.unwrap_or_else(|| File::new(&self.folder, path)));
         self.given += 1;
         self.ask(vec![]);
     }
@@ -369,9 +379,11 @@ impl Browse {
     }
 
     pub fn typed(&mut self, text: &str) {
+        // What is copied from other programs on Windows has these.
+        let text = text.replace("\r\n", "\n");
         if let Some(f) = self.file.as_mut().filter(|f| f.may_edit && f.text != text) {
-            text.clone_into(&mut f.text);
-            f.edited = f.was.as_ref() != Some(&encode(text, f.form));
+            f.text = text;
+            f.edited = f.was.as_ref() != Some(&encode(&f.text, f.form));
             f.trouble = None;
         }
     }
@@ -385,7 +397,8 @@ impl Browse {
     pub fn save_over(&mut self) {
         if let Some(f) = &mut self.file {
             if let Some(now) = f.clash.take() {
-                f.was = now;
+                // The person's version can be what the file held before the other change.
+                (f.was, f.edited) = (now, true);
             }
             f.trouble = None;
         }
@@ -398,6 +411,15 @@ impl Browse {
         let now = f.clash.take().unwrap_or_else(|| f.was.clone());
         f.load(now.map_or(Content::Gone, Content::Bytes));
         self.given += 1;
+    }
+
+    /// Takes over edits that are not saved from a window that closes.
+    pub fn adopt(&mut self, other: Self) {
+        for f in other.file.into_iter().chain(other.held).filter(File::unsaved) {
+            if !self.file.iter().chain(&self.held).any(|h| h.path == f.path) {
+                self.held.push(f);
+            }
+        }
     }
 
     /// Something is being written.
@@ -441,7 +463,7 @@ impl Browse {
                 match result {
                     Wrote::Yes => {
                         f.edited = bytes.as_ref() != Some(&encode(&f.text, f.form));
-                        f.was = bytes;
+                        (f.was, f.trouble) = (bytes, None);
                     }
                     Wrote::Changed(now) => f.clash = Some(now),
                     Wrote::Failed(why) => f.trouble = Some(why),
@@ -563,9 +585,23 @@ fn write(folder: &Path, path: &str, new: &[u8], over: Option<&[u8]>) -> std::io:
     if now.as_deref() != over && now.as_deref() != Some(new) {
         return Ok(Wrote::Changed(now));
     }
-    // In its place and not with a new file, which would lose who may read it.
-    std::fs::write(&at, new)?;
+    // In its place and not with a new file, which would lose who may read it. If there is no room for the new
+    // text, the old one is put back, for which there is.
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&at)?;
+    if let Err(e) = put(&mut f, new) {
+        match now {
+            Some(old) => put(&mut f, &old)?,
+            None => std::fs::remove_file(&at)?,
+        }
+        return Err(e);
+    }
     Ok(Wrote::Yes)
+}
+
+fn put(f: &mut std::fs::File, all: &[u8]) -> std::io::Result<()> {
+    f.rewind()?;
+    f.write_all(all)?;
+    f.set_len(all.len() as u64)
 }
 
 /// Does what was asked. This can take a while.

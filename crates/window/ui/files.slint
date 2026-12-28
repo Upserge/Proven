@@ -57,6 +57,9 @@ export component Files inherits Rectangle {
     in property <string> offered;
     property <bool> reading: file.path != "";
 
+    // The keyboard is here.
+    out property <bool> typing: find.focused || box.has-focus;
+
     // What was typed in the other folder does not stay.
     changed folder => { find.text = ""; }
     public function to-top() { view.content-y = 0; view.content-x = 0; box.set-selection-offsets(0, 0); }

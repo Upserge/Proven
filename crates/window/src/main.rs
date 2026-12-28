@@ -785,19 +785,7 @@ impl App {
 
     /// Before the window closes. Returns false if the person should know first that edits would be lost.
     fn save_files(self: &Rc<Self>) -> bool {
-        self.keep.stop();
-        self.on_files(Browse::save);
-        let until = Instant::now() + Duration::from_secs(3);
-        while self.files.borrow().all.values().any(Browse::busy) {
-            if !self.worked(Some(until.saturating_duration_since(Instant::now()))) {
-                break;
-            }
-            self.work();
-        }
-        let unsaved: Vec<_> = {
-            let files = self.files.borrow();
-            files.all.values().flat_map(Browse::unsaved).map(|f| short_folder(f).to_owned()).collect()
-        };
+        let unsaved = self.unsaved_files();
         if unsaved.is_empty() || self.warned.replace(true) {
             return true;
         }
@@ -807,6 +795,39 @@ impl App {
         ));
         self.refresh();
         false
+    }
+
+    /// Saves what was typed and waits for it. Returns the names of files where that did not work.
+    fn unsaved_files(self: &Rc<Self>) -> Vec<String> {
+        self.keep.stop();
+        self.on_files(Browse::save);
+        let until = Instant::now() + Duration::from_secs(3);
+        while self.files.borrow().all.values().any(Browse::busy) {
+            if !self.worked(Some(until.saturating_duration_since(Instant::now()))) {
+                break;
+            }
+            self.work();
+        }
+        let files = self.files.borrow();
+        files.all.values().flat_map(Browse::unsaved).map(|f| short_folder(f).to_owned()).collect()
+    }
+
+    /// The window goes away by itself, so another one takes over what could not be saved.
+    fn leave_files(self: &Rc<Self>) {
+        let unsaved = self.unsaved_files();
+        let all = windows();
+        let others = || all.iter().filter(|a| a.id != self.id && !a.closed.get());
+        let Some(to) = others().find(|a| !a.solo).or(others().next()).filter(|_| !unsaved.is_empty()) else {
+            return;
+        };
+        for (folder, b) in std::mem::take(&mut self.files.borrow_mut().all) {
+            to.files.borrow_mut().all.entry(folder.clone()).or_insert_with(|| Browse::new(&folder)).adopt(b);
+        }
+        to.model.borrow_mut().problem = Some(format!(
+            "Your edits are not saved in {}. Open it in the panel with files.",
+            unsaved.join(", ")
+        ));
+        to.refresh();
     }
 
     fn file_at(&self, path: &str) -> PathBuf {
@@ -862,6 +883,7 @@ impl App {
         let Some(b) = files.all.get(&folder) else {
             same_or_set(&w.get_files(), vec![], |v| w.set_files(v));
             w.set_file(FileShown::default());
+            files.given = None;
             w.set_files_loading(false);
             return w.set_files_nothing("Choose a folder for this chat first.".into());
         };
@@ -1028,7 +1050,8 @@ impl App {
             n.looking = true;
             let id = self.id;
             std::thread::spawn(move || {
-                let all = files::names(Path::new(&folder));
+                let mut all = files::names(Path::new(&folder));
+                all.retain(|f| files::may_attach(f));
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(app) = window(id) else { return };
                     {
@@ -1411,6 +1434,7 @@ impl App {
                 // Its chat was deleted or archived, so there is nothing left to show.
                 let _ = w.hide();
                 drop((m, prefs));
+                self.leave_files();
                 return self.close();
             }
             self.only.set(c.saved.or(self.only.get()));

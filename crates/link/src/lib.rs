@@ -28,6 +28,11 @@ pub const APP: &str = match option_env!("PROVEN_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+/// Why a background process does not quit when it is asked to. Any other reason passes by itself. Every version
+/// has to know these.
+pub const RUNNING: &str = "Threads are still running.";
+pub const UNHEARD: &str = "A chat has not heard yet what another one said last.";
+
 /// The folder in `home` for pictures that the person pasted. A message names each one as `@"path"`, and
 /// deleting its chat deletes it.
 pub const PICTURES: &str = "pictures";

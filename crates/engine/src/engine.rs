@@ -14,7 +14,7 @@ use proven_harness::text;
 use proven_history::{ChatId, Reopen};
 use proven_link::{
     Card, Effort, Event, Found, Limit, Look, Message, Mode, Reading, Reply, Request, Span, State, Status,
-    Team,
+    Team, RUNNING, UNHEARD,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
@@ -612,9 +612,9 @@ impl Engine {
             Request::Quit {} => {
                 let mut all = self.lock();
                 if !all.threads.is_empty() {
-                    Err("Threads are still running.".into())
+                    Err(RUNNING.into())
                 } else if !all.reports.is_empty() {
-                    Err("A chat has not heard yet what another one said last.".into())
+                    Err(UNHEARD.into())
                 } else if all.slow > 0 {
                     Err("Still busy with earlier requests.".into())
                 } else {

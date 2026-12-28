@@ -74,7 +74,7 @@ export component Main inherits Window {
     in property <bool> active;
     in property <string> problem;
     // There is no connection, because chats still run in the background process from before an update.
-    in property <bool> older;
+    in property <string> older;
     in property <bool> ending;
     callback end-older();
     // This copy was installed, so it can be updated.
@@ -633,7 +633,7 @@ export component Main inherits Window {
                     { text: root.stopped ? "Everything is stopped. No chat can start until you press Resume." : "", close: false, open: false },
                     { text: root.problem, close: true, open: false },
                     { text: root.link == "" ? "" : "Open this address in your browser?  " + root.link, close: true, open: true },
-                    { text: root.older ? "Chats from before the update are still running. End them to go on. They stay saved." : "", close: false, open: false },
+                    { text: root.older, close: false, open: false },
                 ]: Rectangle {
                     height: bar.text == "" ? 0px : inner.preferred-height;
                     visible: bar.text != "";
@@ -1118,7 +1118,7 @@ export component Main inherits Window {
         }
     }
     // What comes above the page moves it down. What is pressed there has to stand still a moment first.
-    property <string> above: (stopped ? "stopped" : "") + problem + link + (older ? "older" : "");
+    property <string> above: (stopped ? "stopped" : "") + problem + link + older;
     changed above => { root.uncovered(); }
     property <length> side: bare ? 0px : 264px;
     property <length> room: root.width - side - dock-room;

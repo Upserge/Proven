@@ -8,6 +8,7 @@ mod ui {
 }
 use proven_link::{
     join, make_way, open, Author, Effort, Message, Mode, Note, OpenError, Request, Sender, Status, Team,
+    UNHEARD,
 };
 use proven_terminal::{Paint, Run, Terminal};
 use proven_window::browse::{self, Browse, Done, Job, Shown as Seen};
@@ -169,10 +170,14 @@ struct App {
     /// The person closed it, and something they confirmed is still carried out.
     closed: Cell<bool>,
     /// Chats still run in the background process of another version.
-    older: Cell<bool>,
+    older: RefCell<String>,
+    /// What the bars above the chat say, and since when. They move when one of them goes away.
+    bars: RefCell<(String, Option<Instant>)>,
     /// The background process is from before an update, and was asked to leave.
     old: Cell<bool>,
     leaving: Cell<bool>,
+    /// One has left. If the next one is old too, the programs on the disk are, so it stays.
+    left: Cell<bool>,
     /// Why there was no connection, as the person was told last.
     lost: RefCell<String>,
     model: RefCell<Model>,
@@ -256,7 +261,13 @@ fn run() -> Result<(), String> {
     drop(all);
     if AGAIN.get() {
         let new = update_loop::programs().map(|p| p.join("proven-window.exe")).unwrap_or_default();
-        std::process::Command::new(new).spawn().map_err(|e| format!("The new version did not open: {e}"))?;
+        if let Err(e) = std::process::Command::new(new).spawn() {
+            let e = format!("The new version could not be opened: {e}");
+            // There is no window left to say it in.
+            #[cfg(windows)]
+            rfd::MessageDialog::new().set_title("Proven").set_description(&e).show();
+            return Err(e);
+        }
     }
     done
 }
@@ -294,7 +305,9 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         solo: only.is_some(),
         only: Cell::new(only),
         closed: Cell::default(),
-        older: Cell::default(),
+        older: RefCell::default(),
+        bars: RefCell::default(),
+        left: Cell::default(),
         old: Cell::default(),
         leaving: Cell::default(),
         lost: RefCell::default(),
@@ -462,7 +475,12 @@ fn connect() -> Result<(Sender, proven_link::Receiver), (String, bool)> {
             .map_err(|_| ("A newer version is installed. Restart Proven to go on.".into(), false));
     }
     open(&home, &engine).map_err(|e| match e {
-        OpenError::OtherVersion(_) => (String::new(), true),
+        OpenError::OtherVersion(why) if why == UNHEARD => {
+            ("A chat from before the update has a reply that its main chat has not got yet. End the chats to go on without that reply.".into(), true)
+        }
+        OpenError::OtherVersion(_) => {
+            ("Chats from before the update are still running. End them to go on. They stay saved.".into(), true)
+        }
         OpenError::Failed(e) => (format!("The background process could not be started: {e}"), false),
     })
 }
@@ -695,11 +713,25 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_restart(|| Timer::single_shot(Duration::ZERO, restart));
     let a = Rc::clone(app);
     w.on_end_older(move || {
+        let may = a.may_end(&a.model.borrow());
+        if !may {
+            return;
+        }
         ENDING.store(true, Ordering::Release);
         // The windows connect by themselves afterwards. If the chats have not ended, they say so again.
-        let end = || {
-            let _ = engine().map(|(home, engine)| make_way(&home, &engine));
+        let id = a.id;
+        let end = move || {
+            let ended =
+                engine().and_then(|(home, engine)| make_way(&home, &engine).map_err(|e| e.to_string()));
             ENDING.store(false, Ordering::Release);
+            if let Err(e) = ended {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(a) = window(id) {
+                        a.model.borrow_mut().problem = Some(format!("The chats could not be ended: {e}"));
+                        a.refresh();
+                    }
+                });
+            }
         };
         if std::thread::Builder::new().name("end-older".into()).spawn(end).is_err() {
             ENDING.store(false, Ordering::Release);
@@ -1392,6 +1424,16 @@ impl App {
         false
     }
 
+    /// Can a press on "End chats" be meant? Not right after the bars above the chat have moved.
+    fn may_end(&self, m: &Model) -> bool {
+        let says = format!("{:?} {} {}", m.problem, self.link.borrow(), self.older.borrow());
+        let mut bars = self.bars.borrow_mut();
+        if bars.0 != says {
+            *bars = (says, Some(Instant::now()));
+        }
+        !ENDING.load(Ordering::Acquire) && bars.1.is_some_and(|t| t.elapsed() >= SETTLE)
+    }
+
     /// Before a restart. Returns false if the person should know first that something would be lost.
     fn may_restart(self: &Rc<Self>) -> bool {
         let mut lost = vec![];
@@ -1936,8 +1978,8 @@ impl App {
             for n in self.news.try_iter() {
                 match n {
                     News::Connected(s, process, old) => {
-                        self.older.set(false);
-                        self.old.set(old);
+                        self.older.borrow_mut().clear();
+                        self.old.set(old && !self.left.get());
                         self.leaving.set(false);
                         self.lost.borrow_mut().clear();
                         *self.sender.borrow_mut() = Some(s);
@@ -1946,9 +1988,13 @@ impl App {
                     }
                     News::Lost(why, older) => {
                         self.sender.take();
-                        self.older.set(older);
                         m.disconnect();
-                        if older || self.leaving.replace(false) {
+                        if self.leaving.replace(false) {
+                            self.left.set(true);
+                            continue;
+                        }
+                        *self.older.borrow_mut() = if older { why.clone() } else { String::new() };
+                        if older {
                             continue;
                         }
                         // Not again and again, after the person has closed it.
@@ -2085,8 +2131,13 @@ impl App {
         w.set_show_archived(prefs.show_archived);
         w.set_quiet(prefs.quiet);
         w.set_manual_updates(prefs.manual_updates);
-        w.set_older(self.older.get());
-        w.set_ending(ENDING.load(Ordering::Relaxed));
+        w.set_older(self.older.borrow().as_str().into());
+        let ends = self.may_end(&m);
+        w.set_ending(!ends);
+        if !ends && !self.older.borrow().is_empty() {
+            let app = Rc::downgrade(self);
+            Timer::single_shot(Duration::from_millis(150), move || refresh(&app));
+        }
         UPDATE.with_borrow(|(stage, ask)| {
             w.set_updates(ask.is_some());
             w.set_update_says(stage.says().into());

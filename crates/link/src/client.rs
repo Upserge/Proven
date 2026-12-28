@@ -1,5 +1,5 @@
 //! The window's end.
-use crate::{system, Ask, Conn, Hello, Message, Request, VERSION};
+use crate::{system, Ask, Conn, Hello, Message, Request, RUNNING, UNHEARD, VERSION};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -36,8 +36,9 @@ impl<R: Read> Lines<R> {
 
 #[derive(Debug)]
 pub enum OpenError {
-    /// A background process from another version of the app is running, and has threads open.
-    OtherVersion(u32),
+    /// A background process from another version of the app is running, and did not quit because of this:
+    /// `RUNNING` or `UNHEARD`.
+    OtherVersion(String),
     Failed(io::Error),
 }
 
@@ -111,11 +112,13 @@ pub fn open(home: &Path, program: &Path) -> Result<(Sender, Receiver), OpenError
                 io::Error::other("another program answered instead of the background process")
             }
             Ok((sender, receiver, VERSION)) => return Ok((sender, receiver)),
-            Ok((sender, mut receiver, other)) => {
+            Ok((sender, mut receiver, _)) => {
                 sender.send(Request::Quit {})?;
                 match receiver.receive() {
-                    Ok(Some(Message::Answer { result: Err(_), .. })) => {
-                        return Err(OpenError::OtherVersion(other))
+                    Ok(Some(Message::Answer { result: Err(why), .. }))
+                        if why == RUNNING || why == UNHEARD =>
+                    {
+                        return Err(OpenError::OtherVersion(why))
                     }
                     _ => io::Error::other("the older background process did not end"),
                 }
@@ -156,15 +159,20 @@ pub fn make_way(home: &Path, program: &Path) -> io::Result<()> {
         return Err(io::Error::other("another program answered instead of the background process"));
     }
     let asked = sender.send(Request::MakeWay {})?;
+    let mut agreed = false;
     // Its answer can come after other news. The end of the connection is as good as one.
     while let Ok(Some(message)) = receiver.receive() {
         match message {
             Message::Answer { id, result: Err(why) } if id == asked => return Err(io::Error::other(why)),
-            Message::Answer { id, .. } if id == asked => break,
+            Message::Answer { id, .. } if id == asked => {
+                agreed = true;
+                break;
+            }
             _ => {}
         }
     }
-    let until = Instant::now() + Duration::from_secs(20);
+    // One that hangs up without an answer does not know the request.
+    let until = Instant::now() + Duration::from_secs(if agreed { 20 } else { 2 });
     while system::program_folder(receiver.process).is_ok() {
         if Instant::now() > until {
             return Err(io::Error::other("the background process did not end"));

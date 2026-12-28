@@ -99,6 +99,8 @@ export component ChatPane inherits Rectangle {
     in property <bool> blocked;
     in property <bool> connected;
     in property <bool> may-add;
+    // What the page of a new chat says.
+    in property <string> greeting;
     // Files that fit what follows the last "@". They can hide a part of a request.
     in property <[string]> names;
     property <int> name: 0;
@@ -203,8 +205,9 @@ export component ChatPane inherits Rectangle {
                 height: self.preferred-height;
                 spacing: 8px;
                 Text {
-                    text: p.project ? "New project" : "New chat";
-                    font-size: Look.title;
+                    text: p.project ? "New project" : greeting;
+                    // The one text that is larger than a title: the person wants the greeting big.
+                    font-size: p.project ? Look.title : 28px;
                     font-weight: 600;
                     color: Look.ink;
                     wrap: word-wrap;

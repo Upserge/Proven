@@ -71,6 +71,8 @@ export component Main inherits Window {
     in property <string> problem;
     in property <string> link;
 
+    // What the page of a new chat says.
+    in-out property <string> greeting;
     in property <[Choice]> folders;
     in property <bool> may-add;
     in property <[string]> names;
@@ -696,6 +698,7 @@ export component Main inherits Window {
                         blocked: front;
                         connected: root.connected;
                         may-add: root.may-add;
+                        greeting: root.greeting;
                         names: at == 0 ? root.names : [];
                         no-box => { all-keys.focus(); }
                         open-menu(m, x, y, above) => { if (m == "usage") { root.look-at-usage(); } root.open-menu(m, x, y, above); }
@@ -714,6 +717,7 @@ export component Main inherits Window {
                         blocked: front;
                         connected: root.connected;
                         may-add: root.may-add;
+                        greeting: root.greeting;
                         names: at == 1 ? root.names : [];
                         no-box => { all-keys.focus(); }
                         open-menu(m, x, y, above) => { if (m == "usage") { root.look-at-usage(); } root.open-menu(m, x, y, above); }

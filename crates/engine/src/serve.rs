@@ -168,11 +168,11 @@ impl Window {
                     if self.slow.fetch_add(1, Ordering::Relaxed) < SLOW {
                         all.slow += 1;
                         drop(all);
-                        let me = Arc::clone(self);
+                        let counted = Slow(Arc::clone(self));
                         std::thread::Builder::new().name("slow-request".into()).spawn(move || {
+                            let me = Arc::clone(&counted.0);
                             let result = me.engine.request(ask.request);
-                            me.engine.lock().slow -= 1;
-                            me.slow.fetch_sub(1, Ordering::Relaxed);
+                            drop(counted);
                             if me.answer(ask.id, result).is_err() {
                                 me.conn.hang_up();
                             }
@@ -243,6 +243,16 @@ impl Window {
 
     fn send(&self, line: &str) -> io::Result<()> {
         (&self.conn).write_all(format!("{line}\n").as_bytes())
+    }
+}
+
+/// Counts one slow request, until it is dropped in whatever way.
+struct Slow(Arc<Window>);
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        self.0.slow.fetch_sub(1, Ordering::Relaxed);
+        self.0.engine.lock().slow -= 1;
     }
 }
 

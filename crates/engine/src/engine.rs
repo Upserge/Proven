@@ -613,6 +613,8 @@ impl Engine {
                 let mut all = self.lock();
                 if !all.threads.is_empty() {
                     Err("Threads are still running.".into())
+                } else if !all.reports.is_empty() {
+                    Err("A chat has not heard yet what another one said last.".into())
                 } else if all.slow > 0 {
                     Err("Still busy with earlier requests.".into())
                 } else {

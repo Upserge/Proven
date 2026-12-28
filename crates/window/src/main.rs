@@ -17,7 +17,7 @@ use proven_window::greetings;
 use proven_window::keys;
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
-use proven_window::model::{short_folder, summary, Alert, Chat, Item, Model, Tell, USUAL};
+use proven_window::model::{short_folder, summary, Alert, Chat, Item, Model, Tell, SETTLE, USUAL};
 use proven_window::notes::Notes;
 use proven_window::prefs::{Appearance, Prefs, Theme, View};
 use proven_window::updates::Stage;
@@ -200,7 +200,7 @@ struct App {
     /// The person was told that closing the window loses edits.
     warned: Cell<bool>,
     /// The same about a restart.
-    told_restart: Cell<bool>,
+    told_restart: RefCell<Option<(Instant, String)>>,
     terminals: RefCell<Terminals>,
     /// Draws the terminal, not more often than anyone can see.
     paint: Timer,
@@ -269,6 +269,8 @@ thread_local! {
     static UPDATE: RefCell<(Stage, Option<Sending<()>>)> = const { RefCell::new((Stage::Quiet, None)) };
     /// The person wants the new version to open once this one has closed.
     static AGAIN: Cell<bool> = const { Cell::new(false) };
+    /// When a restart was held up by a question.
+    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 fn windows() -> Vec<Rc<App>> {
@@ -316,7 +318,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         watch: Timer::default(),
         keep: Timer::default(),
         warned: Cell::default(),
-        told_restart: Cell::default(),
+        told_restart: RefCell::default(),
         terminals: RefCell::default(),
         paint: Timer::default(),
         web: Web::default(),
@@ -360,10 +362,23 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
 
 /// Closes every window, and opens the new version when they are gone.
 fn restart() {
-    let open: Vec<_> = windows().into_iter().filter(|a| !a.closed.get()).collect();
+    // A second click right after the first cannot be an answer to what that one asked.
+    if ASKED.get().is_some_and(|t| t.elapsed() < SETTLE) {
+        return;
+    }
+    let (closed, open): (Vec<_>, Vec<_>) = windows().into_iter().partition(|a| a.closed.get());
+    if closed.iter().any(|a| a.sender.borrow().is_some() && a.model.borrow_mut().closing()) {
+        if let Some(a) = open.first() {
+            a.model.borrow_mut().problem =
+                Some("A window that you closed is still sending a message. Try again in a moment.".into());
+            a.refresh();
+        }
+        return;
+    }
     for a in &open {
         // The person has to see what it says, and then presses again.
-        if !a.save_files() || !a.may_restart() {
+        if !a.may_restart() {
+            ASKED.set(Some(Instant::now()));
             return a.to_front();
         }
     }
@@ -1377,18 +1392,25 @@ impl App {
         false
     }
 
-    /// Before a restart. Returns false if the person should know first that something else would be lost.
+    /// Before a restart. Returns false if the person should know first that something would be lost.
     fn may_restart(self: &Rc<Self>) -> bool {
-        let typed = self.model.borrow().has_unsent();
-        let runs = self.terminals.borrow().all.values().any(|t| !t.of.ended());
-        let what = match (typed, runs) {
-            (false, false) => return true,
-            (true, false) => "deletes what you wrote and have not sent",
-            (false, true) => "ends what runs in the terminal",
-            (true, true) => "deletes what you wrote and have not sent, and ends what runs in the terminal",
-        };
+        let mut lost = vec![];
+        let files = self.unsaved_files();
+        if !files.is_empty() {
+            lost.push(format!("deletes your edits in {}", files.join(", ")));
+        }
+        if self.model.borrow().has_unsent() {
+            lost.push("deletes what you wrote and have not sent".into());
+        }
+        if self.terminals.borrow().all.values().any(|t| !t.of.ended()) {
+            lost.push("ends what runs in the terminal".into());
+        }
+        if lost.is_empty() {
+            return true;
+        }
+        let what = lost.join(" and ");
         // A press long after the question is not an answer to it. It may be about something else by then.
-        let asked = self.told_restart.replace(Some((Instant::now(), what)));
+        let asked = self.told_restart.replace(Some((Instant::now(), what.clone())));
         if asked.is_some_and(|(t, about)| about == what && t.elapsed() < Duration::from_secs(30)) {
             return true;
         }

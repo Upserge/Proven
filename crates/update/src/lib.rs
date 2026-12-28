@@ -172,12 +172,14 @@ fn same(mut file: &File, news: &News) -> io::Result<bool> {
 
 /// Deletes the earlier programs that an update renamed. Those that still run stay until the next time.
 pub fn tidy(programs: &Path) {
-    if installed(programs).is_none() {
+    let files: Vec<_> =
+        std::fs::read_dir(programs).into_iter().flatten().flatten().map(|f| f.path()).collect();
+    let any = |end: &str| files.iter().any(|f| f.extension().is_some_and(|e| e == end));
+    // An installer is at work, and may have to put the earlier ones back.
+    if installed(programs).is_none() || any("new") {
         return;
     }
-    for file in std::fs::read_dir(programs).into_iter().flatten().flatten() {
-        if file.path().extension().is_some_and(|e| e == "old") {
-            let _ = std::fs::remove_file(file.path());
-        }
+    for old in files.iter().filter(|f| f.extension().is_some_and(|e| e == "old")) {
+        let _ = std::fs::remove_file(old);
     }
 }

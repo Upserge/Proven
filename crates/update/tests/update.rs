@@ -160,6 +160,10 @@ fn only_renamed_programs_are_tidied_away() {
     for name in ["proven-window.exe", "proven-window.exe.1.old", "notes.txt"] {
         std::fs::write(f.programs().join(name), "").unwrap();
     }
+    std::fs::write(f.programs().join("proven-window.exe.new"), "").unwrap();
+    tidy(&f.programs());
+    assert!(there("proven-window.exe.1.old"), "an installer may still need it");
+    std::fs::remove_file(f.programs().join("proven-window.exe.new")).unwrap();
     tidy(&f.programs());
     assert!(there("proven-window.exe") && there("notes.txt") && !there("proven-window.exe.1.old"));
 }

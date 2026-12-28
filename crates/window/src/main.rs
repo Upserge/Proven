@@ -208,7 +208,8 @@ struct Web {
 #[cfg(windows)]
 fn note(what: &str) {
     use std::io::Write;
-    let f = proven_link::home().map(|h| std::fs::OpenOptions::new().append(true).create(true).open(h.join("web.log")));
+    let f = proven_link::home()
+        .map(|h| std::fs::OpenOptions::new().append(true).create(true).open(h.join("web.log")));
     if let Some(Ok(mut f)) = f {
         let _ = writeln!(f, "{:?} {what}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default());
     }
@@ -997,7 +998,10 @@ impl App {
     #[cfg(windows)]
     fn web_told(self: &Rc<Self>, told: &proven_browser::Told) {
         use proven_browser::Told;
-        note(&format!("{told:?} keys={:?}", self.web.page.borrow().as_ref().map(proven_browser::Page::has_keys)));
+        note(&format!(
+            "{told:?} keys={:?}",
+            self.web.page.borrow().as_ref().map(proven_browser::Page::has_keys)
+        ));
         let Some(w) = self.window.upgrade() else { return };
         let leave = || {
             self.web.page.borrow().iter().for_each(proven_browser::Page::leave);

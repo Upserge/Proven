@@ -6,7 +6,8 @@ import { Shared, SharedNotes } from "notes.slint";
 import { Changed, Changes, Line, Sign } from "changes.slint";
 import { Files, FileLine, FileShown, FileAct } from "files.slint";
 import { Term, TermAct, Piece, Pieces } from "terminal.slint";
-export { TermAct, Piece, Pieces, FileLine, FileShown, FileAct, Pane, Act, Look, Kind, Row, Shared, Choice, Used, Changed, Line, Sign }
+import { Web, WebAct } from "web.slint";
+export { WebAct, TermAct, Piece, Pieces, FileLine, FileShown, FileAct, Pane, Act, Look, Kind, Row, Shared, Choice, Used, Changed, Line, Sign }
 
 // A line in the list of chats: a chat, or a heading above some.
 export struct Entry {
@@ -73,7 +74,7 @@ export component Main inherits Window {
     in property <string> problem;
     in property <string> link;
 
-    // The panel on the right, about the chat that was used last: "files", "terminal", or nothing.
+    // The panel on the right, about the chat that was used last: "files", "terminal", "web", or nothing.
     out property <string> dock;
     property <bool> docked: dock != "" && !covered;
     property <length> dock-wanted: 456px;
@@ -101,15 +102,32 @@ export component Main inherits Window {
     out property <int> term-fit-rows: term.fit-rows;
     out property <int> term-fit-cols: term.fit-cols;
     property <bool> in-terminal: docked && dock == "terminal" && term-open && term.focused;
+    // Pages can be shown here, which only Windows can.
+    in property <bool> has-web;
+    in-out property <string> web-typed;
+    in property <bool> web-back;
+    in property <bool> web-forward;
+    in property <bool> web-loading;
+    in property <bool> web-open;
+    in property <string> web-trouble;
+    in-out property <string> web-wrong;
+    out property <bool> web-typing: web.typing;
+    // The person went on in the page. Nothing here is to have the keys then, or what they type for the page
+    // could end up in a message.
+    in property <bool> web-keys;
+    changed web-keys => { if (web-keys) { web.stop-typing(); all-keys.focus(); } }
+    public function to-address() { web.start(); }
+    public function to-nowhere() { all-keys.focus(); }
     callback reveal(string);
     property <FileLine> menu-file;
     public function file-to-top() { files-panel.to-top(); }
     function set-dock(d: string) {
         dock = d;
         root.docks();
-        if (d == "terminal" && term-open) { term.start(); } else { to-box(); }
+        if (d == "terminal" && term-open) { term.start(); } else if (d == "web" && !web-open) { web.start(); } else { to-box(); }
     }
     public function to-terminal() { if (term-open) { term.start(); } else { to-box(); } }
+    public function toggle-dock(d: string) { set-dock(docked && dock == d ? "" : d); }
     // The chats have moved.
     changed docked => { root.uncovered(); }
     changed crowded => { root.uncovered(); }
@@ -263,9 +281,9 @@ export component Main inherits Window {
     function to-box() { if (covered) { all-keys.focus(); } else if (at == 0) { left.to-box(); } else { right.to-box(); } }
     // The box comes and goes with what is shown.
     property <bool> boxed: !covered && !now.asking;
-    changed boxed => { if (!front && !renaming && !note-writing && !(docked && (dock == "files" ? files-panel.typing : term.focused))) { to-box(); } }
+    changed boxed => { if (!front && !web-keys && !renaming && !note-writing && !(docked && (dock == "files" ? files-panel.typing : dock == "web" ? web.focused : term.focused))) { to-box(); } }
 
-    changed at => { if (!front && !renaming && !note-writing) { to-box(); } }
+    changed at => { if (!front && !web-keys && !renaming && !note-writing) { to-box(); } }
     // The person went on in the other chat by pressing something there.
     public function turned() { renamed = ""; }
 
@@ -372,7 +390,8 @@ export component Main inherits Window {
                 return reject;
             }
             // Also when it is held: by then the terminal has the keys, and would take it for something typed.
-            if (!front && !covered && e.modifiers.control && !e.modifiers.alt && e.text == "`") { if (!e.repeat) { set-dock(docked && dock == "terminal" ? "" : "terminal"); } return accept; }
+            if (!front && !covered && e.modifiers.control && !e.modifiers.alt && e.text == "`") { if (!e.repeat) { toggle-dock("terminal"); } return accept; }
+            if (has-web && !front && !covered && e.modifiers.control && e.modifiers.shift && !e.modifiers.alt && (e.text == "b" || e.text == "B")) { if (!e.repeat) { toggle-dock("web"); } return accept; }
             // Its programs use the other keys.
             if (in-terminal && !front && !(e.modifiers.control && (e.text == Key.Tab || e.text == Key.Backtab || e.text == ","))) { return reject; }
             if (docked && !front && !e.repeat && e.modifiers.control && !e.modifiers.alt && e.text == "\\") { set-dock(""); return accept; }
@@ -566,7 +585,7 @@ export component Main inherits Window {
                     }
                     if !covered && split && (!crowded || at == 1): PaneHead {
                         // As wide as what is below it. The left one gets what the presses before it leave.
-                        property <length> below: room - left-room - 9px - (docked ? 0px : 76px);
+                        property <length> below: room - left-room - 9px - (docked ? 0px : has-web ? 114px : 76px);
                         min-width: crowded ? 0px : below;
                         max-width: crowded ? 100000px : below;
                         which: 1;
@@ -585,6 +604,7 @@ export component Main inherits Window {
                     }
                     if !covered && !docked: IconPress { name: "Files"; draws: Drawn.folder; clicked => { set-dock("files"); } }
                     if !covered && !docked: IconPress { name: "Terminal"; draws: Drawn.terminal; clicked => { set-dock("terminal"); } }
+                    if has-web && !covered && !docked: IconPress { name: "Browser"; draws: Drawn.globe; clicked => { set-dock("web"); } }
                     if covered: HorizontalLayout { padding-left: 8px; Text { text: setting ? "Settings" : page == "changes" ? "Changes" : notes-heading; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; } }
                     if covered: Rectangle { horizontal-stretch: 1; min-width: 0px; }
                     if page != "" || (noting && !note-writing && note-removing.id == ""): IconPress {
@@ -683,6 +703,7 @@ export component Main inherits Window {
                                         { does: "Close the panel, or a chat in split view", keys: "Ctrl+\\" },
                                         { does: "Open a chat in a new window", keys: "Ctrl+click" },
                                         { does: "Show or hide the terminal", keys: "Ctrl+`" },
+                                        { does: "Show or hide the browser, on Windows", keys: "Ctrl+Shift+B" },
                                         { does: "Send", keys: "Enter" },
                                         { does: "New line", keys: "Shift+Enter" },
                                         { does: "Stop Claude's reply", keys: "Esc" },
@@ -812,7 +833,8 @@ export component Main inherits Window {
                     height: 46px;
                     padding: 8px;
                     spacing: 4px;
-                    for d in [{ id: "files", text: "Files" }, { id: "terminal", text: "Terminal" }]: LinePress {
+                    for d in [{ id: "files", text: "Files" }, { id: "terminal", text: "Terminal" }, { id: "web", text: "Browser" }]: LinePress {
+                        visible: d.id != "web" || has-web;
                         height: 30px;
                         max-width: self.preferred-width;
                         text: d.text;
@@ -839,10 +861,26 @@ export component Main inherits Window {
                     may-start: term-may-start;
                     lines: term-lines;
                 }
+                web := Web {
+                    visible: self.on;
+                    on: dock == "web" && docked;
+                    behind: front;
+                    vertical-stretch: dock == "web" ? 1 : 0;
+                    max-height: dock == "web" ? 100000px : 0px;
+                    preferred-height: 0px;
+                    min-height: 0px;
+                    typed <=> web-typed;
+                    back: web-back;
+                    forward: web-forward;
+                    loading: web-loading;
+                    open: web-open;
+                    trouble: web-trouble;
+                    wrong <=> web-wrong;
+                }
                 files-panel := Files {
-                    visible: dock != "terminal";
-                    vertical-stretch: dock != "terminal" ? 1 : 0;
-                    max-height: dock != "terminal" ? 100000px : 0px;
+                    visible: dock != "terminal" && dock != "web";
+                    vertical-stretch: self.visible ? 1 : 0;
+                    max-height: self.visible ? 100000px : 0px;
                     preferred-height: 0px;
                     min-height: 0px;
                     lines: files;

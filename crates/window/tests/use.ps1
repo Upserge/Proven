@@ -69,14 +69,25 @@ function Click($text) {
   Start-Sleep -Milliseconds 300
 }
 # Waits until the terminal shows this.
-function Says($text) {
+function Says($text, $field = 'Terminal') {
   foreach ($i in 1..60) {
-    $t = Everything | Where-Object { $_.Current.Name -eq 'Terminal' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit } | Select-Object -First 1
+    $t = Everything | Where-Object { $_.Current.Name -eq $field -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit } | Select-Object -First 1
     $said = if ($t) { $t.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }
     if ($said -like $text) { return }
     Start-Sleep -Milliseconds 250
   }
-  Shot 'missing'; throw "The terminal does not show ${text}: $said"
+  Shot 'missing'; throw "Line $($MyInvocation.ScriptLineNumber): '$field' does not show ${text}: $said"
+}
+# Waits until the middle of the panel has this colour, or no longer has it.
+function Colour($hex, [bool]$there = $true) {
+  $i = New-Object System.Drawing.Bitmap 1, 1
+  foreach ($n in 1..80) {
+    [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(860, 400, 0, 0, $i.Size)
+    if (($i.GetPixel(0, 0).Name -eq "ff$hex") -eq $there) { return }
+    Start-Sleep -Milliseconds 250
+  }
+  Shot 'missing'; $keys = [System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name
+  throw "Line $($MyInvocation.ScriptLineNumber): the panel shows $($i.GetPixel(0, 0).Name), and the keys go to '$keys'"
 }
 function Keys($text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300 }
 
@@ -139,6 +150,35 @@ try {
   Keys '{ENTER}'; Says '*PS ?:*'
   Keys '^`'; Find 'Terminal' | Out-Null
   if (Everything | Where-Object { $_.Current.Name -eq 'Close the panel' }) { throw 'The panel is still open' }
+
+  # A page from a server on this computer. It makes way for a menu, and the keys of the window work in it.
+  $site = New-Item -ItemType Directory "$here\site"
+  '<title>Small page</title><body style="background:#336699;color:white" onkeydown="this.style.background=String.fromCharCode(35)+993366">A page' | Set-Content "$site\index.html"
+  $server = Start-Process python -ArgumentList '-m', 'http.server', '8123', '--bind', '127.0.0.1', '--directory', "`"$site`"" -PassThru -WindowStyle Hidden
+  foreach ($i in 1..60) { try { Invoke-WebRequest http://127.0.0.1:8123 -UseBasicParsing | Out-Null; break } catch { Start-Sleep -Milliseconds 250 } }
+  Keys '^+b'; Keys 'file:///C:/{ENTER}'; Find 'Only addresses that begin with*' | Out-Null
+  Keys '^alocalhost:8123{ENTER}'; Colour '336699'; Shot '31-browser'
+  Click 'Address'; Keys '^ahello{ENTER}'; Find 'Type an address*' | Out-Null; Colour '336699'; Keys '{ESC}'
+  # An address that was not finished makes way for that of the page when the person goes on.
+  Click 'Address'; Keys '^aother.example'; Click 'Load again'; Start-Sleep 1; Says 'http://localhost:8123*' 'Address'
+  Click 'Files'; Colour '336699' $false
+  Click 'Browser'; Colour '336699'
+  Click 'Chat: *'; Colour '336699' $false; Shot '32-menu-over-page'; Keys '{ESC}'; Colour '336699'
+  [W]::SetCursorPos(860, 400) | Out-Null
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
+  # The keys are for the page, also after another program was in front, until the person presses something else.
+  $other = Start-Process notepad -PassThru; Start-Sleep 3; $other.Refresh()
+  [W]::MoveWindow($other.MainWindowHandle, 0, 0, 300, 200, $true) | Out-Null
+  [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep 1
+  Keys 'a'; Colour '993366'
+  [W]::SetForegroundWindow($other.MainWindowHandle) | Out-Null; Start-Sleep 1
+  Click 'Message'; Start-Sleep 1; Keys 'typed after another program'; Find 'Send' | Out-Null; Shot '33-after-other'; Keys '^a{DEL}'
+  $other.Kill()
+  [W]::SetCursorPos(860, 400) | Out-Null
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
+  Keys '^+b'; Colour '993366' $false; Find 'Browser' | Out-Null
+  Click 'Message'; Keys 'typed after the page'; Find 'Send' | Out-Null; Shot '34-after-page'; Keys '^a{DEL}'
+  Stop-Process $server
 
   # The chat outlives the window.
   $p.Refresh()
@@ -278,6 +318,8 @@ try {
   if ((Kept) -ne 0) { throw 'The notification about the deleted chat is still there' }
   'The window works.'
 } finally {
+  if ($other -and -not $other.HasExited) { $other.Kill() }
+  if ($server -and -not $server.HasExited) { $server.Kill() }
   if ($p -and -not $p.HasExited) { $p.Kill() }
   Get-Process proven-engine -ErrorAction Ignore | Where-Object Path -Like "$here*" | Stop-Process -Force
 }

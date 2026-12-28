@@ -253,7 +253,11 @@ impl Terminal {
 
     pub fn resize(&self, size: (u16, u16)) {
         let mut size = fit(size);
-        let old = self.with(|s| s.size());
+        let old = {
+            let shown = self.shown.soon();
+            // It can still be waiting to get it.
+            shown.later.unwrap_or_else(|| shown.parser.screen().size())
+        };
         if self.ended() {
             // Nobody writes the ends of the lines again.
             size.1 = size.1.max(old.1);

@@ -1,0 +1,91 @@
+import { Look, Panel, Field, IconPress, Drawn } from "parts.slint";
+
+export global WebAct {
+    // What the person typed as an address.
+    callback go(string);
+    // The person does not want another address after all.
+    callback forget();
+    callback back();
+    callback forward();
+    // Loads the page again, or stops loading it.
+    callback again();
+    // In the person's own browser.
+    callback outside();
+    // The page belongs there, and is to be shown or not. In the measure of this file.
+    callback place(length, length, length, length, bool);
+}
+
+// A page from the web. The page itself is drawn over this by the browser that is part of Windows, so nothing
+// here can be in front of it.
+export component Web inherits Rectangle {
+    // It is in view.
+    in property <bool> on;
+    // Something is in front, such as a menu.
+    in property <bool> behind;
+    in-out property <string> typed;
+    in property <bool> back;
+    in property <bool> forward;
+    in property <bool> loading;
+    // There is a page.
+    in property <bool> open;
+    // Why there is none.
+    in property <string> trouble;
+    // What is wrong with the address that was typed. The page stays.
+    in-out property <string> wrong;
+    out property <bool> focused: address.focused;
+    // The person types an address, and has not finished.
+    out property <bool> typing;
+    public function start() { address.start(); }
+    // The person goes on without another address, so the field says again where the page is.
+    public function stop-typing() { if (typing) { typing = false; wrong = ""; WebAct.forget(); } }
+
+    property <bool> shown: on && !behind && open && trouble == "";
+    property <length> px: area.absolute-position.x;
+    property <length> py: area.absolute-position.y;
+    function place() { WebAct.place(px, py, area.width, area.height, shown); }
+    changed shown => { place(); }
+    changed px => { place(); }
+    changed py => { place(); }
+    area-width := Rectangle { visible: false; width: area.width; height: area.height; changed width => { place(); } changed height => { place(); } }
+
+    VerticalLayout {
+        HorizontalLayout {
+            height: 38px;
+            padding-left: 8px;
+            padding-right: 8px;
+            padding-bottom: 8px;
+            spacing: 2px;
+            IconPress { name: "Back"; draws: Drawn.back; enabled: back; clicked => { stop-typing(); wrong = ""; WebAct.back(); } }
+            IconPress { name: "Forward"; draws: Drawn.forward; enabled: forward; clicked => { stop-typing(); wrong = ""; WebAct.forward(); } }
+            IconPress { name: loading ? "Stop loading" : "Load again"; draws: loading ? Drawn.close : Drawn.again; enabled: open; clicked => { stop-typing(); wrong = ""; WebAct.again(); } }
+            address := Field {
+                name: "Address";
+                text <=> typed;
+                horizontal-stretch: 1;
+                edited => { root.typing = true; wrong = ""; }
+                accepted(t) => { root.typing = false; WebAct.go(t); }
+                escaped => { root.typing = false; wrong = ""; WebAct.forget(); }
+            }
+            IconPress { name: "Open in your browser"; draws: Drawn.outside; enabled: open; clicked => { WebAct.outside(); } }
+        }
+        if wrong != "": HorizontalLayout {
+            height: 26px;
+            padding-left: 10px;
+            padding-right: 10px;
+            Text { text: wrong; color: Look.ink; overflow: elide; }
+        }
+        area := Rectangle {
+            vertical-stretch: 1;
+            if !open || trouble != "": VerticalLayout {
+                alignment: center;
+                padding: 24px;
+                Text {
+                    text: trouble != "" ? trouble : wrong != "" ? "" : "Type an address, such as localhost:3000.";
+                    color: Look.faint;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}

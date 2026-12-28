@@ -15,6 +15,7 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 
 | Part | What it does | How it is checked |
 | --- | --- | --- |
+| `crates/browser` | Shows web pages in the window on Windows. Claude is given no way to reach it | Tests of which addresses can be opened, and the run through the real window |
 | `crates/core` | Makes every decision that lets Claude act | Proven in Lean for every possible sequence of events |
 | `crates/harness` | Starts `claude`, reads its messages, finds and checks programs and folders | Tests against a misbehaving stand-in and the real `claude`, on Windows and Linux |
 | `crates/engine` | The background process: runs several sessions at once, outlives the window, hosts the chat history and the shared notes, keeps the activity record | Tests with several windows, killed processes and a misbehaving `claude`, on Windows and Linux |
@@ -48,6 +49,8 @@ The page with changes lists what Claude's own editing tools changed in a chat. W
 The folder at the top right opens a panel with the files of the chat's folder. A file opens in it to be read or edited. What you type is saved by itself, but never over a change that Claude or another program made meanwhile: then you choose which version stays. The panel only shows the settings that decide what `claude` starts by itself, and does not follow links. Claude is not told what you look at there.
 
 Next to it, or with Ctrl+`, the panel opens a terminal: your own shell in the chat's folder, PowerShell on Windows. It is yours alone: Proven gives Claude no way to see it or type in it. What you type there is not asked about or checked. "Stop everything" stops Claude and leaves your terminal alone. Closing the window ends it.
+
+The panel also has a browser on Windows (Ctrl+Shift+B), for a server you run on your computer or any page on the web. It uses WebView2, which is part of Windows, and keeps its cookies apart from those of your own browser. Only http and https addresses can be opened. Proven gives Claude no way to see the page or use it, and gives the page no connection to Proven.
 
 Files that you add to a message are read by `claude` itself, wherever they are, because you named them. Pictures that you paste are kept in the app's own folder until you delete the chat.
 

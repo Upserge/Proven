@@ -1556,6 +1556,18 @@ fn chats_of_all_projects_write_to_each_other() {
     let seen = list(&mut w, far);
     assert_eq!(seen.matches(", (its title may be from the web), started by chat 1").count(), 2, "{seen}");
     assert!(!list(&mut w, main).contains("may be from the web"), "its own");
+    // Nor for a chat that nothing has happened in yet.
+    let start = Request::Start {
+        folder: elsewhere,
+        chat: None,
+        model: None,
+        effort: None,
+        mode: Mode::Ask,
+        main: true,
+    };
+    let Ok(Reply::Started { thread: new, .. }) = w.ask(start) else { panic!("not started") };
+    let seen = list(&mut w, new);
+    assert_eq!(seen.matches(", (its title may be from the web), started by chat 1").count(), 2, "{seen}");
 
     // The mark crosses to the other project, and stays there.
     w.turn(a, "fetch");

@@ -87,6 +87,8 @@ pub struct Report {
     title: String,
     /// One for each turn, the oldest first.
     texts: Vec<String>,
+    /// Older ones are left out.
+    cut: bool,
 }
 
 impl Report {
@@ -96,11 +98,13 @@ impl Report {
         let long = |all: &[String]| all.iter().map(|t| t.chars().count()).sum::<usize>() > LONGEST;
         while self.texts.len() > 1 && long(&self.texts) {
             self.texts.remove(0);
+            self.cut = true;
         }
     }
 
     fn text(&self) -> String {
-        self.texts.join("\n\n(Then, in a later turn:)\n\n")
+        let first = if self.cut { "(Earlier replies are left out because they are long.)\n\n" } else { "" };
+        format!("{first}{}", self.texts.join("\n\n(Then, in a later turn:)\n\n"))
     }
 }
 
@@ -203,7 +207,7 @@ impl All {
         let text = short(text, LONGEST);
         let (folder, title) = (t.folder.clone(), t.title.clone());
         // An earlier one may still wait, and can say more about the task than this one.
-        let new = || Report { folder: folder.clone(), main, from, title, texts: vec![] };
+        let new = || Report { folder: folder.clone(), main, from, title, texts: vec![], cut: false };
         self.reports.entry(chat).or_insert_with(new).add(vec![text]);
         if self.send_reports(&folder, notes) {
             return;
@@ -406,8 +410,9 @@ impl Engine {
         // A title that Claude wrote after it read the web would reach this chat without a mark.
         let writers = open.iter().filter_map(|o| o.2).chain([me.member.id]).collect();
         let marked = self.notes.marked(writers)?;
-        let hidden =
-            |by: Option<u64>| !marked.contains(&me.member.id) && by.is_some_and(|w| marked.contains(&w));
+        // What is not known counts as marked for the writer, and as not marked for this chat.
+        let clean = marked.get(&me.member.id) != Some(&true);
+        let hidden = |by: Option<u64>| clean && by.is_some_and(|w| marked.get(&w) != Some(&false));
         let mut lines = vec![];
         for (chat, title, by, rest) in &open {
             let title = if hidden(*by) { "(its title may be from the web)".into() } else { quoted(title) };
@@ -483,6 +488,7 @@ impl Engine {
             // The main chat has just ended.
             let mut r = r;
             if let Some(newer) = all.reports.remove(&chat) {
+                r.cut |= newer.cut;
                 r.add(newer.texts);
             }
             all.reports.insert(chat, r);

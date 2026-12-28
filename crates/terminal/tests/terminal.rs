@@ -61,7 +61,8 @@ fn what_runs_in_it_ends_with_it() {
     enter(
         &t,
         "while true; do echo x >> beat; sleep 0.1; done",
-        "powershell -NoProfile -Command \"while ($true) { Add-Content beat x; Start-Sleep -Milliseconds 100 }\"",
+        // In single quotes, or the shell around it fills in what $true is.
+        "powershell -NoProfile -Command 'while ($true) { Add-Content beat x; Start-Sleep -Milliseconds 100 }'",
     );
     let long = || std::fs::metadata(f.join("beat")).map_or(0, |m| m.len());
     let end = Instant::now() + Duration::from_secs(60);

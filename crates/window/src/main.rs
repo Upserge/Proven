@@ -205,16 +205,6 @@ struct Web {
     at: Cell<(f32, f32, f32, f32, bool)>,
 }
 
-#[cfg(windows)]
-fn note(what: &str) {
-    use std::io::Write;
-    let f = proven_link::home()
-        .map(|h| std::fs::OpenOptions::new().append(true).create(true).open(h.join("web.log")));
-    if let Some(Ok(mut f)) = f {
-        let _ = writeln!(f, "{:?} {what}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default());
-    }
-}
-
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -639,9 +629,6 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         }
         #[cfg(windows)]
         if let Some(page) = a.web.page.borrow().as_ref() {
-            if !matches!(e, WindowEvent::CursorMoved { .. } | WindowEvent::RedrawRequested) {
-                note(&format!("{e:?} keys={} {}", page.has_keys(), page.who()));
-            }
             match e {
                 // A page keeps the keys until the window asks for them.
                 WindowEvent::MouseInput { .. } => {
@@ -1003,7 +990,6 @@ impl App {
     #[cfg(windows)]
     fn web_told(self: &Rc<Self>, told: &proven_browser::Told) {
         use proven_browser::Told;
-        note(&format!("{told:?} {:?}", self.web.page.borrow().as_ref().map(|p| (p.has_keys(), p.who()))));
         let Some(w) = self.window.upgrade() else { return };
         let leave = || {
             self.web.page.borrow().iter().for_each(proven_browser::Page::leave);

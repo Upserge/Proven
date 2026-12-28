@@ -167,7 +167,7 @@ try {
   # The keys are for the page, also after another program was in front, until the person presses something else.
   $other = Start-Process notepad -PassThru; Start-Sleep 3; $other.Refresh()
   [W]::MoveWindow($other.MainWindowHandle, 0, 0, 300, 200, $true) | Out-Null
-  [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep 1
+  "back: $([W]::SetForegroundWindow($h)) $(Get-Date -Format o) h=$h"; Start-Sleep 1
   Keys 'a'; Colour '993366'
   [W]::SetForegroundWindow($other.MainWindowHandle) | Out-Null; Start-Sleep 1
   Click 'Message'; Start-Sleep 1; Keys 'typed after another program'; Find 'Send' | Out-Null; Shot '33-after-other'; Keys '^a{DEL}'

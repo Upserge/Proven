@@ -16,6 +16,9 @@ jobs:
       - shell: pwsh
         run: crates/window/tests/use.ps1 -Programs target/debug
       - if: always()
+        shell: pwsh
+        run: Get-Content (Get-ChildItem $env:RUNNER_TEMP -Recurse -Force -Filter web.log).FullName -Tail 250
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: shots

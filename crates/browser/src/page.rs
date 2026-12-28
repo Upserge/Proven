@@ -190,6 +190,14 @@ impl Page {
         self.inner.borrow().keys.get()
     }
 
+    /// For a while: who has the keys.
+    pub fn who(&self) -> String {
+        // SAFETY: only asks.
+        unsafe {
+            format!("window={:?} front={:?} focus={:?}", self.window, GetForegroundWindow(), GetFocus())
+        }
+    }
+
     /// The same, and the window is in front of other programs.
     pub fn in_use(&self) -> bool {
         // SAFETY: only asks.

@@ -371,7 +371,8 @@ fn a_chat_within_claudes_own_folder_cannot_change_it_but_a_copy_of_a_project_can
     for (folder, may) in [("hooks", false), ("worktrees/x", true)] {
         let mut b = Browse::new(t.root.join(".claude").join(folder).to_str().unwrap());
         b.show("a");
-        b.done(work(b.out.remove(0)));
+        let done = work(b.out.remove(0));
+        b.done(done);
         assert_eq!(b.file.unwrap().may_edit, may, "{folder}");
     }
 }

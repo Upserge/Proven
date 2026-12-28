@@ -94,6 +94,7 @@ fn words<'a>(input: &'a Value, name: &str, most: usize) -> Result<&'a str, Strin
 
 /// A main chat that is asking for something.
 struct Main {
+    thread: u64,
     folder: String,
     chat: u64,
     member: Chat,
@@ -120,7 +121,7 @@ impl All {
         let t = self.running(thread)?;
         match (t.team, t.chat, t.member) {
             (Team::Main, Some(chat), Some(member)) => {
-                Ok(Main { folder: t.folder.clone(), chat, member, how: (t.model.clone(), t.effort) })
+                Ok(Main { thread, folder: t.folder.clone(), chat, member, how: (t.model.clone(), t.effort) })
             }
             _ => Err("Only the main chat of a project can do this.".into()),
         }
@@ -218,11 +219,7 @@ impl Engine {
         else {
             return Err("The chat could not be started.".into());
         };
-        // Its main chat may have ended meanwhile.
-        let still = self.lock().main(thread).map(drop);
-        let sent = still
-            .and_then(|()| self.introduce(&main, new))
-            .and_then(|pass| self.pass_on(new, one, pass, &main, task));
+        let sent = self.introduce(&main, new).and_then(|pass| self.pass_on(new, one, pass, &main, task));
         if let Err(e) = sent {
             self.give_up(new);
             return Err(format!("The chat could not be started: {e}"));
@@ -263,9 +260,8 @@ impl Engine {
         let share = all.running(thread)?.session.share_mode().ok_or(GONE)?;
         let to = match running {
             Some(to) => {
-                let follows = all.running(to)?.session.follow(share);
                 drop(all);
-                follows.then_some(to).ok_or(GONE)?
+                to
             }
             None => {
                 drop(all);
@@ -345,6 +341,11 @@ impl Engine {
         let text = reveal(text);
         let words = letter(main.chat, &title.unwrap_or_default(), &text);
         let mut all = self.lock();
+        // Asked only now, because the main chat can have ended or got a stricter mode in the meantime.
+        let share = all.running(main.thread)?.session.share_mode().ok_or(GONE)?;
+        if let Some(mode) = all.running(to)?.session.follow(share).map_err(|_| GONE)? {
+            all.keep_mode(to, crate::engine::shown_mode(mode));
+        }
         let given = self.give(&mut all, to, one, pass, &words, FROM_MAIN);
         given.then(|| all.emit(to, Event::Passed { from: main.chat, text })).ok_or_else(|| GONE.into())
     }

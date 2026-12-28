@@ -160,7 +160,8 @@ fn main() {
                     "mode" => {
                         rest.clone_into(&mut mode);
                         in_mode(&mode);
-                        say("mode");
+                        // Not the same word, because another chat can receive it.
+                        say("switched");
                     }
                     "fail" => {
                         eprint!("bad\u{1b}[2J\n\nlast");

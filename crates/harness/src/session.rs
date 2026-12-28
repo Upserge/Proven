@@ -224,6 +224,10 @@ pub enum Update {
     },
 }
 
+/// The program has ended or is closing.
+#[derive(Debug)]
+pub struct Late;
+
 struct Card {
     id: u64,
     request: String,
@@ -322,16 +326,23 @@ impl State {
     }
 
     /// A chat that may do this much writes to this one, which may then do no more than that.
-    fn follow(&mut self, permit: SharePermit) -> bool {
-        let modes::Action::Share(own) = self.decide_mode(modes::Event::StartsChat) else { return false };
-        if own.mode() == permit.mode() {
-            return true;
+    fn follow(&mut self, permit: SharePermit) -> Result<Option<Mode>, Late> {
+        let modes::Action::Share(own) = self.decide_mode(modes::Event::StartsChat) else { return Err(Late) };
+        let now = own.mode();
+        // It can be in a stricter mode than the chosen one by its own doing, such as to write a plan. So
+        // nothing is sent unless less is allowed from now on.
+        if First::shared(own, Some(permit.mode())).is_some_and(|f| f.mode() == now) {
+            return Ok(None);
         }
         self.changes += 1;
         let change = self.changes;
-        match self.decide_mode(modes::Event::StartedBy { permit, last: Some(own.mode()), change }) {
-            modes::Action::Use(permit) => self.send(&protocol::set_mode(permit, &format!("{MODE}{change}"))),
-            _ => false,
+        match self.decide_mode(modes::Event::StartedBy { permit, last: Some(now), change }) {
+            modes::Action::Use(permit) => {
+                let mode = permit.mode();
+                let sent = self.send(&protocol::set_mode(permit, &format!("{MODE}{change}")));
+                sent.then_some(Some(mode)).ok_or(Late)
+            }
+            _ => Err(Late),
         }
     }
 
@@ -731,8 +742,8 @@ impl Session {
     }
 
     /// Before a message from another chat, which gave `permit`: from here on this one does no more without
-    /// asking than that one. Returns false if it is too late.
-    pub fn follow(&self, permit: SharePermit) -> bool {
+    /// asking than that one. Returns the new mode if it had to change.
+    pub fn follow(&self, permit: SharePermit) -> Result<Option<Mode>, Late> {
         lock(&self.shared.state).follow(permit)
     }
 

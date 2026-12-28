@@ -700,8 +700,12 @@ impl History {
                 let length = part.chars().count();
                 if size + length > RECOVER {
                     let skip = length - (RECOVER - size);
-                    // Without its beginning, nobody could tell who wrote it.
-                    if e.kind != Kind::Passed {
+                    if e.kind == Kind::Passed {
+                        // Whole lines from the beginning, because that says who wrote it.
+                        let start: String = part.chars().take(RECOVER - size).collect();
+                        let lines = start.rsplit_once('\n').map_or("", |(lines, _)| lines);
+                        parts.push(format!("{lines}\n(The rest of it is left out.)\n\n"));
+                    } else {
                         parts.push(part.chars().skip(skip).collect());
                     }
                     parts.push("(The beginning is left out because it is long.)\n\n".to_owned());

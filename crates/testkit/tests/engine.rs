@@ -1583,6 +1583,13 @@ fn a_chat_goes_on_with_no_more_than_the_person_chose_for_it() {
     assert_eq!(mode(&mut w, c), Some(Mode::Plan));
     w.ask(Request::SetMode { thread: main, mode: Mode::Edits }).unwrap();
     w.event(main, "mode", |e| matches!(e, Event::Mode { mode: Mode::Edits }).then_some(()));
+    call(&mut w, main, "message_chat", tell.clone());
+    passed(&mut w, main);
+    assert_eq!(mode(&mut w, c), Some(Mode::Plan));
+    // Nor out of a plan that Claude began by itself.
+    w.ask(Request::SetMode { thread: c, mode: Mode::Ask }).unwrap();
+    w.turn(c, "mode plan");
+    passed(&mut w, main);
     call(&mut w, main, "message_chat", tell);
     passed(&mut w, main);
     assert_eq!(mode(&mut w, c), Some(Mode::Plan));
@@ -1593,6 +1600,10 @@ fn a_chat_goes_on_with_no_more_than_the_person_chose_for_it() {
     call(&mut w, main, "message_chat", serde_json::json!({"chat":chat,"message":"args"}));
     let args = passed(&mut w, main).1;
     assert!(args.contains("--permission-mode=default"), "{args}");
+    // If the main chat was quicker, the running chat changes.
+    let d = w.thread_of(chat);
+    w.ask(Request::KeepMode { chat, mode: Mode::Plan }).unwrap();
+    w.event(d, "mode", |e| matches!(e, Event::Mode { mode: Mode::Plan }).then_some(()));
 }
 
 #[test]

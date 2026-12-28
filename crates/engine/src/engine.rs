@@ -506,8 +506,15 @@ impl Engine {
             }
             Request::SetMode { thread, mode } => self.set_mode(thread, mode).and(done),
             Request::KeepMode { chat, mode } => {
-                let kept = move |h: &mut proven_history::History| h.keep_mode(ChatId(chat), mode as u8);
-                self.history.ask(kept).and(done)
+                let all = self.lock();
+                let runs = |(_, t): &(&u64, &Thread)| t.chat == Some(chat) && !t.ending;
+                let thread = all.threads.iter().find(runs).map(|(n, _)| *n);
+                if thread.is_none() {
+                    self.history.keep_mode(chat, mode as u8);
+                }
+                drop(all);
+                // Its main chat was faster.
+                thread.map_or(Ok(()), |t| self.set_mode(t, mode)).and(done)
             }
             Request::Say { thread, text } => self.say(thread, text).and(done),
             Request::Allow { thread, card, then } => self.answer(thread, card, Ok(then)).and(done),
@@ -1006,6 +1013,8 @@ impl Engine {
             return false;
         }
         (t.working, t.used) = (true, true);
+        // One turn can answer both.
+        t.hush = t.hush.filter(|h| *h != Hush::Retold);
         t.unread += 1;
         if let (Some(n), Some(chat)) = (update, t.member) {
             // Only the numbers, so that a note the person deletes is not kept here.
@@ -1294,7 +1303,7 @@ impl All {
     }
 
     /// Keeps what the person chose for this chat, for when another chat starts it again.
-    fn keep_mode(&self, thread: u64, mode: Mode) {
+    pub fn keep_mode(&self, thread: u64, mode: Mode) {
         if let Some(chat) = self.threads.get(&thread).and_then(|t| t.chat) {
             self.history.keep_mode(chat, mode as u8);
         }
@@ -1406,7 +1415,7 @@ fn shown_team(t: proven_history::Team) -> Team {
     }
 }
 
-fn shown_mode(m: modes::Mode) -> Mode {
+pub fn shown_mode(m: modes::Mode) -> Mode {
     match m {
         modes::Mode::Plan => Mode::Plan,
         modes::Mode::Ask => Mode::Ask,

@@ -159,8 +159,10 @@ export component SharedNotes inherits Rectangle {
                         of: waiting.id;
                         text: replaces;
                     }
-                    HorizontalLayout {
+                    // On a narrow window they go below each other, so that each can be reached.
+                    FlexboxLayout {
                         spacing: 8px;
+                        alignment: LayoutAlignment.end;
                         Unread { visible: !asked.read; }
                         if waiting-count > 1: Press { text: "Later"; quiet: true; clicked => { root.later(waiting.id); } }
                         Press { text: "Delete"; enabled: connected; clicked => { root.ask-remove(waiting.id); } }

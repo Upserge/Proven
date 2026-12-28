@@ -397,7 +397,7 @@ export component Main inherits Window {
                         height: 34px;
                         padding-left: 8px;
                         Text { text: "Proven"; font-size: Look.main; font-weight: 600; color: Look.ink; vertical-alignment: center; horizontal-stretch: 1; }
-                        IconPress { name: "Hide sidebar"; draws: Drawn.side; clicked => { root.set-narrow(true); } }
+                        IconPress { name: "Hide sidebar"; draws: Drawn.side; clicked => { root.set-narrow(true); to-box(); } }
                     }
                     Rectangle { height: 4px; }
                     LinePress { text: "New chat"; draws: Drawn.plus; hint: "Ctrl+N"; on: choosing && !project && !covered; clicked => { begin(false); } }
@@ -520,7 +520,7 @@ export component Main inherits Window {
                     padding: 8px;
                     height: 46px;
                     spacing: 8px;
-                    if narrow: IconPress { name: "Show sidebar"; draws: Drawn.side; clicked => { root.set-narrow(false); } }
+                    if narrow: IconPress { name: "Show sidebar"; draws: Drawn.side; clicked => { root.set-narrow(false); to-box(); } }
                     if narrow: IconPress { name: "New chat"; draws: Drawn.plus; clicked => { begin(false); } }
                     if narrow: IconPress { name: "New project"; draws: Drawn.project; clicked => { begin(true); } }
                     if narrow && active && !stopped: LinePress { height: 30px; max-width: self.preferred-width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
@@ -570,7 +570,7 @@ export component Main inherits Window {
                     }
                     if covered: HorizontalLayout { padding-left: 8px; Text { text: setting ? "Settings" : page == "changes" ? "Changes" : heading; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; } }
                     Rectangle { horizontal-stretch: 1; min-width: 0px; }
-                    Text { text: (covered && page != "changes") || (talking && working) ? "" : status; color: Look.faint; font-size: Look.small; vertical-alignment: center; }
+                    Text { text: (covered && page != "changes") || (talking && working && connected) ? "" : status; color: Look.faint; font-size: Look.small; vertical-alignment: center; }
                     if (changed-files.length > 0 || earlier) && !asking && !covered: LinePress {
                         height: 30px;
                         width: self.preferred-width;
@@ -651,14 +651,15 @@ export component Main inherits Window {
                                     vertical-stretch: 0;
                                     max-height: self.preferred-height;
                                     spacing: 8px;
+                                    // What is chosen is not in the list: a change to it would make new buttons, without the keyboard.
                                     for g[i] in [
-                                        { name: "Appearance", choices: ["System", "Light", "Dark"], now: appearance },
-                                        { name: "Steps", choices: ["Summary", "Everything", "File changes"], now: root.view },
+                                        { name: "Appearance", choices: ["System", "Light", "Dark"] },
+                                        { name: "Steps", choices: ["Summary", "Everything", "File changes"] },
                                     ]: HorizontalLayout {
                                         height: 32px;
                                         spacing: 4px;
                                         Text { text: g.name; color: Look.ink; vertical-alignment: center; horizontal-stretch: 1; }
-                                        for c[n] in g.choices: LinePress { max-width: self.preferred-width; text: c; name: g.name + ": " + c; on: g.now == n; clicked => { if (i == 0) { root.set-appearance(n); } else { root.set-view(n); } } }
+                                        for c[n] in g.choices: LinePress { max-width: self.preferred-width; text: c; name: g.name + ": " + c; on: (i == 0 ? appearance : root.view) == n; clicked => { if (i == 0) { root.set-appearance(n); } else { root.set-view(n); } } }
                                     }
                                     Switch { text: "Notifications"; on: !quiet; clicked => { root.set-quiet(!quiet); } }
                                     Text { text: "Theme"; color: Look.ink; height: 32px; vertical-alignment: center; }

@@ -1410,11 +1410,13 @@ fn rows(i: usize, item: &Item, other: &Other, view: View, folder: &str) -> Vec<R
         {
             vec![]
         }
-        Item::Tool { tool, details, allowed, done, change, open, .. } => {
+        Item::Tool { call, tool, details, allowed, done, change, open } => {
             let outcome = match (allowed, done) {
                 (Some(false), _) => "You said no",
                 (Some(true), None) => "You allowed it",
-                (None, None) => "",
+                // The history does not say how it went.
+                (None, None) if call.is_empty() => "",
+                (None, None) => "Not finished",
                 (_, Some((true, _))) => "",
                 (_, Some((false, _))) => "Failed",
             };

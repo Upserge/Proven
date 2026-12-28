@@ -61,7 +61,9 @@ export component Files inherits Rectangle {
     changed folder => { find.text = ""; }
     public function to-top() { view.content-y = 0; view.content-x = 0; box.set-selection-offsets(0, 0); }
 
+    // Both stay, so that the list is where it was when the person comes back to it.
     VerticalLayout {
+        visible: !reading;
         x: 0;
         y: 0;
         width: root.width;
@@ -69,76 +71,78 @@ export component Files inherits Rectangle {
         padding: 8px;
         padding-top: 0px;
         spacing: 6px;
-        // Both stay, so that the list is where it was when the person comes back to it.
-        VerticalLayout {
-            visible: !reading;
-            max-height: reading ? 0px : 100000px;
-            vertical-stretch: reading ? 0 : 1;
-            spacing: 6px;
-            find := Field {
-                visible: !reading;
-                height: reading ? 0px : 32px;
-                name: "Find a file";
-                edited(t) => { list.content-y = 0; FileAct.search(t); }
-                accepted(t) => { if (t != "" && lines.length > 0 && !lines[0].folder && !lines[0].link) { FileAct.show(lines[0].path); } }
-                escaped => { self.text = ""; FileAct.search(""); }
-            }
-            if !reading && loading: Skeleton { horizontal-stretch: 1; width: root.width - 16px; padding-left: 8px; }
-            if !reading && !loading && nothing != "": Text { text: nothing; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
-            list := ListView {
-                visible: !reading && !loading;
-                vertical-stretch: 1;
-                min-height: 0px;
-                for f in lines: Rectangle {
-                    height: f.place == "" ? 28px : 44px;
-                    border-radius: 6px;
-                    background: area.has-hover || more.over || offered == f.path ? Look.hover : transparent;
-                    accessible-role: button;
-                    accessible-label: (f.folder ? "Folder: " : "") + f.path + (f.unsaved ? ", not saved" : "");
-                    accessible-enabled: !f.link;
-                    accessible-expandable: f.folder;
-                    accessible-expanded: f.open;
-                    accessible-action-default => { press(); }
-                    function press() { if (f.folder) { FileAct.toggle(f.path); } else if (!f.link) { FileAct.show(f.path); } }
-                    area := TouchArea {
-                        clicked => { press(); }
-                        pointer-event(e) => {
-                            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
-                                root.offer(f, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                            }
+        find := Field {
+            height: 32px;
+            name: "Find a file";
+            edited(t) => { list.content-y = 0; FileAct.search(t); }
+            accepted(t) => { if (t != "" && lines.length > 0 && !lines[0].folder && !lines[0].link) { FileAct.show(lines[0].path); } }
+            escaped => { self.text = ""; FileAct.search(""); }
+        }
+        if loading: Skeleton { horizontal-stretch: 1; width: root.width - 16px; padding-left: 8px; }
+        if !loading && nothing != "": Text { text: nothing; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+        list := ListView {
+            visible: !loading;
+            vertical-stretch: 1;
+            min-height: 0px;
+            for f in lines: Rectangle {
+                height: f.place == "" ? 28px : 44px;
+                border-radius: 6px;
+                background: area.has-hover || more.over || offered == f.path ? Look.hover : transparent;
+                accessible-role: button;
+                accessible-label: (f.folder ? "Folder: " : "") + f.path + (f.unsaved ? ", not saved" : "");
+                accessible-enabled: !f.link;
+                accessible-expandable: f.folder;
+                accessible-expanded: f.open;
+                accessible-action-default => { press(); }
+                function press() { if (f.folder) { FileAct.toggle(f.path); } else if (!f.link) { FileAct.show(f.path); } }
+                area := TouchArea {
+                    clicked => { press(); }
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                            root.offer(f, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         }
                     }
-                    HorizontalLayout {
-                        padding-left: 6px + f.depth * 16px;
-                        padding-right: more.visible ? 34px : 8px;
-                        spacing: 6px;
-                        opacity: f.link ? 0.6 : 1;
-                        VerticalLayout {
-                            alignment: center;
-                            width: 14px;
-                            if f.folder: Icon { size: 14px; draws: f.open ? Drawn.down : Drawn.right; }
-                        }
-                        VerticalLayout { alignment: center; Icon { size: 16px; draws: f.folder ? Drawn.folder : Drawn.file; } }
-                        VerticalLayout {
-                            alignment: center;
-                            horizontal-stretch: 1;
-                            Text { accessible-role: none; text: f.name; font-size: Look.main; color: Look.ink; overflow: elide; }
-                            if f.place != "": Text { accessible-role: none; text: f.place; font-size: Look.small; color: Look.faint; overflow: elide; }
-                        }
-                        if f.unsaved && !more.visible: Text { accessible-role: none; text: "Not saved"; font-size: Look.small; color: Look.accent; vertical-alignment: center; }
+                }
+                HorizontalLayout {
+                    padding-left: 6px + f.depth * 16px;
+                    padding-right: more.visible ? 34px : 8px;
+                    spacing: 6px;
+                    opacity: f.link ? 0.6 : 1;
+                    VerticalLayout {
+                        alignment: center;
+                        width: 14px;
+                        if f.folder: Icon { size: 14px; draws: f.open ? Drawn.down : Drawn.right; }
                     }
-                    more := IconPress {
-                        x: parent.width - self.width - 2px;
-                        y: (parent.height - self.height) / 2;
-                        size: 26px;
-                        visible: area.has-hover || self.over || offered == f.path;
-                        name: "More for " + f.name;
-                        draws: Drawn.dots;
-                        clicked => { root.offer(f, self.absolute-position.x, self.absolute-position.y + 28px); }
+                    VerticalLayout { alignment: center; Icon { size: 16px; draws: f.folder ? Drawn.folder : Drawn.file; } }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { accessible-role: none; text: f.name; font-size: Look.main; color: Look.ink; overflow: elide; }
+                        if f.place != "": Text { accessible-role: none; text: f.place; font-size: Look.small; color: Look.faint; overflow: elide; }
                     }
+                    if f.unsaved && !more.visible: Text { accessible-role: none; text: "Not saved"; font-size: Look.small; color: Look.accent; vertical-alignment: center; }
+                }
+                more := IconPress {
+                    x: parent.width - self.width - 2px;
+                    y: (parent.height - self.height) / 2;
+                    size: 26px;
+                    visible: area.has-hover || self.over || offered == f.path;
+                    name: "More for " + f.name;
+                    draws: Drawn.dots;
+                    clicked => { root.offer(f, self.absolute-position.x, self.absolute-position.y + 28px); }
                 }
             }
         }
+    }
+    VerticalLayout {
+        visible: reading;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        padding: 8px;
+        padding-top: 0px;
+        spacing: 6px;
         if reading: HorizontalLayout {
             height: 32px;
             spacing: 4px;
@@ -171,9 +175,7 @@ export component Files inherits Rectangle {
             }
         }
         Rectangle {
-            visible: reading;
-            max-height: reading ? 100000px : 0px;
-            vertical-stretch: reading ? 1 : 0;
+            vertical-stretch: 1;
             preferred-height: 0px;
             min-height: 0px;
             border-radius: 10px;
@@ -217,8 +219,8 @@ export component Files inherits Rectangle {
                 box := TextInput {
                     x: 0;
                     y: 7px;
-                    width: parent.width;
-                    height: parent.height - 7px;
+                    width: view.content-width;
+                    height: view.content-height - 7px;
                     single-line: false;
                     wrap: no-wrap;
                     read-only: !file.may-edit;

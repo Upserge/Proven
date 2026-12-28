@@ -76,7 +76,8 @@ export component Main inherits Window {
     out property <string> dock;
     property <bool> docked: dock != "" && !covered;
     property <length> dock-wanted: 400px;
-    // Without room for two chats and the panel, it stands where the other chat was.
+    // Without room for two chats and the panel, it stands where the other chat was. The one that was asked for
+    // last stays: the panel makes room for a second chat.
     property <bool> crowded: split && docked && root.width - side - 761px < 300px;
     property <length> dock-room: docked ? max(300px, min(dock-wanted, root.width - side - (split && !crowded ? 761px : 380px))) : 0px;
     in property <[FileLine]> files;
@@ -266,7 +267,7 @@ export component Main inherits Window {
         menu = m;
     }
     function open-chat(id: string) { renamed = ""; page = ""; root.pick(id); to-box(); }
-    function beside(id: string) { renamed = ""; page = ""; root.open-beside(id); to-box(); }
+    function beside(id: string) { renamed = ""; page = ""; root.open-beside(id); if (crowded) { dock = ""; root.docks(); } to-box(); }
     function leave() { renamed = ""; root.close-pane(); to-box(); }
     function begin(main: bool) {
         renamed = "";
@@ -541,7 +542,9 @@ export component Main inherits Window {
                     }
                     if !covered && split && (!crowded || at == 1): PaneHead {
                         // As wide as what is below it. The left one gets what the presses before it leave.
-                        width: crowded ? self.preferred-width : room - left-room - 9px - (docked ? 0px : 38px);
+                        property <length> below: room - left-room - 9px - (docked ? 0px : 38px);
+                        min-width: crowded ? 0px : below;
+                        max-width: crowded ? 100000px : below;
                         which: 1;
                         active: at == 1;
                         split: true;

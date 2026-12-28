@@ -107,6 +107,21 @@ try {
   Click 'Close'
   Click 'Message'; Keys 'Another long one{ENTER}'; Start-Sleep 2
 
+  # The files of the folder: one is found, edited and saved, and a change by another program is not lost.
+  Click 'Files'
+  Click 'Folder: docs'; Find 'docs/report.md' | Out-Null; Shot '28-files'
+  Click 'Find a file'; Keys 'repo'; Click 'docs/report.md'
+  Click 'Text of report.md'; Keys '^{END}'; Keys 'typed here'
+  foreach ($i in 1..40) { if ((Get-Content "$project\docs\report.md" -Raw) -eq "words`r`ntyped here") { break }; Start-Sleep -Milliseconds 250 }
+  if ((Get-Content "$project\docs\report.md" -Raw) -ne "words`r`ntyped here") { throw 'The edit is not saved as it should be' }
+  'from elsewhere' | Set-Content "$project\docs\report.md"; Keys ' and more'
+  Find 'This file was changed by something else*' | Out-Null; Shot '29-changed-elsewhere'
+  if ((Get-Content "$project\docs\report.md") -ne 'from elsewhere') { throw 'The other version is lost' }
+  Click 'Discard my edits'
+  Click 'More for report.md'; Click 'Add to message'
+  Find 'File: report.md' | Out-Null; Click 'Remove report.md'
+  Click 'Close the panel'
+
   # The chat outlives the window.
   $p.Refresh()
   "Memory of the window: $([math]::Round($p.PrivateMemorySize64 / 1MB, 1)) MB"

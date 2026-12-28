@@ -390,6 +390,8 @@ export component Reader inherits Rectangle {
 
 export component Unread inherits Text {
     text: "Scroll to the end to read all of it.";
+    // So that the presses next to it stay in view in a narrow chat.
+    wrap: word-wrap;
     color: Look.faint;
     font-size: Look.small;
     vertical-alignment: center;

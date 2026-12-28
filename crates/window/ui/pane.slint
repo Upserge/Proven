@@ -1,0 +1,545 @@
+import { ListView } from "std-widgets.slint";
+import { Look, Press, Panel, Reader, Unread, Field, Icon, IconPress, LinePress, Drawn, Ring, Used } from "parts.slint";
+import { Row, RowView } from "rows.slint";
+
+// Everything that the window shows about one chat.
+export struct Pane {
+    // Which chat this is.
+    chat: string,
+    heading: string,
+    status: string,
+    working: bool,
+    running: bool,
+    // The chat has not begun, so its folder can be chosen.
+    choosing: bool,
+    // It is the main chat of a project, and what that means in its mode.
+    project: bool,
+    project-hint: string,
+    // The chat that started this one, or nothing.
+    main-chat: string,
+    main-title: string,
+    folder: string,
+    folder-name: string,
+    // Files that go with the next message.
+    files: [string],
+    model-name: string,
+    may-model: bool,
+    may-effort: bool,
+    // How full the conversation is, and how much of the plan is used. Empty if nobody knows.
+    usage: [Used],
+    mode-name: string,
+    may-mode: bool,
+    asking: bool,
+    ask-folder: string,
+    ask-program: string,
+    // Which question this is.
+    ask: string,
+    findings: string,
+    findings-count: int,
+    may-trust: bool,
+    cards: int,
+    card: string,
+    card-tool: string,
+    card-details: string,
+    // It is a plan that Claude wants to begin with.
+    card-plan: bool,
+    may-allow: bool,
+    // The chat is in the history. Deleting it is asked about first.
+    saved: bool,
+    pinned: bool,
+    archived: bool,
+    can-delete: bool,
+    has-notes: bool,
+    chat-notes-waiting: int,
+    // What Claude changed in the files of this chat.
+    changed: bool,
+    changed-lines: string,
+    earlier: bool,
+}
+
+// What is pressed in a chat. It is about the chat that the person used last, so a press in the other one
+// says "turn" first.
+export global Act {
+    callback turn(int);
+    callback send(string) -> bool;
+    callback typed(string);
+    // Takes files or a picture from the clipboard. False if it has only text.
+    callback paste() -> bool;
+    callback at-cursor(string, int);
+    callback pick-name(int);
+    callback add-files();
+    callback remove-file(int);
+    callback interrupt();
+    callback trust();
+    callback do-not-trust();
+    callback answer(string, bool);
+    // Whether files may be changed without asking.
+    callback begin-plan(string, bool);
+    callback open-tool(int);
+    callback ask-link(string);
+    callback rename(string);
+    // The person moved the conversation in this pane, and whether its end is in view now.
+    callback scrolled(int, bool);
+    // It has more or less room now.
+    callback resized(int);
+}
+
+// One chat: the conversation, what waits for the person, and the message box.
+export component ChatPane inherits Rectangle {
+    // 0 on the left, 1 on the right.
+    in property <int> which;
+    // The person used this one last.
+    in property <bool> active;
+    in property <Pane> p;
+    in property <[Row]> rows;
+    in-out property <string> draft;
+    // Something else is where the chat would be.
+    in property <bool> covered;
+    // Something is in front of the window.
+    in property <bool> blocked;
+    in property <bool> connected;
+    in property <bool> may-add;
+    // What the page of a new chat says.
+    in property <string> greeting;
+    // Files that fit what follows the last "@". They can hide a part of a request.
+    in property <[string]> names;
+    property <int> name: 0;
+    changed names => { name = 0; }
+
+    property <bool> start: p.choosing && !p.asking && !covered;
+    property <bool> talking: !covered && !p.choosing && !p.asking;
+    property <length> wide: min(740px, root.width - 40px);
+    property <bool> roomy: root.width >= 520px;
+    // There is something to send.
+    property <bool> something: box.text != "" || p.files.length > 0;
+
+    // The box is not there, so the window takes the keys.
+    callback no-box();
+    // A menu, where, and whether it goes above that place.
+    callback open-menu(string, length, length, bool);
+
+    // Is the end of the conversation in view?
+    pure function at-end() -> bool {
+        return list.content-height <= list.visible-height
+            || list.content-y <= list.visible-height - list.content-height + 20px;
+    }
+    public function to-end() { list.content-y = min(0px, list.visible-height - list.content-height); }
+    public function to-box() { if (covered || p.asking) { no-box(); } else { box.focus(); } }
+    public function cursor-to(at: int) { box.focus(); box.set-selection-offsets(at, at); }
+    // The card is the one that was there when it was pressed, although "mine" can bring news.
+    function answer(card: string, allow: bool) { mine(); Act.answer(card, allow); }
+    function begin-plan(card: string, edits: bool) { mine(); Act.begin-plan(card, edits); }
+    function mine() { if (!active) { Act.turn(which); } }
+
+    function place(m: string, x: length, y: length, height: length) { mine(); open-menu(m, x, y + (start ? height + 4px : -6px), !start); }
+    public function open-folders() { place("folder", folder-press.absolute-position.x, folder-press.absolute-position.y, folder-press.height); }
+    public function open-usage() { place("usage", usage-press.absolute-position.x + usage-press.width - 300px, usage-press.absolute-position.y, usage-press.height); }
+    public function open-models() { if (p.may-model || p.may-effort) { place("model", model-press.absolute-position.x + model-press.width - 300px, model-press.absolute-position.y, model-press.height); } }
+    public function open-modes() { if (p.may-mode) { place("mode", mode-press.absolute-position.x, mode-press.absolute-position.y, mode-press.height); } }
+    function say() {
+        mine();
+        if (p.choosing && p.folder == "") { open-folders(); return; }
+        if (Act.send(box.text)) { root.draft = ""; }
+        to-box();
+    }
+
+    preferred-height: 0px;
+    min-height: 0px;
+    clip: true;
+    changed width => { Act.resized(which); }
+
+    // Puts words on the clipboard.
+    copier := TextInput { x: -10px; width: 1px; height: 1px; visible: false; accessible-role: none; }
+
+    // A press beside everything goes to this chat.
+    TouchArea { enabled: !active && !covered; clicked => { mine(); to-box(); } }
+
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        if !covered && p.asking: Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                x: (parent.width - self.width) / 2;
+                y: 0;
+                width: min(740px, parent.width);
+                height: parent.height;
+                padding: 24px;
+                spacing: 12px;
+                Text { text: "Do you trust this folder?"; font-size: Look.title; font-weight: 600; color: Look.ink; }
+                Text { text: p.ask-folder; font-family: Look.mono; color: Look.ink; wrap: char-wrap; }
+                Text { text: "Claude program: " + p.ask-program; font-size: Look.small; color: Look.faint; wrap: char-wrap; }
+                Text {
+                    text: p.findings-count == 0
+                        ? "This folder's own settings do not start anything. Claude will still ask before it uses most tools here."
+                        : "If you trust it, its settings and files will do the following (" + p.findings-count + " in all):";
+                    color: Look.ink;
+                    wrap: word-wrap;
+                }
+                all := Reader {
+                    vertical-stretch: 1;
+                    min-height: p.findings-count == 0 ? 24px : 80px;
+                    max-height: max(24px, self.wanted);
+                    background: p.findings-count == 0 ? transparent : Look.code;
+                    name: "What this folder does";
+                    of: p.ask;
+                    text: p.findings;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Unread { visible: !all.read; }
+                    Press { text: "Do not trust"; clicked => { mine(); Act.do-not-trust(); to-box(); } }
+                    Press { text: "Trust and start"; strong: true; enabled: p.may-trust && all.read && !blocked; clicked => { mine(); Act.trust(); to-box(); } }
+                }
+                Rectangle { vertical-stretch: 0.01; }
+            }
+        }
+        Rectangle {
+            visible: start;
+            vertical-stretch: start ? 1 : 0;
+            preferred-height: 0px;
+            max-height: start ? 100000px : 0px;
+            if start: VerticalLayout {
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - 8px;
+                width: wide;
+                height: self.preferred-height;
+                spacing: 8px;
+                Text {
+                    text: p.project ? "New project" : greeting;
+                    // The one text that is larger than a title: the person wants the greeting big.
+                    font-size: p.project ? Look.title : 28px;
+                    font-weight: 600;
+                    color: Look.ink;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                if p.project: Text { text: p.project-hint; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+            }
+        }
+        Rectangle {
+            visible: !covered && !p.choosing && !p.asking;
+            vertical-stretch: self.visible ? 1 : 0;
+            min-height: self.visible && p.cards == 0 ? 50px : 0px;
+            preferred-height: 0px;
+            max-height: self.visible ? 100000px : 0px;
+            list := ListView {
+                width: 100%;
+                height: 100%;
+                scrolled => { Act.scrolled(which, at-end()); }
+                changed visible-height => { Act.resized(which); }
+                for r in rows: RowView {
+                    part: r;
+                    open-tool(i) => { mine(); Act.open-tool(i); }
+                    open-link(l) => { mine(); Act.ask-link(l); }
+                    copy(t) => { copier.text = t; copier.select-all(); copier.copy(); copier.text = ""; }
+                }
+            }
+            if talking && !at-end(): Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - 8px;
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: Look.raised;
+                border-width: 1px;
+                border-color: Look.line;
+                IconPress { x: 2px; y: 2px; name: "Go to the end"; draws: Drawn.bottom; clicked => { root.to-end(); Act.scrolled(which, true); } }
+            }
+        }
+        // It keeps its place, so that the conversation does not move when Claude begins or is done.
+        if talking && p.cards == 0: HorizontalLayout {
+            padding-left: max(20px, (root.width - 740px) / 2);
+            padding-top: 6px;
+            height: 28px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                if p.working: Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Look.accent; opacity: 0.65 + 0.35 * sin(animation-tick() / 1.4s * 360deg); }
+            }
+            if p.working: Text { text: "Working"; color: Look.faint; font-size: Look.main; vertical-alignment: center; }
+        }
+        HorizontalLayout {
+            visible: p.cards > 0 && !covered;
+            height: self.visible ? min(self.preferred-height, root.height * 0.75) : 0px;
+            alignment: center;
+            Panel {
+                width: wide;
+                border-color: Look.accent;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    Text { text: (p.card-plan ? "Begin with this plan?" : "Allow Claude to use " + p.card-tool + "?") + (p.cards > 1 ? "  (1 of " + p.cards + ")" : ""); font-weight: 600; color: Look.ink; wrap: char-wrap; }
+                    request := Reader {
+                        height: min(self.wanted, root.height * 0.3);
+                        name: p.card-plan ? "The plan" : "What Claude asks for";
+                        prose: p.card-plan;
+                        of: p.card;
+                        text: p.card-details;
+                    }
+                    // On a narrow window they go below each other, so that each can be read.
+                    FlexboxLayout {
+                        spacing: 8px;
+                        alignment: LayoutAlignment.end;
+                        if request.wanted > request.height: Unread { visible: !request.read; }
+                        Press { text: p.card-plan ? "Keep planning" : "Deny"; clicked => { answer(p.card, false); to-box(); } }
+                        if p.card-plan: Press { text: "Begin, accept edits"; enabled: p.may-allow && request.read && !blocked && names.length == 0; clicked => { begin-plan(p.card, true); to-box(); } }
+                        if p.card-plan: Press { text: "Begin, ask before edits"; strong: true; enabled: p.may-allow && request.read && !blocked && names.length == 0; clicked => { begin-plan(p.card, false); to-box(); } }
+                        if !p.card-plan: Press { text: "Allow once"; strong: true; enabled: p.may-allow && request.read && !blocked && names.length == 0; clicked => { answer(p.card, true); to-box(); } }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            visible: !p.asking && !covered;
+            height: self.visible ? self.preferred-height : 0px;
+            padding-top: 10px;
+            alignment: center;
+            box-panel := Panel {
+                width: wide;
+                border-radius: 16px;
+                height: max(start ? 96px : 58px, min(220px, box.preferred-height + 28px)) + (p.files.length > 0 ? 38px : 0px);
+                if p.files.length > 0: Flickable {
+                    x: 11px;
+                    y: 9px;
+                    width: parent.width - 22px;
+                    height: 30px;
+                    content-width: max(self.width, chips.preferred-width);
+                    content-height: self.height;
+                    chips := HorizontalLayout {
+                        spacing: 6px;
+                        alignment: LayoutAlignment.start;
+                        for f[i] in p.files: Rectangle {
+                            background: Look.code;
+                            border-radius: 8px;
+                            accessible-role: groupbox;
+                            accessible-label: "File: " + f;
+                            HorizontalLayout {
+                                padding-left: 7px;
+                                padding-right: 2px;
+                                spacing: 5px;
+                                VerticalLayout { alignment: center; Icon { size: 16px; draws: Drawn.file; } }
+                                Text { max-width: 220px; text: f; font-size: Look.main; color: Look.ink; vertical-alignment: center; overflow: elide; }
+                                VerticalLayout { alignment: center; IconPress { size: 24px; name: "Remove " + f; draws: Drawn.close; clicked => { mine(); Act.remove-file(i); to-box(); } } }
+                            }
+                        }
+                    }
+                }
+                border-color: box.has-focus ? Look.accent : Look.line;
+                HorizontalLayout {
+                    padding: 11px;
+                    padding-top: p.files.length > 0 ? 49px : 11px;
+                    padding-left: 16px;
+                    spacing: 8px;
+                    scroll := Flickable {
+                        horizontal-stretch: 1;
+                        content-width: self.width;
+                        content-height: max(self.height, box.preferred-height);
+                        interactive: false;
+                        if box.text == "": Text { text: p.running || !p.choosing ? "Reply to Claude" : p.project ? "Describe the project" : "Describe a task or ask a question"; color: Look.faint; font-size: Look.main; y: 7px; x: 0px; }
+                        box := TextInput {
+                            y: 7px;
+                            width: parent.width;
+                            height: max(self.preferred-height, scroll.height - 7px);
+                            single-line: false;
+                            wrap: word-wrap;
+                            font-size: Look.main;
+                            color: Look.ink;
+                            selection-background-color: Look.accent.with-alpha(0.35);
+                            text <=> root.draft;
+                            accessible-role: text-input;
+                            accessible-label: "Message";
+                            edited => { mine(); Act.typed(self.text); Act.at-cursor(self.text, self.cursor-position-byte-offset); }
+                            changed cursor-position-byte-offset => { if (active) { Act.at-cursor(self.text, self.cursor-position-byte-offset); } }
+                            changed has-focus => { if (self.has-focus) { mine(); } Act.at-cursor(self.has-focus ? self.text : "", self.has-focus ? self.cursor-position-byte-offset : 0); }
+                            cursor-position-changed(c) => {
+                                if (c.y + scroll.content-y < 0) { scroll.content-y = -c.y; }
+                                if (c.y + 30px + scroll.content-y > scroll.height) { scroll.content-y = scroll.height - c.y - 30px; }
+                            }
+                            key-pressed(e) => {
+                                mine();
+                                if (names.length > 0 && !e.modifiers.control) {
+                                    if (e.text == Key.DownArrow) { name = mod(name + 1, names.length); return accept; }
+                                    if (e.text == Key.UpArrow) { name = mod(name - 1 + names.length, names.length); return accept; }
+                                    if (e.text == Key.Escape) { Act.at-cursor("", 0); return accept; }
+                                    if ((e.text == Key.Return && !e.modifiers.shift) || e.text == Key.Tab) { if (!e.repeat) { Act.pick-name(name); } return accept; }
+                                }
+                                if (e.modifiers.control && !e.modifiers.alt && !e.repeat && (e.text == "v" || e.text == "V") && Act.paste()) { return accept; }
+                                if (e.text == Key.Return && !e.modifiers.shift) {
+                                    if (!e.repeat && something) { say(); }
+                                    return accept;
+                                }
+                                if (e.text == Key.Escape && p.working) { mine(); Act.interrupt(); return accept; }
+                                return reject;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            if p.working: IconPress { size: 34px; name: "Stop"; draws: Drawn.stop; filled: true; strong: !something; clicked => { mine(); Act.interrupt(); } }
+                            if !p.working || something: IconPress { size: 34px; name: "Send"; draws: Drawn.up; strong: true; enabled: connected && something; clicked => { say(); } }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            visible: !p.asking && !covered;
+            height: self.visible ? 42px : 0px;
+            padding-top: 4px;
+            padding-bottom: 8px;
+            alignment: center;
+            HorizontalLayout {
+                width: wide;
+                spacing: 2px;
+                if may-add: VerticalLayout { alignment: center; IconPress { name: "Add files"; draws: Drawn.plus; clicked => { mine(); Act.add-files(); } } }
+                folder-press := LinePress {
+                    // The menu of a chat that began has nothing for it.
+                    visible: roomy || p.choosing;
+                    min-width: p.choosing ? min(self.preferred-width, 110px) : 0px;
+                    max-width: self.visible ? min(self.preferred-width, 260px) : 0px;
+                    height: 30px;
+                    draws: Drawn.folder;
+                    text: p.folder == "" ? "Choose a folder" : p.folder-name;
+                    name: "Folder: " + p.folder;
+                    opens: true;
+                    enabled: p.choosing;
+                    clicked => { open-folders(); }
+                }
+                // What Claude may do stays readable in a narrow window.
+                mode-press := LinePress { height: 30px; min-width: self.preferred-width; max-width: self.preferred-width; draws: Drawn.hand; text: p.mode-name; name: "Permission mode: " + p.mode-name; opens: true; enabled: p.may-mode; clicked => { open-modes(); } }
+                Rectangle { horizontal-stretch: 1; }
+                model-press := LinePress { height: 30px; max-width: self.preferred-width; text: p.model-name; name: "Model: " + p.model-name; opens: true; enabled: p.may-model || p.may-effort; clicked => { open-models(); } }
+                usage-press := Rectangle {
+                    width: self.visible || talking ? 30px : 0px;
+                    visible: p.usage.length > 0;
+                    VerticalLayout {
+                        alignment: center;
+                        around := IconPress {
+                            name: p.usage.length > 0 ? p.usage[0].name + ": " + p.usage[0].text : "";
+                            enabled: usage-press.visible;
+                            clicked => { open-usage(); }
+                            Ring { x: 7px; y: 7px; part: p.usage.length > 0 ? p.usage[0].part : 0; ink: self.part > 0.85 ? Look.accent : Look.faint; }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { visible: start; vertical-stretch: start ? 1.3 : 0; preferred-height: 0px; max-height: start ? 100000px : 0px; }
+    }
+
+    // Files to choose from while a name is typed after "@".
+    if names.length > 0 && active && !blocked && !p.asking: Panel {
+        x: box-panel.absolute-position.x - root.absolute-position.x;
+        y: start ? box-panel.absolute-position.y - root.absolute-position.y + box-panel.height + 4px : box-panel.absolute-position.y - root.absolute-position.y - self.height - 4px;
+        width: min(box-panel.width, 460px);
+        height: found-names.preferred-height;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000030;
+        drop-shadow-offset-y: 4px;
+        found-names := VerticalLayout {
+            padding: 5px;
+            for n[i] in names: Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: i == name || pick.has-hover ? Look.hover : transparent;
+                accessible-role: button;
+                accessible-label: n;
+                accessible-action-default => { Act.pick-name(i); }
+                pick := TouchArea { clicked => { Act.pick-name(i); } }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 7px;
+                    VerticalLayout { alignment: center; Icon { size: 16px; draws: Drawn.file; } }
+                    Text { accessible-role: none; text: n; font-size: Look.main; color: Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                }
+            }
+        }
+    }
+}
+
+// What is above a chat: its title, and where else to go from it.
+export component PaneHead inherits Rectangle {
+    in property <int> which;
+    in property <bool> active;
+    // There is another chat next to it.
+    in property <bool> split;
+    in property <Pane> p;
+    in property <bool> connected;
+    in property <bool> solo;
+    in property <bool> renaming;
+    property <bool> start: p.choosing && !p.asking;
+    property <bool> roomy: root.width >= 520px;
+    callback offer(length, length);
+    callback open-chat(string);
+    callback open-changes();
+    callback open-notes();
+    callback renamed();
+    callback close();
+    function mine() { if (!active) { Act.turn(which); } }
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-width: 0px;
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        spacing: 8px;
+        if renaming && p.saved: Field {
+            height: 30px;
+            width: min(420px, root.width * 0.5);
+            name: "New name";
+            text: p.heading;
+            init => { self.start(); }
+            accepted(t) => { mine(); Act.rename(t); root.renamed(); }
+            escaped => { root.renamed(); }
+        }
+        if !(renaming && p.saved): title := LinePress {
+            max-width: self.preferred-width;
+            visible: !start;
+            height: 30px;
+            text: p.heading;
+            name: "Chat: " + p.heading;
+            opens: !p.asking;
+            enabled: !p.asking;
+            opacity: 1;
+            strong: split && active;
+            clicked => { mine(); root.offer(self.absolute-position.x, self.absolute-position.y + 34px); }
+        }
+        if p.main-chat != "" && !solo && roomy && !p.asking: LinePress {
+            height: 30px;
+            max-width: min(self.preferred-width, 240px);
+            draws: Drawn.project;
+            text: p.main-title;
+            name: "Go to the main chat: " + p.main-title;
+            clicked => { mine(); root.open-chat(p.main-chat); }
+        }
+        Rectangle { horizontal-stretch: 1; min-width: 0px; }
+        Text { text: ((!p.choosing && !p.asking) && p.working && connected) ? "" : p.status; color: Look.faint; font-size: Look.small; vertical-alignment: center; }
+        if (p.changed || p.earlier) && !p.asking: LinePress {
+            height: 30px;
+            width: self.preferred-width;
+            draws: Drawn.file;
+            text: p.earlier ? "Changes" : p.changed-lines;
+            name: p.earlier ? "Changes" : "Changes: " + p.changed-lines;
+            clicked => { mine(); root.open-changes(); }
+        }
+        if p.has-notes && !p.asking: LinePress {
+            height: 30px;
+            max-width: self.preferred-width;
+            draws: Drawn.note;
+            alert: p.chat-notes-waiting > 0;
+            text: p.chat-notes-waiting == 0 ? "Notes" : roomy ? "Notes (" + p.chat-notes-waiting + " to approve)" : "Notes (" + p.chat-notes-waiting + ")";
+            name: p.chat-notes-waiting == 0 ? "Notes" : "Notes (" + p.chat-notes-waiting + " to approve)";
+            enabled: connected;
+            clicked => { mine(); root.open-notes(); }
+        }
+        if split: IconPress { name: "Close " + p.heading; draws: Drawn.close; clicked => { mine(); root.close(); } }
+    }
+}

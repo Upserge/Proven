@@ -5,7 +5,7 @@ use proven_link::{
 };
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
-use proven_window::model::{summary, Alert, Item, Loaded, Model, GONE, PAGE, SETTLE};
+use proven_window::model::{summary, Alert, Item, Loaded, Model, Tell, GONE, PAGE, SETTLE};
 use proven_window::prefs::{Appearance, Prefs, Section, Theme, View};
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -2393,4 +2393,240 @@ fn projects_have_their_chats_below_them() {
     check(&t, &p, &[&["# Projects", "main", "other"], &rest]);
     t.m.chats.iter_mut().find(|c| c.saved == Some(11)).unwrap().thread = Some(9);
     check(&t, &p, &[&["# Projects", "main", "- old", "other"], &rest]);
+}
+
+#[test]
+fn a_chat_has_a_window_of_its_own() {
+    let mut t = Test::running();
+    t.event(7, Event::Card(card(1)));
+    t.m.draft("not sent");
+    let id = t.m.selected.unwrap();
+    let mut own = t.m.alone(id, t.now).unwrap();
+    assert_eq!(own.chats.len(), 1);
+    assert_eq!(own.chat().unwrap().items, t.m.chat().unwrap().items);
+    assert_eq!(own.chat().unwrap().draft, "", "it stays where it was typed");
+    // It cannot allow anything before it is connected, and before the person could see the request there.
+    let later = t.now + SETTLE;
+    assert!(!own.may_allow(later));
+    own.connect(1);
+    assert!(!own.may_allow(t.now));
+    assert!(own.may_allow(later));
+    own.out.clear();
+    // Events come again after a connection was made. Those that are known count once.
+    own.receive(
+        Message::Event { number: t.event, thread: 7, event: Event::Text { text: "twice".into() } },
+        t.now,
+    );
+    assert_eq!(own.chat().unwrap().items, t.m.chat().unwrap().items);
+    own.receive(
+        Message::Event { number: t.event + 1, thread: 7, event: Event::Text { text: "new".into() } },
+        t.now,
+    );
+    assert!(matches!(own.chat().unwrap().items.last(), Some(Item::Reply { text, .. }) if text == "new"));
+    assert!(t.m.alone(99, t.now).is_none());
+}
+
+#[test]
+fn a_window_of_its_own_keeps_the_mode_and_closes_with_its_chat() {
+    let mut t = Test::running();
+    t.event(7, Event::Ended { code: Some(0) });
+    t.m.choose_mode(Mode::Plan);
+    t.m.out.clear();
+    let id = t.m.selected.unwrap();
+    let mut own = t.m.alone(id, t.now).unwrap();
+    assert_eq!(own.mode_of(own.chat().unwrap()), Mode::Plan);
+    own.connect(1);
+    own.out.clear();
+    own.uncovered(t.now);
+    own.ask_delete(t.now);
+    own.delete(t.now + SETTLE);
+    let (request, why) = own.out.remove(0);
+    assert_eq!(request, Request::DeleteChat { chat: 70 });
+    own.sent(1, why);
+    own.receive(Message::Answer { id: 1, result: Ok(Reply::Deleted { left: vec![] }) }, t.now);
+    assert!(own.chat().unwrap().fresh());
+}
+
+/// Two saved chats that do not run, 71 on the left and 70 on the right, which was opened last.
+fn split() -> (Test, u64, u64) {
+    let mut t = Test::running();
+    t.event(7, Event::Ended { code: Some(0) });
+    t.m.out.clear();
+    let right = t.m.selected.unwrap();
+    t.m.new_chat(t.now);
+    assert!(t.m.say("other"));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Started { thread: 8, chat: Some(71) }));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Done {}));
+    t.event(8, Event::Said { text: "other".into() });
+    t.event(8, Event::Ended { code: Some(0) });
+    let left = t.m.selected.unwrap();
+    t.m.open_beside(right, t.now);
+    t.m.out.clear();
+    assert_eq!(on_screen(&t.m), [left, right]);
+    (t, left, right)
+}
+
+fn on_screen(m: &Model) -> Vec<u64> {
+    m.shown().iter().map(|c| c.id).collect()
+}
+
+#[test]
+fn two_chats_are_shown_next_to_each_other() {
+    let (mut t, left, right) = split();
+    assert_eq!(t.m.selected, Some(right), "the new one is used next");
+    // Going to the other one moves neither.
+    t.m.turn();
+    assert_eq!((t.m.selected, on_screen(&t.m)), (Some(left), vec![left, right]));
+    t.m.select(right, t.now);
+    assert_eq!((t.m.selected, on_screen(&t.m)), (Some(right), vec![left, right]));
+    t.m.open_beside(left, t.now);
+    assert_eq!((t.m.selected, on_screen(&t.m)), (Some(left), vec![left, right]));
+    // Another chat takes the place of the one that was used last, or of the other one.
+    t.m.new_chat(t.now);
+    let new = t.m.selected.unwrap();
+    assert_eq!(on_screen(&t.m), [new, right]);
+    t.m.open_beside(left, t.now);
+    assert_eq!((t.m.selected, on_screen(&t.m)), (Some(left), vec![new, left]));
+    t.m.close_pane(t.now);
+    assert_eq!((t.m.selected, on_screen(&t.m)), (Some(new), vec![new]));
+    // There is nothing to close or to go to.
+    t.m.close_pane(t.now);
+    t.m.turn();
+    t.m.open_beside(new, t.now);
+    t.m.open_beside(99, t.now);
+    assert_eq!(on_screen(&t.m), [new]);
+}
+
+#[test]
+fn a_chat_that_goes_leaves_its_place_to_the_other() {
+    let (mut t, left, right) = split();
+    t.m.archive(&[left], t.now);
+    assert_eq!((t.m.selected, on_screen(&t.m)), (Some(right), vec![right]));
+    let (mut t, left, right) = split();
+    t.m.ask_delete(t.now);
+    t.m.delete(t.now + SETTLE);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Deleted { left: vec![] }));
+    assert!(!t.m.chats.iter().any(|c| c.id == right));
+    assert_eq!((t.m.selected, on_screen(&t.m)), (Some(left), vec![left]));
+    let (mut t, left, right) = split();
+    t.m.archive(&[left, right], t.now);
+    assert!(t.m.shown().len() == 1 && t.m.chat().unwrap().fresh());
+}
+
+#[test]
+fn a_request_next_to_the_chat_in_use_waits_until_it_could_be_seen() {
+    let (mut t, left, right) = split();
+    t.event(
+        9,
+        Event::Started {
+            folder: "/work/app".into(),
+            chat: Some(71),
+            mode: Mode::Ask,
+            team: Team::Alone,
+            program: "claude".into(),
+            resume: None,
+            findings: vec![],
+            notes: false,
+        },
+    );
+    t.event(9, Event::Card(card(1)));
+    let may = |t: &Test, after| {
+        let c = t.m.chats.iter().find(|c| c.id == left).unwrap();
+        t.m.may_allow_in(c, t.now + after)
+    };
+    assert!(!may(&t, SETTLE / 2));
+    assert!(may(&t, SETTLE));
+    // It stands still when the person goes to it.
+    t.m.turn();
+    assert!(may(&t, SETTLE));
+    // It gets another width.
+    t.now += SETTLE;
+    t.m.turn();
+    t.m.close_pane(t.now);
+    assert_eq!(t.m.selected, Some(left));
+    assert!(!may(&t, SETTLE / 2));
+    // A press on one answers only that one.
+    t.m.open_beside(right, t.now);
+    t.m.out.clear();
+    t.m.answer(9, 1, true, t.now + SETTLE);
+    assert!(t.m.out.is_empty(), "the other chat is in use");
+    t.m.turn();
+    t.m.answer(9, 1, true, t.now + SETTLE);
+    assert!(matches!(t.asks().1, Request::Allow { thread: 9, card: 1, .. }));
+}
+
+#[test]
+fn a_chat_that_takes_the_place_of_another_has_only_just_come_up() {
+    let mut t = Test::running();
+    t.event(7, Event::Ended { code: Some(0) });
+    // This window missed the start of the same chat, and hears about its request first.
+    t.event(9, Event::Card(card(1)));
+    t.now += SETTLE;
+    let mut run = thread(vec![card(1)]);
+    (run.thread, run.chat) = (9, Some(70));
+    t.state(vec![run]);
+    assert!(!t.m.chat().unwrap().cards.is_empty());
+    assert!(!t.m.may_allow(t.now));
+    assert!(t.m.may_allow(t.now + SETTLE));
+}
+
+#[test]
+fn windows_tell_each_other() {
+    let mut t = Test::running();
+    t.event(7, Event::Mode { mode: Mode::Edits });
+    t.event(7, Event::Ended { code: Some(0) });
+    let mut own = t.m.alone(t.m.selected.unwrap(), t.now).unwrap();
+    own.connect(1);
+    own.out.clear();
+    let pass = |own: &mut Model, t: &mut Test| {
+        std::mem::take(&mut own.tell).into_iter().for_each(|x| t.m.told(x, t.now));
+    };
+    // A stricter mode counts in the other window too.
+    own.choose_mode(Mode::Plan);
+    own.choose_model("haiku");
+    pass(&mut own, &mut t);
+    assert_eq!(t.m.mode_of(t.m.chat().unwrap()), Mode::Plan);
+    assert_eq!(t.m.chat().unwrap().model.as_deref(), Some("haiku"));
+    // What was typed is not lost with the window.
+    t.m.draft("one");
+    own.draft("two");
+    own.leave_drafts();
+    pass(&mut own, &mut t);
+    assert_eq!(t.m.chat().unwrap().draft, "one\ntwo");
+    // A deleted chat goes everywhere, but not what is typed.
+    t.m.told(Tell::Deleted { chat: 70 }, t.now);
+    assert_eq!(t.m.chat().unwrap().draft, "one\ntwo");
+    assert_eq!(t.m.chat().unwrap().saved, None);
+    own.told(Tell::Deleted { chat: 70 }, t.now);
+    assert!(own.chat().unwrap().fresh() && own.tell.is_empty());
+}
+
+#[test]
+fn a_closed_window_waits_until_the_message_is_sent() {
+    let mut t = Test::running();
+    t.event(7, Event::Ended { code: Some(0) });
+    assert!(!t.m.closing());
+    assert!(t.m.say("one more"));
+    assert!(t.m.closing());
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Started { thread: 8, chat: Some(70) }));
+    assert!(t.m.closing());
+    let (id, _) = t.asks();
+    assert!(t.m.closing());
+    t.answer(id, Ok(Reply::Done {}));
+    assert!(!t.m.closing());
+    // A question that nobody can answer there gives the words back.
+    t.event(8, Event::Ended { code: Some(0) });
+    assert!(t.m.say("again"));
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(false))));
+    assert!(!t.m.closing());
+    assert_eq!(t.m.chat().unwrap().draft, "again");
 }

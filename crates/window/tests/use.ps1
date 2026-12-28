@@ -12,6 +12,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, int d, UIntPtr e);
 }
 '@
@@ -172,6 +173,34 @@ try {
   Keys '^o'; Start-Sleep 1; Shot '21-everything'
   Keys '^o'; Start-Sleep 1; Shot '22-answers'
   Keys '^o'
+
+  # A window of its own, with only that chat. The other one stays.
+  Click 'Chat: *'; Click 'Open in new window'
+  foreach ($i in 1..60) { $own = [W]::FindWindow([NullString]::Value, 'A better name'); if ($own -ne 0) { break }; Start-Sleep -Milliseconds 250 }
+  if ($own -eq 0) { throw 'The chat has no window of its own' }
+  $main = $root
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($own)
+  Find 'Message' | Out-Null; Start-Sleep 1; Shot '26-own-window'
+  if (Everything | Where-Object { $_.Current.Name -eq 'New chat' }) { throw 'Its own window has the list of chats' }
+  # Over the other one, which has to notice the mouse again afterwards.
+  [W]::MoveWindow($own, 0, 0, 760, 700, $true) | Out-Null
+  Click 'Message'; Keys 'typed here'
+  $root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+  Start-Sleep 1
+  $root = $main; [W]::SetForegroundWindow($h) | Out-Null
+  if ([W]::FindWindow([NullString]::Value, 'A better name') -ne 0) { throw 'Its own window is still open' }
+  if ($p.HasExited) { throw 'The main window closed too' }
+  if ((Find 'Message').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'typed here') { throw 'What was typed is lost' }
+  Click 'Message'; Keys '^a{BACKSPACE}'
+
+  # Another chat next to it, with a press while Alt is held.
+  [W]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); Click 'Fix the export, project*'; [W]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+  Find 'Close Fix the export' | Out-Null; Start-Sleep 1; Shot '27-split'
+  if (@(Everything | Where-Object { $_.Current.Name -eq 'Message' -and -not $_.Current.IsOffscreen }).Count -ne 2) { throw 'There are not two chats' }
+  Find 'Close A better name' | Out-Null
+  Keys '^\'; Start-Sleep 1
+  if (Everything | Where-Object { $_.Current.Name -like 'Close *' }) { throw 'The split view is still there' }
+  Find 'Chat: A better name' | Out-Null
 
   # A section of its own, and out of it. Archived and back.
   Click 'Chat: *'; Click 'Move to section'; Keys 'Work{ENTER}'

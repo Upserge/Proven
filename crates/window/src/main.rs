@@ -11,12 +11,14 @@ use proven_window::files;
 use proven_window::greetings;
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
-use proven_window::model::{short_folder, summary, Alert, Chat, Item, Model, USUAL};
+use proven_window::model::{short_folder, summary, Alert, Chat, Item, Model, Tell, USUAL};
 use proven_window::notes::Notes;
 use proven_window::prefs::{Appearance, Prefs, Theme, View};
 use proven_window::usage;
 use slint::winit_030::{winit, winit::event::WindowEvent, EventResult, WinitWindowAccessor};
-use slint::{ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -26,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use ui::{Changed, Choice, Entry, Kind, Main, Row, Shared, Used};
+use ui::{Act, Changed, Choice, Entry, Kind, Main, Pane, Row, Shared, Used};
 
 /// The least time between two drawings while a reply arrives.
 const FRAME: Duration = Duration::from_millis(33);
@@ -76,6 +78,26 @@ struct Shown {
     items: Vec<(Item, Other, usize)>,
 }
 
+/// What belongs to a place on the screen where a chat can be: the left one or the right one.
+struct Place {
+    rows: Rc<VecModel<Row>>,
+    shown: RefCell<Shown>,
+    end: Timer,
+    /// The person is at the end of the conversation and wants to stay there.
+    follow: Cell<bool>,
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Self {
+            rows: Rc::default(),
+            shown: RefCell::default(),
+            end: Timer::default(),
+            follow: Cell::new(true),
+        }
+    }
+}
+
 /// The files in one folder, to choose from after "@".
 #[derive(Default)]
 struct Names {
@@ -90,27 +112,31 @@ struct Names {
 }
 
 struct App {
+    /// Tells the open windows apart.
+    id: u64,
     window: slint::Weak<Main>,
+    /// The window is for one chat. The main window has all chats.
+    solo: bool,
+    /// The number of that chat in the history. It gets another one if it was deleted and goes on.
+    only: Cell<Option<u64>>,
+    /// The person closed it, and something they confirmed is still carried out.
+    closed: Cell<bool>,
     model: RefCell<Model>,
     prefs: RefCell<Prefs>,
     sender: RefCell<Option<Sender>>,
     news: Receiver<News>,
     /// News is waiting, and somebody has been told.
     told: Arc<AtomicBool>,
-    rows: Rc<VecModel<Row>>,
-    shown: RefCell<Shown>,
+    places: [Place; 2],
     link: RefCell<String>,
     /// Which version of the written note is in its box.
     note_box: Cell<u64>,
     frame: Timer,
     settle: Timer,
-    end: Timer,
     names: RefCell<Names>,
     /// The file that the page with changes shows, and what its lines were made from.
     file: RefCell<String>,
     lines_of: RefCell<(u64, Option<changes::Changed>)>,
-    /// The person is at the end of the conversation and wants to stay there.
-    follow: Cell<bool>,
     drawn: Cell<Instant>,
 }
 
@@ -125,64 +151,95 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    open_window(Model::default(), None)?;
+    // It ends when the last window is closed.
+    let done = slint::run_event_loop().map_err(|e| e.to_string());
+    for (_, app) in OPEN.take() {
+        app.finish();
+        app.sender.take(); // Says goodbye. Threads carry on.
+    }
+    done
+}
+
+thread_local! {
+    /// The open windows, for the thread that draws.
+    static OPEN: RefCell<Vec<(Main, Rc<App>)>> = const { RefCell::new(vec![]) };
+    static LAST: Cell<u64> = const { Cell::new(0) };
+}
+
+fn windows() -> Vec<Rc<App>> {
+    OPEN.with_borrow(|all| all.iter().map(|(_, app)| Rc::clone(app)).collect())
+}
+
+fn window(id: u64) -> Option<Rc<App>> {
+    windows().into_iter().find(|a| a.id == id)
+}
+
+/// Opens the main window, or one for the only chat in `model`. Each has its own connection.
+fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     let window = Main::new().map_err(|e| format!("The window could not be opened: {e}"))?;
     let (news, incoming) = channel();
     let told = Arc::new(AtomicBool::new(false));
+    let id = LAST.get() + 1;
+    LAST.set(id);
     let app = Rc::new(App {
+        id,
         window: window.as_weak(),
-        model: RefCell::default(),
+        solo: only.is_some(),
+        only: Cell::new(only),
+        closed: Cell::default(),
+        model: RefCell::new(model),
         prefs: RefCell::new(
             proven_link::home().map(|h| Prefs::load(&h).unwrap_or_default()).unwrap_or_default(),
         ),
         sender: RefCell::default(),
         news: incoming,
         told: Arc::clone(&told),
-        rows: Rc::default(),
-        shown: RefCell::default(),
+        places: Default::default(),
         link: RefCell::default(),
         note_box: Cell::default(),
         frame: Timer::default(),
         settle: Timer::default(),
-        end: Timer::default(),
         names: RefCell::default(),
         file: RefCell::default(),
         lines_of: RefCell::default(),
-        follow: Cell::new(true),
         drawn: Cell::new(Instant::now()),
     });
-    window.set_rows(ModelRc::from(app.rows.clone()));
+    window.set_solo(only.is_some());
+    window.set_first_rows(ModelRc::from(app.places[0].rows.clone()));
+    window.set_second_rows(ModelRc::from(app.places[1].rows.clone()));
     if !cfg!(windows) {
         window.global::<ui::Look>().set_mono("DejaVu Sans Mono".into());
     }
     window.set_greeting(greetings::next("").into());
     app.model.borrow_mut().modes = app.prefs.borrow().modes.clone();
-    app.model.borrow_mut().new_chat(Instant::now());
+    if only.is_none() {
+        app.model.borrow_mut().new_chat(Instant::now());
+    }
     connect_presses(&window, &app);
     app.refresh();
-    window.invoke_focus_box();
-
-    HERE.with(|h| *h.borrow_mut() = Some(Rc::clone(&app)));
     let tell = move |n: News| {
         if news.send(n).is_err() {
             return false;
         }
-        told.swap(true, Ordering::AcqRel)
-            || slint::invoke_from_event_loop(|| HERE.with(|h| h.borrow().iter().for_each(App::hear))).is_ok()
+        told.swap(true, Ordering::AcqRel) || slint::invoke_from_event_loop(move || window_hears(id)).is_ok()
     };
     std::thread::Builder::new()
         .name("link".into())
         .spawn(move || listen(&tell))
         .map_err(|e| e.to_string())?;
-    let done = window.run().map_err(|e| e.to_string());
-    HERE.with(|h| h.borrow_mut().take());
-    app.finish();
-    app.sender.take(); // Says goodbye. Threads carry on.
-    done
+    window.show().map_err(|e| e.to_string())?;
+    window.invoke_focus_box();
+    // What it asks is only there now.
+    app.model.borrow_mut().uncovered(Instant::now());
+    OPEN.with_borrow_mut(|all| all.push((window, app)));
+    Ok(())
 }
 
-thread_local! {
-    /// The app, for the thread that draws.
-    static HERE: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+fn window_hears(id: u64) {
+    if let Some(app) = window(id) {
+        app.hear();
+    }
 }
 
 /// Keeps a connection to the background process, for as long as anyone wants to hear about it.
@@ -248,6 +305,56 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
             app.refresh();
         }
     }
+    let act = w.global::<Act>();
+    let a = Rc::clone(app);
+    act.on_turn(move |which| {
+        if which != a.at() {
+            a.model.borrow_mut().turn();
+            a.names.borrow_mut().text.clear();
+            if let Some(w) = a.window.upgrade() {
+                w.invoke_turned();
+                a.show_names(&w, vec![]);
+            }
+            a.refresh();
+        }
+    });
+    let a = Rc::clone(app);
+    w.on_open_beside(move |id| {
+        if let Ok(id) = id.parse() {
+            a.model.borrow_mut().open_beside(id, Instant::now());
+        }
+        a.refresh();
+        a.to_ends();
+    });
+    let a = Rc::clone(app);
+    w.on_close_pane(move || {
+        a.model.borrow_mut().close_pane(Instant::now());
+        a.refresh();
+        a.to_ends();
+    });
+    let a = Rc::downgrade(app);
+    w.window().on_close_requested(move || {
+        if let Some(a) = a.upgrade() {
+            a.close();
+        }
+        CloseRequestResponse::HideWindow
+    });
+    let a = Rc::clone(app);
+    w.on_open_window(move |id| {
+        if let Ok(id) = id.parse() {
+            a.open_own(id);
+        }
+    });
+    let a = Rc::clone(app);
+    w.on_show_all(move || match windows().iter().find(|a| !a.solo && !a.closed.get()) {
+        Some(main) => main.to_front(),
+        None => {
+            if let Err(e) = open_window(Model::default(), None) {
+                a.model.borrow_mut().problem = Some(e);
+            }
+            a.refresh();
+        }
+    });
     let begin = on(app, |m| m.new_chat(Instant::now()));
     let greeted = w.as_weak();
     w.on_new_chat(move || {
@@ -257,17 +364,17 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         begin();
     });
     w.on_new_project(on(app, |m| m.new_project(Instant::now())));
-    w.on_interrupt(on(app, Model::interrupt));
+    act.on_interrupt(on(app, Model::interrupt));
     w.on_stop_everything(on(app, Model::stop_everything));
     w.on_resume(on(app, |m| m.resume(Instant::now())));
     w.on_uncovered(on(app, |m| m.uncovered(Instant::now())));
-    w.on_trust(on(app, |m| m.trust(Instant::now())));
-    w.on_do_not_trust(on(app, Model::do_not_trust));
+    act.on_trust(on(app, |m| m.trust(Instant::now())));
+    act.on_do_not_trust(on(app, Model::do_not_trust));
     w.on_ask_delete(on(app, |m| m.ask_delete(Instant::now())));
     w.on_keep(on(app, Model::keep));
     w.on_delete(on(app, |m| m.delete(Instant::now())));
     let a = Rc::clone(app);
-    w.on_rename(move |t| {
+    act.on_rename(move |t| {
         a.model.borrow_mut().rename(&t);
         a.refresh();
     });
@@ -308,17 +415,13 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
                 }
             }
         }
-        a.follow.set(true);
-        a.refresh();
-        a.to_end();
+        a.go_to_end();
     });
     let a = Rc::clone(app);
     w.on_step(move |by| {
         let list = order(&a.model.borrow().chats, &a.prefs.borrow());
         a.model.borrow_mut().step(by, &list, Instant::now());
-        a.follow.set(true);
-        a.refresh();
-        a.to_end();
+        a.go_to_end();
     });
     let a = Rc::clone(app);
     w.on_set_folder(move |f| {
@@ -420,17 +523,17 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         })
     });
     let a = Rc::clone(app);
-    w.on_add_files(move || a.add_files());
+    act.on_add_files(move || a.add_files());
     let a = Rc::clone(app);
-    w.on_remove_file(move |i| {
+    act.on_remove_file(move |i| {
         let gone = a.model.borrow_mut().detach(i as usize);
         gone.iter().for_each(|f| forget_picture(f));
         a.refresh();
     });
     let a = Rc::clone(app);
-    w.on_paste(move || a.paste());
+    act.on_paste(move || a.paste());
     let a = Rc::clone(app);
-    w.on_at_cursor(move |text, cursor| {
+    act.on_at_cursor(move |text, cursor| {
         {
             let mut n = a.names.borrow_mut();
             (n.text, n.cursor) = (text.into(), usize::try_from(cursor).unwrap_or_default());
@@ -438,7 +541,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         a.suggest();
     });
     let a = Rc::clone(app);
-    w.on_pick_name(move |i| a.pick_name(i as usize));
+    act.on_pick_name(move |i| a.pick_name(i as usize));
     let a = Rc::clone(app);
     w.window().on_winit_window_event(move |_, e| {
         if let WindowEvent::DroppedFile(f) = e {
@@ -449,29 +552,27 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     let a = Rc::clone(app);
     w.on_browse(move || a.browse());
     let a = Rc::clone(app);
-    w.on_send(move |t| {
+    act.on_send(move |t| {
         let taken = a.model.borrow_mut().say(&t);
         let saved = a.model.borrow().chat().and_then(|c| c.saved);
         if let Some(saved) = saved.filter(|s| taken && a.prefs.borrow().archived.contains(s)) {
             a.prefer(|p| p.archive(&[saved], false));
         }
-        a.follow.set(true);
-        a.refresh();
-        a.to_end();
+        a.go_to_end();
         // If it could not be sent after all, the words are back in the box and must stay there.
         taken && a.model.borrow().chat().is_some_and(|c| c.draft.is_empty() && c.files.is_empty())
     });
     let a = Rc::clone(app);
-    w.on_typed(move |t| a.model.borrow_mut().draft(&t));
+    act.on_typed(move |t| a.model.borrow_mut().draft(&t));
     let a = Rc::clone(app);
-    w.on_answer(move |card, allow| {
+    act.on_answer(move |card, allow| {
         if let Some((Ok(thread), Ok(card))) = card.split_once('/').map(|(t, c)| (t.parse(), c.parse())) {
             a.model.borrow_mut().answer(thread, card, allow, Instant::now());
         }
         a.refresh();
     });
     let a = Rc::clone(app);
-    w.on_begin_plan(move |card, edits| {
+    act.on_begin_plan(move |card, edits| {
         if let Some((Ok(thread), Ok(card))) = card.split_once('/').map(|(t, c)| (t.parse(), c.parse())) {
             let then = if edits { Mode::Edits } else { Mode::Ask };
             a.model.borrow_mut().begin_plan(thread, card, then, Instant::now());
@@ -479,24 +580,23 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         a.refresh();
     });
     let a = Rc::clone(app);
-    w.on_scrolled(move || {
-        a.end.stop();
-        a.follow.set(a.window.upgrade().is_some_and(|w| w.invoke_at_end()));
-    });
-    let a = Rc::clone(app);
-    w.on_resized(move || {
-        if a.follow.get() {
-            a.to_end();
+    act.on_scrolled(move |which, at_end| {
+        if let Some(p) = a.places.get(which as usize) {
+            p.end.stop();
+            p.follow.set(at_end);
         }
     });
     let a = Rc::clone(app);
-    w.on_open_tool(move |i| {
+    act.on_resized(move |which| {
+        if a.places.get(which as usize).is_some_and(|p| p.follow.get()) {
+            a.to_end(which);
+        }
+    });
+    let a = Rc::clone(app);
+    act.on_open_tool(move |i| {
         let item = a.model.borrow().chat().and_then(|c| c.items.get(i as usize).cloned());
         if let Some(Item::Began { chat, .. }) = item {
-            if let Some(w) = a.window.upgrade() {
-                w.invoke_show_chat(format!("saved/{chat}").into());
-            }
-            return;
+            return a.go_to(chat);
         }
         let file = match item {
             Some(Item::Tool { change: Some(change), .. }) => Some(change.file),
@@ -521,7 +621,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         a.refresh();
     });
     let a = Rc::clone(app);
-    w.on_ask_link(move |l| {
+    act.on_ask_link(move |l| {
         if web(&l) {
             *a.link.borrow_mut() = l.into();
         } else {
@@ -648,10 +748,11 @@ impl App {
         let old = n.since.is_none_or(|t| t.elapsed() > Duration::from_secs(10));
         if !n.looking && (!known || old) {
             n.looking = true;
+            let id = self.id;
             std::thread::spawn(move || {
                 let all = files::names(Path::new(&folder));
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(app) = HERE.with(|h| h.borrow().clone()) else { return };
+                    let Some(app) = window(id) else { return };
                     {
                         let mut n = app.names.borrow_mut();
                         (n.folder, n.all, n.since, n.looking) = (folder, all, Some(Instant::now()), false);
@@ -667,10 +768,6 @@ impl App {
     /// The files that Claude changed in this chat, and the lines of one of them.
     fn show_changes(&self, w: &Main, c: &Chat) {
         let all = changes::files(&c.items);
-        let (added, removed) =
-            all.iter().fold((0_u64, 0_u64), |(a, r), f| (a + u64::from(f.added), r + u64::from(f.removed)));
-        w.set_earlier(matches!(c.items.first(), Some(Item::Earlier(_))));
-        w.set_changed_lines(format!("+{added} \u{2212}{removed}").into());
         let shown = all.iter().map(|f| {
             let (name, place) = changes::place(&f.file, &c.folder);
             let (added, removed) = (format!("+{}", f.added).into(), format!("\u{2212}{}", f.removed).into());
@@ -723,7 +820,7 @@ impl App {
         };
         if let Some((text, cursor)) = new {
             self.model.borrow_mut().draft(&text);
-            w.set_draft(text.into());
+            set_draft(&w, self.at(), &text);
             w.invoke_cursor_to(cursor as i32);
         }
     }
@@ -732,7 +829,15 @@ impl App {
     fn prefer(self: &Rc<Self>, f: impl Fn(&mut Prefs)) {
         let home = proven_link::home().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
         match home.and_then(|h| Prefs::change(&h, &f)) {
-            Ok(p) => *self.prefs.borrow_mut() = p,
+            Ok(p) => {
+                // The other windows look the same.
+                for a in windows().into_iter().filter(|a| a.id != self.id && !a.closed.get()) {
+                    a.model.borrow_mut().modes.clone_from(&p.modes);
+                    a.prefs.borrow_mut().clone_from(&p);
+                    a.refresh();
+                }
+                *self.prefs.borrow_mut() = p;
+            }
             Err(e) => {
                 f(&mut self.prefs.borrow_mut());
                 self.model.borrow_mut().problem =
@@ -742,12 +847,108 @@ impl App {
         self.refresh();
     }
 
-    /// The window is gone. What the person confirmed is still carried out.
-    fn finish(&self) {
-        // Pictures that were pasted and never sent.
+    /// Opens this chat in a window of its own, or brings that window to the front.
+    fn open_own(self: &Rc<Self>, id: u64) {
+        let saved = self.model.borrow().chats.iter().find(|c| c.id == id).and_then(|c| c.saved);
+        let Some(saved) = saved else { return };
+        if let Some(a) = windows().into_iter().find(|a| a.only.get() == Some(saved) && !a.closed.get()) {
+            return a.to_front();
+        }
+        let Some(model) = self.model.borrow().alone(id, Instant::now()) else { return };
+        if let Err(e) = open_window(model, Some(saved)) {
+            self.model.borrow_mut().problem = Some(e);
+            self.refresh();
+        }
+    }
+
+    /// Shows a saved chat: in this window if it has all chats, or else where that can be.
+    fn go_to(self: &Rc<Self>, saved: u64) {
+        let all = windows();
+        let mut open = all.iter().filter(|a| !a.closed.get());
+        let to = if !self.solo { Some(self) } else { open.clone().find(|a| !a.solo) };
+        if let Some(a) = to {
+            if a.id != self.id {
+                a.to_front();
+            }
+            if let Some(w) = a.window.upgrade() {
+                w.invoke_show_chat(format!("saved/{saved}").into());
+            }
+        } else if let Some(a) = open.find(|a| a.only.get() == Some(saved)) {
+            a.to_front();
+        } else {
+            let id = self.model.borrow().chats.iter().find(|c| c.saved == Some(saved)).map(|c| c.id);
+            id.into_iter().for_each(|id| self.open_own(id));
+        }
+    }
+
+    fn to_front(self: &Rc<Self>) {
+        let Some(w) = self.window.upgrade() else { return };
+        w.window().with_winit_window(|w| {
+            w.set_minimized(false);
+            w.focus_window();
+        });
+        // Until now it can have been behind another window, so a press may be meant for that one.
+        self.model.borrow_mut().uncovered(Instant::now());
+        self.refresh();
+    }
+
+    fn has_focus(&self) -> bool {
+        self.window.upgrade().and_then(|w| w.window().with_winit_window(|w| w.has_focus())) == Some(true)
+    }
+
+    /// The person closed the window. Others may still be open.
+    fn close(&self) {
+        self.closed.set(true);
+        self.post();
+        let id = self.id;
+        // Not while the window itself is telling about it.
+        Timer::single_shot(Duration::ZERO, move || window(id).iter().for_each(|a| a.leave()));
+    }
+
+    /// Lets go of a closed window, once nothing that the person confirmed is under way.
+    fn leave(&self) {
+        // The last one is left to `finish`, which waits.
+        let others: Vec<_> = windows().into_iter().filter(|a| !a.closed.get()).collect();
+        let busy = self.sender.borrow().is_some() && self.model.borrow_mut().closing();
+        if others.is_empty() || busy {
+            return;
+        }
+        self.model.borrow_mut().leave_drafts();
+        self.pass_on(&others);
+        self.forget_unsent();
+        self.sender.take();
+        let gone = OPEN
+            .with_borrow_mut(|all| all.iter().position(|(_, a)| a.id == self.id).map(|at| all.remove(at)));
+        drop(gone);
+        // The list of chats may be gone with it.
+        others.iter().for_each(|a| a.refresh());
+    }
+
+    /// Tells the other windows what the background process does not.
+    fn pass_on(&self, others: &[Rc<Self>]) {
+        let tell = std::mem::take(&mut self.model.borrow_mut().tell);
+        for t in tell {
+            // What can only be used once goes to one window: the one for that chat, or the main one.
+            let own = |chat| others.iter().find(|a| a.only.get() == Some(chat));
+            let main = || others.iter().find(|a| !a.solo).or(others.first());
+            let to: Vec<_> = match t {
+                Tell::Draft { chat, .. } => own(chat).or_else(main).into_iter().collect(),
+                Tell::Problem(_) => main().into_iter().collect(),
+                _ => others.iter().collect(),
+            };
+            to.into_iter().for_each(|a| a.model.borrow_mut().told(t.clone(), Instant::now()));
+        }
+    }
+
+    /// Deletes pictures that were pasted and never sent.
+    fn forget_unsent(&self) {
         let m = self.model.borrow();
         m.chats.iter().flat_map(Chat::unsent).chain(m.forgotten.clone()).for_each(|f| forget_picture(&f));
-        drop(m);
+    }
+
+    /// The windows are gone. What the person confirmed is still carried out.
+    fn finish(&self) {
+        self.forget_unsent();
         let mut until = Instant::now() + Duration::from_secs(10);
         self.post();
         while self.sender.borrow().is_some() && self.model.borrow().busy_deleting() {
@@ -798,20 +999,28 @@ impl App {
                 }
             }
         }
+        if self.closed.get() {
+            self.forget_notifications();
+            self.post();
+            return self.leave();
+        }
         self.post();
         // Words that come back must be in the box before the next key is typed into it.
         let waits = {
-            let (m, s) = (self.model.borrow(), self.shown.borrow());
-            m.chat().is_some_and(|c| s.chat == Some(c.id) && s.given_back != c.given_back)
+            let m = self.model.borrow();
+            m.shown().iter().zip(&self.places).any(|(c, p)| {
+                let s = p.shown.borrow();
+                s.chat == Some(c.id) && s.given_back != c.given_back
+            })
         };
         if waits {
             self.frame.stop();
             self.refresh();
         } else if !self.frame.running() {
             // Text can arrive much faster than anyone can read it.
-            let app = Rc::clone(self);
+            let app = Rc::downgrade(self);
             let wait = FRAME.saturating_sub(self.drawn.get().elapsed());
-            self.frame.start(slint::TimerMode::SingleShot, wait, move || app.refresh());
+            self.frame.start(slint::TimerMode::SingleShot, wait, move || refresh(&app));
         }
     }
 
@@ -830,7 +1039,16 @@ impl App {
     }
 
     fn refresh(self: &Rc<Self>) {
+        if self.closed.get() {
+            return;
+        }
         self.post();
+        if !self.model.borrow().tell.is_empty() {
+            let others: Vec<_> =
+                windows().into_iter().filter(|a| a.id != self.id && !a.closed.get()).collect();
+            self.pass_on(&others);
+            others.iter().for_each(|a| a.refresh());
+        }
         let forgotten = std::mem::take(&mut self.model.borrow_mut().forgotten);
         forgotten.iter().for_each(|f| forget_picture(f));
         let modes = std::mem::take(&mut self.model.borrow_mut().keep_modes);
@@ -850,7 +1068,7 @@ impl App {
             waiting: c.status == Status::Waiting && c.thread.is_some(),
             working: c.starting
                 || (c.thread.is_some() && matches!(c.status, Status::Working | Status::Starting)),
-            current: Some(c.id) == m.selected,
+            current: Some(c.id) == m.selected || Some(c.id) == m.beside,
             saved: c.saved.is_some(),
             pinned: c.saved.is_some_and(|s| prefs.pins.contains(&s)),
             archived: c.saved.is_some_and(|s| prefs.archived.contains(&s)),
@@ -910,39 +1128,27 @@ impl App {
         w.set_link(self.link.borrow().as_str().into());
         let notes_settle = self.show_notes(&w, &m);
         let Some(c) = m.chat() else { return };
+        if self.solo {
+            if c.fresh() {
+                // Its chat was deleted or archived, so there is nothing left to show.
+                let _ = w.hide();
+                drop((m, prefs));
+                return self.close();
+            }
+            self.only.set(c.saved.or(self.only.get()));
+            w.set_window_title(c.title().into());
+            w.set_orphan(windows().iter().all(|a| a.solo || a.closed.get()));
+        }
 
-        w.set_heading(match m.notes.folder() {
-            Some(f) => format!("Shared notes in {}", short_folder(f)).into(),
-            None => c.title().into(),
-        });
-        w.set_has_notes(!c.fresh());
-        w.set_chat_notes_waiting(m.notes_waiting.get(&c.folder).map_or(0, |n| *n as i32));
-        w.set_status(match status(c) {
-            _ if !m.connected => "Connecting".into(),
-            // Nothing to say about a chat that waits for the person's next message.
-            "Ready" => SharedString::new(),
-            s => s.into(),
-        });
-        w.set_working(matches!(c.status, Status::Working | Status::Waiting) && c.thread.is_some());
-        w.set_running(c.thread.is_some());
-        w.set_choosing(c.fresh());
-        w.set_project(c.team == Team::Main);
-        w.set_project_hint(project_hint(m.mode_of(c)).into());
-        // The chat that started this one, if it is still there.
-        let main = m.chats.iter().find(|o| o.saved.map(Team::StartedBy) == Some(c.team));
-        w.set_main_chat(main.map(|m| m.id.to_string()).unwrap_or_default().into());
-        w.set_main_title(main.map(Chat::title).unwrap_or_default().into());
-        w.set_saved(c.saved.is_some());
-        w.set_chat(c.id.to_string().into());
+        w.set_notes_heading(
+            m.notes
+                .folder()
+                .map(|f| format!("Shared notes in {}", short_folder(f)))
+                .unwrap_or_default()
+                .into(),
+        );
         w.set_nothing_found(m.searched && m.found.is_empty());
-        w.set_can_delete(m.connected && c.may_delete());
-        w.set_pinned(entry(c).pinned);
-        w.set_archived(entry(c).archived);
-        w.set_folder(c.folder.trim().into());
         w.set_may_add(cfg!(windows));
-        let files = c.files.iter().map(|f| files::label(f).into());
-        same_or_set(&w.get_files(), files.collect(), |v| w.set_files(v));
-        w.set_folder_name(short_folder(c.folder.trim()).into());
         let known = m.trusted.iter().take(8).map(|f| Choice {
             id: f.into(),
             text: short_folder(f).into(),
@@ -957,15 +1163,8 @@ impl App {
             ..Choice::default()
         });
         same_or_set(&w.get_folders(), known.chain(browse).collect(), |v| w.set_folders(v));
-        // What a chat from an earlier time runs with is not known here.
-        let model = c.model.as_deref().or((c.fresh() || c.usual).then_some(USUAL));
-        let name = MODELS.iter().find(|(id, ..)| Some(*id) == model).map_or("Model", |(_, name, _)| name);
-        let effort = Model::effort_of(c);
-        let shown = EFFORTS.iter().find(|(e, _)| Some(*e) == effort);
-        w.set_model_name(shown.map_or(name.into(), |(_, e)| format!("{name}, {e}").into()));
+        let (model, effort) = (model_of(c), Model::effort_of(c));
         let (may_model, may_effort) = (m.may_choose_model(), m.may_choose_effort());
-        w.set_may_model(may_model);
-        w.set_may_effort(may_effort);
         let models = MODELS.iter().map(|(id, name, hint)| Choice {
             id: (*id).into(),
             text: (*name).into(),
@@ -991,22 +1190,7 @@ impl App {
             first.above = "Effort".into();
         }
         same_or_set(&w.get_models(), models.chain(levels).collect(), |v| w.set_models(v));
-        let context = c.context.map(|c| Used {
-            name: "Conversation".into(),
-            part: usage::part(c),
-            text: usage::context(c).into(),
-        });
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let limits = m.limits.iter().filter_map(|(span, l)| {
-            let (name, text) = (usage::name(*span).into(), usage::limit(*l, now)?.into());
-            Some(Used { name, part: l.percent as f32 / 100.0, text })
-        });
-        same_or_set(&w.get_usage(), context.into_iter().chain(limits).collect(), |v| w.set_usage(v));
-
         let mode = m.mode_of(c);
-        let name = MODES.iter().find(|m| m.0 == mode).map_or("", |m| m.2);
-        w.set_mode_name(name.into());
-        w.set_may_mode(m.may_choose_mode());
         let modes = MODES.iter().map(|(m, id, name, hint)| Choice {
             id: (*id).into(),
             text: (*name).into(),
@@ -1016,22 +1200,7 @@ impl App {
             above: SharedString::new(),
         });
         same_or_set(&w.get_modes(), modes.collect(), |v| w.set_modes(v));
-
-        w.set_asking(c.look.is_some());
-        if let Some(l) = &c.look {
-            w.set_ask_folder(l.folder.as_str().into());
-            w.set_ask_program(l.program.as_str().into());
-            let list = l.findings.iter().enumerate();
-            let list = list.map(|(i, f)| format!("{}. {}", i + 1, f.replace('\n', "\n    ")));
-            w.set_findings(list.collect::<Vec<_>>().join("\n").into());
-            w.set_findings_count(l.findings.len() as i32);
-            w.set_ask(format!("{}/{}", c.id, l.seen).into());
-        }
-
         let now = Instant::now();
-        let (may, may_trust) = (m.may_allow(now), m.may_trust(now));
-        w.set_may_allow(may);
-        w.set_may_trust(may_trust);
         let may_resume = m.may_resume(now);
         let deleting = m.deleting(now);
         w.set_deleting(deleting.is_some());
@@ -1042,48 +1211,69 @@ impl App {
         let kept = m.picked.as_ref().map_or(0, |p| p.len().saturating_sub(titles.len()));
         w.set_deleting_kept(kept as i32);
         w.set_may_resume(may_resume);
+        let shown = m.shown();
+        let settling = |c: &&Chat| {
+            (c.look.is_some() && !m.may_trust_in(c, now)) || (!c.cards.is_empty() && !m.may_allow_in(c, now))
+        };
         if m.connected
             && ((m.stopped && !may_resume)
                 || deleting == Some(false)
                 || notes_settle
-                || (c.look.is_some() && !may_trust)
-                || (!c.cards.is_empty() && !may))
+                || shown.iter().any(settling))
         {
-            let app = Rc::clone(self);
+            let app = Rc::downgrade(self);
             self.settle
-                .start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || app.refresh());
+                .start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || refresh(&app));
         }
-        w.set_cards(c.cards.len() as i32);
-        if let Some(card) = c.cards.first() {
-            w.set_card_tool(card.tool.as_str().into());
-            w.set_card_plan(card.plan);
-            w.set_card_details(match card.details.as_str() {
-                "" if card.plan => {
-                    "Claude did not say what the plan is. It may have written it above.".into()
-                }
-                details => details.into(),
-            });
-            w.set_card(format!("{}/{}", c.thread.unwrap_or_default(), card.card).into());
-        }
-
-        let given_back = {
-            let s = self.shown.borrow();
-            s.chat != Some(c.id) || s.given_back != c.given_back
-        };
         self.show_changes(&w, c);
-        let changed = self.show(&m, c);
-        if given_back {
-            w.set_draft(c.draft.as_str().into());
-            // Names belong to what was being typed. The box says so again when something is.
-            self.names.borrow_mut().text.clear();
+        w.set_split(shown.len() > 1);
+        let at = self.at();
+        w.set_at(at);
+        let (mut names_gone, mut to_ends) = (false, vec![]);
+        for (which, (c, place)) in shown.iter().zip(&self.places).enumerate() {
+            let which = which as i32;
+            let old = if which == 0 { w.get_first() } else { w.get_second() };
+            let pane = pane(&m, c, &prefs, &old, now);
+            if which == 0 {
+                w.set_first(pane);
+            } else {
+                w.set_second(pane);
+            }
+            let given_back = {
+                let s = place.shown.borrow();
+                s.chat != Some(c.id) || s.given_back != c.given_back
+            };
+            if show(place, &m, c, prefs.view) && place.follow.get() {
+                to_ends.push(which);
+            }
+            if given_back {
+                set_draft(&w, which, &c.draft);
+                // Names belong to what was being typed. The box says so again when something is.
+                if which == at {
+                    self.names.borrow_mut().text.clear();
+                    names_gone = true;
+                }
+            }
         }
-        drop(m);
-        if given_back {
+        if shown.len() == 1 {
+            // Nothing stays behind that would come up again for a moment.
+            let right = &self.places[1];
+            if right.shown.take().chat.is_some() {
+                right.rows.set_vec(Vec::new());
+                w.set_second(Pane::default());
+            }
+        }
+        drop(shown);
+        drop((m, prefs));
+        if names_gone {
             self.show_names(&w, vec![]);
         }
-        if changed && self.follow.get() {
-            self.to_end();
-        }
+        to_ends.into_iter().for_each(|which| self.to_end(which));
+    }
+
+    /// Where the chat is that the person used last: 0 on the left, 1 on the right.
+    fn at(&self) -> i32 {
+        i32::from(self.model.borrow().on_right)
     }
 
     /// Says outside the window what happened, if the person looks at something else.
@@ -1093,19 +1283,21 @@ impl App {
         if alerts.is_empty() || self.prefs.borrow().quiet {
             return;
         }
-        let ask = winit::window::UserAttentionType::Informational;
-        let elsewhere = w.window().with_winit_window(|w| {
-            let elsewhere = !w.has_focus();
-            if elsewhere {
-                w.request_user_attention(Some(ask));
-            }
-            elsewhere
-        });
-        if elsewhere != Some(true) {
+        let all = windows();
+        // The main window tells about every chat. Without it, each window tells about its own.
+        if self.solo && all.iter().any(|a| !a.solo && !a.closed.get()) {
+            return;
+        }
+        // It sees that chat now, in the window for it or in the one with the list.
+        let seen: Vec<_> = all.iter().filter(|a| a.has_focus()).map(|a| a.only.get()).collect();
+        if seen.contains(&None) {
             return;
         }
         let m = self.model.borrow();
         for c in &m.chats {
+            if c.saved.is_some_and(|s| seen.contains(&Some(s))) || (self.solo && c.saved != self.only.get()) {
+                continue;
+            }
             // Only the newest about each chat.
             let Some((_, what)) = alerts.iter().rev().find(|(id, _)| *id == c.id) else { continue };
             let text = match what {
@@ -1113,11 +1305,18 @@ impl App {
                 Alert::Stopped => "Claude has stopped.",
                 Alert::NeedsYou => "Claude needs your answer.",
             };
-            let id = c.id;
+            let ask = winit::window::UserAttentionType::Informational;
+            w.window().with_winit_window(|w| w.request_user_attention(Some(ask)));
+            let (id, saved, here) = (c.id, c.saved, self.id);
             // Windows may not allow notifications. The sidebar says the same.
             let _ = notify::notify(&tag(id, c.saved), &c.title(), text, move || {
                 let _ = slint::invoke_from_event_loop(move || {
-                    HERE.with(|h| h.borrow().iter().for_each(|a| a.come_to(id)));
+                    // The window that told about it may be closed.
+                    let own = || windows().into_iter().find(|a| a.solo && a.only.get() == saved);
+                    match window(here).filter(|a| !a.closed.get()) {
+                        Some(a) => a.come_to(id),
+                        None => own().filter(|a| !a.closed.get()).iter().for_each(App::to_front),
+                    }
                 });
             });
         }
@@ -1125,12 +1324,14 @@ impl App {
 
     /// The person pressed a notification about this chat.
     fn come_to(self: &Rc<Self>, id: u64) {
-        let Some(w) = self.window.upgrade() else { return };
-        w.window().with_winit_window(|w| {
-            w.set_minimized(false);
-            w.focus_window();
-        });
-        if self.model.borrow().chats.iter().any(|c| c.id == id) {
+        let chat = self.model.borrow().chats.iter().find(|c| c.id == id).map(|c| c.saved);
+        let Some(saved) = chat else { return self.to_front() };
+        // It may have a window of its own.
+        if let Some(a) = windows().iter().find(|a| a.solo && a.only.get() == saved && !a.closed.get()) {
+            return a.to_front();
+        }
+        self.to_front();
+        if let Some(w) = self.window.upgrade() {
             w.invoke_show_chat(id.to_string().into());
         }
     }
@@ -1180,76 +1381,201 @@ impl App {
         n.settling(now)
     }
 
-    /// Goes to the end of the conversation. The list only learns how tall new rows are by drawing
-    /// them, so this is done again a few times.
-    fn to_end(self: &Rc<Self>) {
-        let app = Rc::clone(self);
-        let left = Cell::new(6);
-        self.end.start(slint::TimerMode::Repeated, Duration::from_millis(25), move || {
-            left.set(left.get() - 1);
-            if let Some(w) = app.window.upgrade() {
-                w.invoke_to_end();
-            }
-            if left.get() == 0 {
-                app.end.stop();
-            }
-        });
-        if let Some(w) = self.window.upgrade() {
-            w.invoke_to_end();
+    /// The person went to a chat or said something in it.
+    fn go_to_end(self: &Rc<Self>) {
+        let at = self.at();
+        self.places[at as usize].follow.set(true);
+        self.refresh();
+        self.to_end(at);
+    }
+
+    /// The same in every chat on the screen, because the places changed.
+    fn to_ends(self: &Rc<Self>) {
+        for (which, p) in self.places.iter().enumerate() {
+            p.follow.set(true);
+            self.to_end(which as i32);
         }
     }
 
-    /// Brings the rows up to date. Returns whether any changed.
-    fn show(&self, m: &Model, c: &Chat) -> bool {
-        let mut s = self.shown.borrow_mut();
-        let view = self.prefs.borrow().view;
-        if s.chat != Some(c.id) || s.view != view {
-            *s = Shown { chat: Some(c.id), view, ..Shown::default() };
-            self.rows.set_vec(Vec::new());
-        } else if s.version == c.version
-            && s.given_back == c.given_back
-            && s.items.iter().all(|(item, was, _)| *was == other(m, item))
-        {
-            return false;
+    /// Goes to the end of the conversation in this place. The list only learns how tall new rows are by
+    /// drawing them, so this is done again a few times.
+    fn to_end(self: &Rc<Self>, which: i32) {
+        let Some(place) = self.places.get(which as usize) else { return };
+        let app = Rc::downgrade(self);
+        let left = Cell::new(6);
+        place.end.start(slint::TimerMode::Repeated, Duration::from_millis(25), move || {
+            let Some(app) = app.upgrade() else { return };
+            left.set(left.get() - 1);
+            if let Some(w) = app.window.upgrade() {
+                w.invoke_to_end(which);
+            }
+            if left.get() == 0 {
+                app.places[which as usize].end.stop();
+            }
+        });
+        if let Some(w) = self.window.upgrade() {
+            w.invoke_to_end(which);
         }
-        s.version = c.version;
-        s.given_back = c.given_back;
-        let mut at = 0;
-        let mut changed = false;
-        for (i, item) in c.items.iter().enumerate() {
-            let other = other(m, item);
-            if let Some((old, was, n)) = s.items.get(i) {
-                if old == item && *was == other {
-                    at += n;
-                    continue;
-                }
-            }
-            changed = true;
-            let new = rows(i, item, &other, view, &c.folder);
-            let had = s.items.get(i).map_or(0, |x| x.2);
-            for (j, row) in new.iter().enumerate() {
-                if j >= had {
-                    self.rows.insert(at + j, row.clone());
-                } else if self.rows.row_data(at + j).as_ref() != Some(row) {
-                    self.rows.set_row_data(at + j, row.clone());
-                }
-            }
-            for _ in new.len()..had {
-                self.rows.remove(at + new.len());
-            }
-            at += new.len();
-            if i < s.items.len() {
-                s.items[i] = (item.clone(), other, new.len());
-            } else {
-                s.items.push((item.clone(), other, new.len()));
+    }
+}
+
+/// Brings the rows up to date. Returns whether any changed.
+fn show(place: &Place, m: &Model, c: &Chat, view: View) -> bool {
+    let (rows_here, mut s) = (&place.rows, place.shown.borrow_mut());
+    if s.chat != Some(c.id) || s.view != view {
+        *s = Shown { chat: Some(c.id), view, ..Shown::default() };
+        rows_here.set_vec(Vec::new());
+    } else if s.version == c.version
+        && s.given_back == c.given_back
+        && s.items.iter().all(|(item, was, _)| *was == other(m, item))
+    {
+        return false;
+    }
+    s.version = c.version;
+    s.given_back = c.given_back;
+    let mut at = 0;
+    let mut changed = false;
+    for (i, item) in c.items.iter().enumerate() {
+        let other = other(m, item);
+        if let Some((old, was, n)) = s.items.get(i) {
+            if old == item && *was == other {
+                at += n;
+                continue;
             }
         }
-        s.items.truncate(c.items.len());
-        while self.rows.row_count() > at {
-            self.rows.remove(at);
-            changed = true;
+        changed = true;
+        let new = rows(i, item, &other, view, &c.folder);
+        let had = s.items.get(i).map_or(0, |x| x.2);
+        for (j, row) in new.iter().enumerate() {
+            if j >= had {
+                rows_here.insert(at + j, row.clone());
+            } else if rows_here.row_data(at + j).as_ref() != Some(row) {
+                rows_here.set_row_data(at + j, row.clone());
+            }
         }
-        changed
+        for _ in new.len()..had {
+            rows_here.remove(at + new.len());
+        }
+        at += new.len();
+        if i < s.items.len() {
+            s.items[i] = (item.clone(), other, new.len());
+        } else {
+            s.items.push((item.clone(), other, new.len()));
+        }
+    }
+    s.items.truncate(c.items.len());
+    while rows_here.row_count() > at {
+        rows_here.remove(at);
+        changed = true;
+    }
+    changed
+}
+
+/// The name of the model that the person chose. What a chat from an earlier time runs with is not known here.
+fn model_of(c: &Chat) -> Option<&str> {
+    c.model.as_deref().or((c.fresh() || c.usual).then_some(USUAL))
+}
+
+/// Everything that the window shows about this chat. Lists that are the same as in `old` are taken from there.
+fn pane(m: &Model, c: &Chat, prefs: &Prefs, old: &Pane, now: Instant) -> Pane {
+    fn same_or<T: Clone + PartialEq + 'static>(old: &ModelRc<T>, new: Vec<T>) -> ModelRc<T> {
+        let mut list = old.clone();
+        same_or_set(old, new, |v| list = v);
+        list
+    }
+    let known = |list: &[u64]| c.saved.is_some_and(|s| list.contains(&s));
+    // The chat that started this one, if it is still there.
+    let main = m.chats.iter().find(|o| o.saved.map(Team::StartedBy) == Some(c.team));
+    let model = MODELS.iter().find(|(id, ..)| Some(*id) == model_of(c)).map_or("Model", |(_, name, _)| name);
+    let effort = Model::effort_of(c);
+    let effort = EFFORTS.iter().find(|(e, _)| Some(*e) == effort);
+    let context = c.context.map(|c| Used {
+        name: "Conversation".into(),
+        part: usage::part(c),
+        text: usage::context(c).into(),
+    });
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let limits = m.limits.iter().filter_map(|(span, l)| {
+        let (name, text) = (usage::name(*span).into(), usage::limit(*l, time)?.into());
+        Some(Used { name, part: l.percent as f32 / 100.0, text })
+    });
+    let mode = m.mode_of(c);
+    let files = changes::files(&c.items);
+    let (added, removed) =
+        files.iter().fold((0_u64, 0_u64), |(a, r), f| (a + u64::from(f.added), r + u64::from(f.removed)));
+    let mut p = Pane {
+        chat: c.id.to_string().into(),
+        heading: c.title().into(),
+        status: match status(c) {
+            _ if !m.connected => "Connecting".into(),
+            // Nothing to say about a chat that waits for the person's next message.
+            "Ready" => SharedString::new(),
+            s => s.into(),
+        },
+        working: matches!(c.status, Status::Working | Status::Waiting) && c.thread.is_some(),
+        running: c.thread.is_some(),
+        choosing: c.fresh(),
+        project: c.team == Team::Main,
+        project_hint: project_hint(mode).into(),
+        main_chat: main.map(|m| m.id.to_string()).unwrap_or_default().into(),
+        main_title: main.map(Chat::title).unwrap_or_default().into(),
+        folder: c.folder.trim().into(),
+        folder_name: short_folder(c.folder.trim()).into(),
+        files: same_or(&old.files, c.files.iter().map(|f| files::label(f).into()).collect()),
+        model_name: effort.map_or(model.into(), |(_, e)| format!("{model}, {e}").into()),
+        may_model: m.may_choose_model_of(c),
+        may_effort: m.may_choose_mode_of(c),
+        usage: same_or(&old.usage, context.into_iter().chain(limits).collect()),
+        mode_name: MODES.iter().find(|m| m.0 == mode).map_or("", |m| m.2).into(),
+        may_mode: m.may_choose_mode_of(c),
+        cards: c.cards.len() as i32,
+        may_allow: m.may_allow_in(c, now),
+        may_trust: m.may_trust_in(c, now),
+        saved: c.saved.is_some(),
+        pinned: known(&prefs.pins),
+        archived: known(&prefs.archived),
+        can_delete: m.connected && c.may_delete(),
+        has_notes: !c.fresh(),
+        chat_notes_waiting: m.notes_waiting.get(&c.folder).map_or(0, |n| *n as i32),
+        changed: !files.is_empty(),
+        changed_lines: format!("+{added} \u{2212}{removed}").into(),
+        earlier: matches!(c.items.first(), Some(Item::Earlier(_))),
+        ..Pane::default()
+    };
+    if let Some(l) = &c.look {
+        p.asking = true;
+        p.ask_folder = l.folder.as_str().into();
+        p.ask_program = l.program.as_str().into();
+        let list = l.findings.iter().enumerate();
+        let list = list.map(|(i, f)| format!("{}. {}", i + 1, f.replace('\n', "\n    ")));
+        p.findings = list.collect::<Vec<_>>().join("\n").into();
+        p.findings_count = l.findings.len() as i32;
+        p.ask = format!("{}/{}", c.id, l.seen).into();
+    }
+    if let Some(card) = c.cards.first() {
+        p.card_tool = card.tool.as_str().into();
+        p.card_plan = card.plan;
+        p.card_details = match card.details.as_str() {
+            "" if card.plan => "Claude did not say what the plan is. It may have written it above.".into(),
+            details => details.into(),
+        };
+        p.card = format!("{}/{}", c.thread.unwrap_or_default(), card.card).into();
+    }
+    p
+}
+
+fn set_draft(w: &Main, which: i32, text: &str) {
+    if which == 0 {
+        w.set_first_draft(text.into());
+    } else {
+        w.set_second_draft(text.into());
+    }
+}
+
+/// For timers, which must not keep a closed window.
+fn refresh(app: &std::rc::Weak<App>) {
+    if let Some(app) = app.upgrade() {
+        app.refresh();
     }
 }
 

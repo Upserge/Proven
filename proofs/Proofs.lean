@@ -731,13 +731,14 @@ def Stricter : Mode → Mode → Mode
   | .Ask, _ | _, .Ask => .Ask
   | .Edits, .Edits => .Edits
 
-/-- The mode for a chat that another chat starts: what the person lets that other chat do, or what they
-    chose last for this one if that is less. -/
+/-- The mode for a chat that another chat starts or writes to: what the person lets that other chat do, or
+    what was chosen last for this one if that is less. -/
 def Shared (p : SharePermit) : Option Mode → Mode
   | none => p.mode
   | some last => Stricter p.mode last
 
-/-- What the person chose last, or let the chat have that started this one. Before that, the strictest. -/
+/-- What the person chose last, or let the chat have that started this one or wrote to it. Before that, the
+    strictest. -/
 def chosen : List (Event × Action) → Mode
   | [] => .Plan
   | (.UserChose m _, _) :: _ => m
@@ -819,8 +820,8 @@ theorem inv {init h g} (n : new = ok init) (H : History step init h g) :
     exact k h a ih.1 ih.2.1 ih.2.2
 
 /-- RULE B2. `claude` is put in a mode exactly when the person chooses that very mode, or when another
-    chat starts it and it is the stricter of what the person lets that chat do and what they chose last
-    for this one. -/
+    chat starts it or writes to it, and it is the stricter of what the person lets that chat do and what was
+    chosen last for this one. -/
 theorem used_iff {g e g' a} (st : step g e = ok (g', a)) (p : ModePermit) :
     a = .Use p ↔ ∃ c, e = .UserChose p.mode c ∨
       ∃ q last, e = .StartedBy q last c ∧ p.mode = Shared q last := by
@@ -828,7 +829,7 @@ theorem used_iff {g e g' a} (st : step g e = ok (g', a)) (p : ModePermit) :
   rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
   exact m p
 
-/-- RULE B4. What a chat passes on to the chats it starts is exactly the mode that is chosen for it. -/
+/-- RULE B4. What a chat passes on to the chats it starts or writes to is exactly the mode that is chosen for it. -/
 theorem shared_iff {init h g e g' a} (n : new = ok init) (H : History step init h g)
     (st : step g e = ok (g', a)) (p : SharePermit) :
     a = .Share p ↔ e = .StartsChat ∧ p.mode = chosen h := by

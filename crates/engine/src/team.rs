@@ -23,7 +23,7 @@ pub const TOOLS: &[Tool] = &[
             can go on side by side, and keep this chat for planning, for the person's questions and for \
             putting the results together. The other chat knows the project's shared notes but nothing of this \
             conversation, so write everything it needs into the task. It works in the same files as the \
-            others, so do not let two chats change the same ones. It has the same permission mode as this \
+            others, so do not let two chats change the same ones. It never does more without asking than this \
             chat, and asks the person itself. When it is done, its last reply reaches you as a message, so do \
             not wait or ask for it: end your turn instead.",
         input: r#"{"type":"object","properties":{"title":{"type":"string","maxLength":80,"description":"A few words that tell the person what the chat does"},"task":{"type":"string","maxLength":50000}},"required":["title","task"],"additionalProperties":false}"#,
@@ -147,11 +147,7 @@ impl All {
         }
         let main = self.threads.iter().find(|(_, t)| t.chat == Some(main) && !t.ending).map(|(n, _)| *n);
         if let Some(main) = main {
-            let text = format!(
-                "The chats of this project have sent each other {MESSAGES} messages since you last said \
-                 something, so the next ones wait. Say something to let them go on."
-            );
-            self.emit(main, Event::Notice { text });
+            self.emit(main, Event::Held {});
         }
     }
 
@@ -222,16 +218,25 @@ impl Engine {
         else {
             return Err("The chat could not be started.".into());
         };
-        let sent = self.introduce(&main, new).and_then(|pass| self.pass_on(new, one, pass, &main, task));
+        // Its main chat may have ended meanwhile.
+        let still = self.lock().main(thread).map(drop);
+        let sent = still
+            .and_then(|()| self.introduce(&main, new))
+            .and_then(|pass| self.pass_on(new, one, pass, &main, task));
         if let Err(e) = sent {
-            if let Some(t) = self.lock().threads.get_mut(&new) {
-                t.quiet = true;
-                t.end();
-            }
+            self.give_up(new);
             return Err(format!("The chat could not be started: {e}"));
         }
         self.lock().emit(thread, Event::Began { chat, title });
         Ok(format!("Started chat {chat}. Its last reply will reach you as a message when it is done."))
+    }
+
+    /// Ends a chat that was started for a message which it cannot have.
+    fn give_up(&self, thread: u64) {
+        if let Some(t) = self.lock().threads.get_mut(&thread) {
+            t.quiet = true;
+            t.end();
+        }
     }
 
     /// Lets a new chat and its main chat write to each other, and asks for the first message.
@@ -255,13 +260,17 @@ impl Engine {
             .ok_or(NOT_YOURS)?;
         let mut all = self.lock();
         let one = all.message(&main.folder)?;
-        let share = all.running(thread)?.session.share_mode();
-        drop(all);
+        let share = all.running(thread)?.session.share_mode().ok_or(GONE)?;
         let to = match running {
-            Some(to) => to,
+            Some(to) => {
+                let follows = all.running(to)?.session.follow(share);
+                drop(all);
+                follows.then_some(to).ok_or(GONE)?
+            }
             None => {
+                drop(all);
                 let last = crate::engine::kept_mode(last)?;
-                let mode = share.and_then(|p| First::shared(p, last)).ok_or(GONE)?;
+                let mode = First::shared(share, last).ok_or(GONE)?;
                 let begin = Begin::Claude { main: main.chat, title: String::new(), mode };
                 match self.start(&main.folder, Some(chat), main.how.clone(), begin)? {
                     Reply::Started { thread, .. } => thread,
@@ -269,9 +278,16 @@ impl Engine {
                 }
             }
         };
-        let member = self.lock().running(to)?.member.ok_or(GONE)?;
-        let pass = self.notes.pass(main.member, member)?;
-        self.pass_on(to, one, pass, &main, text)?;
+        let member = self.lock().running(to).map(|t| t.member);
+        let sent = member
+            .and_then(|m| self.notes.pass(main.member, m.ok_or(GONE)?))
+            .and_then(|pass| self.pass_on(to, one, pass, &main, text));
+        if let Err(e) = sent {
+            if running.is_none() {
+                self.give_up(to);
+            }
+            return Err(e);
+        }
         Ok(match running {
             Some(_) => format!("Chat {chat} has your message."),
             None => format!("Chat {chat} had ended. It goes on now, with your message."),
@@ -290,7 +306,7 @@ impl Engine {
             let now = match running.map(crate::engine::Thread::status) {
                 None => "has ended",
                 Some(Status::Starting) => "is starting",
-                Some(Status::Idle) => "is done",
+                Some(Status::Idle) => running.map_or("is done", |t| t.outcome),
                 Some(Status::Working) => "is working",
                 Some(Status::Waiting) => "waits for the person",
             };

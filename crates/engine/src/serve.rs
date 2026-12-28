@@ -238,6 +238,7 @@ fn slow(r: &Request) -> bool {
         | Request::Entries { .. }
         | Request::RenameChat { .. }
         | Request::DeleteChat { .. }
+        | Request::KeepMode { .. }
         | Request::Notes { .. }
         | Request::SaveNote { .. }
         | Request::ApproveNote { .. }

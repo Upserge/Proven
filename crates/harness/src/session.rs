@@ -321,6 +321,20 @@ impl State {
         }
     }
 
+    /// A chat that may do this much writes to this one, which may then do no more than that.
+    fn follow(&mut self, permit: SharePermit) -> bool {
+        let modes::Action::Share(own) = self.decide_mode(modes::Event::StartsChat) else { return false };
+        if own.mode() == permit.mode() {
+            return true;
+        }
+        self.changes += 1;
+        let change = self.changes;
+        match self.decide_mode(modes::Event::StartedBy { permit, last: Some(own.mode()), change }) {
+            modes::Action::Use(permit) => self.send(&protocol::set_mode(permit, &format!("{MODE}{change}"))),
+            _ => false,
+        }
+    }
+
     /// Returns false if the program has ended or is closing. The reader reports that too.
     fn send(&self, v: &Value) -> bool {
         self.out.as_ref().is_some_and(|out| out.send(v.to_string()).is_ok())
@@ -708,12 +722,18 @@ impl Session {
         self.say_after(Some(text), about)
     }
 
-    /// Lets this chat start another one, which may do as much without asking as this one.
+    /// Lets this chat start another one or write to it, which may do as much without asking as this one.
     pub fn share_mode(&self) -> Option<SharePermit> {
         match lock(&self.shared.state).decide_mode(modes::Event::StartsChat) {
             modes::Action::Share(permit) => Some(permit),
             _ => None,
         }
+    }
+
+    /// Before a message from another chat, which gave `permit`: from here on this one does no more without
+    /// asking than that one. Returns false if it is too late.
+    pub fn follow(&self, permit: SharePermit) -> bool {
+        lock(&self.shared.state).follow(permit)
     }
 
     /// Answers `Update::Asked`. Returns false if `claude` no longer waits for it.

@@ -1927,6 +1927,12 @@ fn the_mode_changes_when_claude_says_so() {
     t.answer(n, Ok(Reply::Look(look(true))));
     assert!(matches!(t.asks().1, Request::Start { chat: Some(70), mode: Mode::Plan, .. }));
 
+    // Kept at once while it does not run, because its main chat can start it again.
+    let mut t = Test::running();
+    t.event(7, Event::Ended { code: Some(0) });
+    t.m.choose_mode(Mode::Plan);
+    assert_eq!(t.asks().1, Request::KeepMode { chat: 70, mode: Mode::Plan });
+
     let mut t = Test::running();
     t.m.disconnect();
     t.m.choose_mode(Mode::Edits);
@@ -2329,6 +2335,10 @@ fn a_chat_that_claude_started_says_only_what_needs_the_person() {
     t.event(8, Event::Answered { card: 1, allowed: true });
     t.event(8, Event::Passed { from: 70, text: "go on".into() });
     assert!(!by_number(&t, 71).failed);
+    // Its main chat can hear no more until the person says something.
+    let main = by_number(&t, 70).id;
+    t.event(7, Event::Held {});
+    assert_eq!(std::mem::take(&mut t.m.alerts), [(main, Alert::NeedsYou)]);
     // Nobody else would say it once the main chat has ended.
     t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
     t.event(7, Event::Ended { code: Some(0) });

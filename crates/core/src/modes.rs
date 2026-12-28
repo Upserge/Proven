@@ -23,9 +23,9 @@ pub enum Event {
     UserChose { mode: Mode, change: u64 },
     /// `claude` answered this choice. Everything it says from here on is said in the new mode.
     Answered { change: u64 },
-    /// This chat starts another one, or starts it again.
+    /// This chat starts another one, starts it again, or writes to it.
     StartsChat,
-    /// Another chat starts this one. `last` is what the person chose last for it, if it ran before.
+    /// Another chat starts this one, or writes to it. `last` is what was chosen last for it, if it ran before.
     StartedBy { permit: SharePermit, last: Option<Mode>, change: u64 },
     /// `claude` says which mode it is in. `None` is any mode that this app does not offer.
     Reported { mode: Option<Mode> },
@@ -42,7 +42,7 @@ impl ModePermit {
     }
 }
 
-/// How much the person lets one chat do, for one start of another chat by it.
+/// How much the person lets one chat do, for one start of another chat by it or one message to it.
 pub struct SharePermit {
     mode: Mode,
 }

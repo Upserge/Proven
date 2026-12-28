@@ -97,6 +97,11 @@ pub enum Request {
         thread: u64,
         mode: Mode,
     },
+    /// The same for a saved chat that does not run, for when its main chat starts it again.
+    KeepMode {
+        chat: u64,
+        mode: Mode,
+    },
     Say {
         thread: u64,
         text: String,
@@ -471,6 +476,9 @@ pub enum Event {
     Complaint {
         text: String,
     },
+    /// Chats of this project have something for this main chat, but no more messages may pass until the
+    /// person says something.
+    Held {},
     /// Something this app did or could not do.
     Notice {
         text: String,

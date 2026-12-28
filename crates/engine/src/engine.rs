@@ -91,8 +91,14 @@ pub struct Thread {
     pub title: String,
     /// The model it was started with.
     pub model: Option<String>,
-    /// The person stopped it, so its main chat is not told that it is done.
+    /// The person ended it, so its main chat is not told that it is done.
     pub quiet: bool,
+    /// Its main chat is not told of the end of the turn that runs now.
+    pub hush: Option<Hush>,
+    /// How the last turn ended, in words for its main chat.
+    pub outcome: &'static str,
+    /// What Claude said since its last step in this turn. `reply` is what a window shows as one piece.
+    last: String,
     /// It continues an earlier session.
     resumed: bool,
     /// The chat has something in it.
@@ -127,6 +133,15 @@ pub struct Thread {
 /// The model and the effort that the person chose.
 pub type How = (Option<String>, Option<Effort>);
 type Answer = Result<Reply, String>;
+
+/// Why a main chat does not hear of a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hush {
+    /// The person stopped it.
+    Interrupted,
+    /// Claude only read the saved text of the chat.
+    Retold,
+}
 
 /// Who starts a thread, and what that decides.
 pub enum Begin {
@@ -222,6 +237,11 @@ impl All {
     pub fn emit(&mut self, thread: u64, event: Event) {
         let number = self.log.last() + 1;
         if let Some(t) = self.threads.get_mut(&thread) {
+            match &event {
+                Event::Text { text } => t.last.push_str(text),
+                Event::Tool { .. } | Event::ContextLost {} | Event::TurnEnded { .. } => t.last.clear(),
+                _ => {}
+            }
             match &event {
                 Event::Text { text } => {
                     let r = t.reply.get_or_insert_with(|| Reading { began: number, text: String::new() });
@@ -485,13 +505,19 @@ impl Engine {
                 t.session.set_effort(effort.name()).then_some(()).ok_or(NOT_RUNNING.into()).and(done)
             }
             Request::SetMode { thread, mode } => self.set_mode(thread, mode).and(done),
+            Request::KeepMode { chat, mode } => {
+                let kept = move |h: &mut proven_history::History| h.keep_mode(ChatId(chat), mode as u8);
+                self.history.ask(kept).and(done)
+            }
             Request::Say { thread, text } => self.say(thread, text).and(done),
             Request::Allow { thread, card, then } => self.answer(thread, card, Ok(then)).and(done),
             Request::Deny { thread, card, why } => self.answer(thread, card, Err(&why)).and(done),
             Request::Interrupt { thread } => {
                 let mut all = self.lock();
                 let t = all.running(thread)?;
-                t.quiet = true;
+                if t.working {
+                    t.hush = Some(Hush::Interrupted);
+                }
                 t.session.stop();
                 done
             }
@@ -710,9 +736,15 @@ impl Engine {
             let called = title.clone();
             let begun = self.history.ask_and_report(move |h| {
                 let id = h.begin(thread, None, &at)?;
-                h.join(id, saved_team(team))?;
-                if !called.is_empty() {
-                    h.rename(id, &called)?;
+                let named = h.join(id, saved_team(team)).and_then(|()| match called.as_str() {
+                    "" => Ok(()),
+                    name => h.rename(id, name),
+                });
+                if let Err(e) = named {
+                    // Otherwise it would count as running.
+                    h.record(thread, proven_history::Event::Ended)?;
+                    h.delete(id)?;
+                    return Err(e);
                 }
                 Ok(id)
             });
@@ -732,8 +764,9 @@ impl Engine {
             let threads = h.threads(id)?;
             let others = !h.only_known(id, &notes::known).unwrap_or(false);
             let how = if retell { Reopen::Recover(h.recover(id)?) } else { h.reopen(id, &at)? };
+            let saved = h.chat(id)?;
             h.begin(thread, Some(id), &at)?;
-            Ok((how, threads, others, h.chat(id)?))
+            Ok((how, threads, others, saved))
         })?;
         let (resume, tell) = match reopened {
             Reopen::Resume(r) => (Some(r), None),
@@ -890,6 +923,9 @@ impl Engine {
             title: from.title,
             model,
             quiet: false,
+            hush: None,
+            outcome: "is ready",
+            last: String::new(),
             resumed: from.resume.is_some(),
             used: !from.new,
             session,
@@ -927,6 +963,7 @@ impl Engine {
                 if chosen {
                     t.working = t.session.say_after(Some(&words), WAIT);
                     t.unread = 1;
+                    t.hush = Some(Hush::Retold);
                 } else {
                     // Another chat's message follows at once, and what Claude says to that is what counts.
                     t.recap = Some(words);
@@ -968,7 +1005,7 @@ impl Engine {
         if !say(&t.session, (!before.is_empty()).then(|| before.join("\n\n")).as_deref()) {
             return false;
         }
-        (t.working, t.used, t.quiet) = (true, true, false);
+        (t.working, t.used) = (true, true);
         t.unread += 1;
         if let (Some(n), Some(chat)) = (update, t.member) {
             // Only the numbers, so that a note the person deletes is not kept here.
@@ -1196,17 +1233,26 @@ impl Engine {
                 // notes are given twice.
                 t.unread = t.unread.saturating_sub(1);
                 let reason = text::line(&reason);
-                last = Some(match &t.reply {
-                    _ if !ok => format!("(It stopped before it was done: {reason})"),
-                    Some(r) => r.text.clone(),
-                    None => String::new(),
-                });
+                let hush = t.hush.take();
+                t.outcome = match hush {
+                    Some(Hush::Interrupted) => "was stopped by the person",
+                    Some(Hush::Retold) => "is ready",
+                    None if ok => "is done",
+                    None => "stopped before it was done",
+                };
+                if hush.is_none() {
+                    last = Some(if ok {
+                        std::mem::take(&mut t.last)
+                    } else {
+                        format!("(It stopped before it was done: {reason})")
+                    });
+                }
                 Event::TurnEnded { ok, reason }
             }
             Update::Unknown(what) => Event::Unknown { what },
             Update::Complaint(text) => Event::Complaint { text },
             Update::Ended { code } => {
-                let early = t.working;
+                let early = t.working && t.hush.is_none();
                 // It may have ended before it read the last message.
                 if let Some(chat) = t.member.filter(|_| t.unread > 0) {
                     self.notes.forgotten(chat);

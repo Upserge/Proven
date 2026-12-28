@@ -1529,8 +1529,7 @@ fn chats_that_only_talk_to_each_other_come_to_an_end() {
     let folder = w.trust(&p);
     let main = w.main_chat(&folder, Mode::Ask);
     let (a, _) = w.begin(main, "loop 2");
-    let enough =
-        |e: &Event| matches!(e, Event::Notice { text } if text.contains("50 messages")).then_some(());
+    let enough = |e: &Event| matches!(e, Event::Held {}).then_some(());
     let refused = |e: &Event| matches!(e, Event::Text { text } if text.contains("50 messages")).then_some(());
     w.event(main, "end of the loop", |e| enough(e).or_else(|| refused(e)));
     std::thread::sleep(Duration::from_millis(300));
@@ -1570,8 +1569,58 @@ fn a_chat_goes_on_with_no_more_than_the_person_chose_for_it() {
     // Nor more than the main chat may.
     w.ask(Request::SetMode { thread: b, mode: Mode::Edits }).unwrap();
     w.ask(Request::SetMode { thread: main, mode: Mode::Ask }).unwrap();
-    let (_, args) = again(&mut w, b);
+    let (c, args) = again(&mut w, b);
     assert!(args.contains("--permission-mode=default"), "{args}");
+
+    // The same when it still runs. Only the person can let it do more again.
+    let mode = |w: &mut Window, t: u64| w.now().threads.iter().find(|x| x.thread == t).map(|x| x.mode);
+    w.ask(Request::SetMode { thread: main, mode: Mode::Plan }).unwrap();
+    w.event(main, "mode", |e| matches!(e, Event::Mode { mode: Mode::Plan }).then_some(()));
+    assert_eq!(mode(&mut w, c), Some(Mode::Ask));
+    let tell = serde_json::json!({"chat":chat,"message":"hi"});
+    call(&mut w, main, "message_chat", tell.clone());
+    passed(&mut w, main);
+    assert_eq!(mode(&mut w, c), Some(Mode::Plan));
+    w.ask(Request::SetMode { thread: main, mode: Mode::Edits }).unwrap();
+    w.event(main, "mode", |e| matches!(e, Event::Mode { mode: Mode::Edits }).then_some(()));
+    call(&mut w, main, "message_chat", tell);
+    passed(&mut w, main);
+    assert_eq!(mode(&mut w, c), Some(Mode::Plan));
+
+    // What the person chooses while it does not run counts too.
+    w.close(c);
+    w.ask(Request::KeepMode { chat, mode: Mode::Ask }).unwrap();
+    call(&mut w, main, "message_chat", serde_json::json!({"chat":chat,"message":"args"}));
+    let args = passed(&mut w, main).1;
+    assert!(args.contains("--permission-mode=default"), "{args}");
+}
+
+#[test]
+fn a_main_chat_hears_all_of_a_reply_and_nothing_of_a_turn_the_person_stopped() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let main = w.main_chat(&folder, Mode::Ask);
+    let (a, chat) = w.begin(main, "hi");
+    passed(&mut w, main);
+    passed(&mut w, a);
+    let half = |w: &mut Window| {
+        w.say(a, "partial");
+        w.event(a, "text", |e| matches!(e, Event::Text { text } if text == "a reply").then_some(()));
+    };
+    // A message arrives while it writes.
+    half(&mut w);
+    call(&mut w, main, "message_chat", serde_json::json!({"chat":chat,"message":"more"}));
+    assert_eq!(passed(&mut w, main).1, "half a replyecho more");
+    // The person stops it and says something at once. Only the turn after that counts.
+    half(&mut w);
+    w.ask(Request::Interrupt { thread: a }).unwrap();
+    w.turn(a, "ends the stopped turn");
+    let all = call(&mut w, main, "list_chats", serde_json::json!({}));
+    assert!(all.contains("was stopped by the person"), "{all}");
+    w.turn(a, "next");
+    assert_eq!(passed(&mut w, main).1, "echo next");
 }
 
 #[test]

@@ -938,6 +938,10 @@ impl Model {
             self.out.push((Request::SetMode { thread, mode }, Why::Other));
         } else {
             (c.mode, c.wanted, c.picked_mode) = (Some(mode), None, true);
+            // Its main chat can start it again without this window.
+            if let Some(chat) = c.saved {
+                self.out.push((Request::KeepMode { chat, mode }, Why::Other));
+            }
         }
         self.keep_mode(folder, mode);
     }
@@ -1622,6 +1626,13 @@ impl Model {
                 c.note(format!("claude sent something this app does not know, so it was refused: {what}"));
             }
             Event::Complaint { text } => c.note(format!("claude: {text}")),
+            Event::Held {} => {
+                c.note(
+                    "The chats of this project have sent each other as many messages as they may since you last \
+                     said something, so the next ones wait. Say something here to let them go on.",
+                );
+                self.alert(id, Alert::NeedsYou);
+            }
             Event::Notice { text } => c.note(text),
             Event::Notes { .. } => c.told = true,
             Event::Ended { code } => {

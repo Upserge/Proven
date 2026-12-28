@@ -675,7 +675,9 @@ impl History {
                     Kind::Reply => format!("You: {}\n\n", e.text),
                     Kind::Passed => {
                         let (from, text) = e.text.split_once('\n').unwrap_or_default();
-                        format!("(Chat {from}, not the person, wrote to you: {text})\n\n")
+                        // Marked line by line, so that nothing in it looks like the person's words.
+                        let text = text.split(['\n', '\r']).map(|l| format!("> {l}\n")).collect::<String>();
+                        format!("(Chat {from}, not the person, wrote to you:)\n{text}\n")
                     }
                     Kind::Began => {
                         let (chat, title) = e.text.split_once('\n').unwrap_or_default();
@@ -698,7 +700,10 @@ impl History {
                 let length = part.chars().count();
                 if size + length > RECOVER {
                     let skip = length - (RECOVER - size);
-                    parts.push(part.chars().skip(skip).collect());
+                    // Without its beginning, nobody could tell who wrote it.
+                    if e.kind != Kind::Passed {
+                        parts.push(part.chars().skip(skip).collect());
+                    }
                     parts.push("(The beginning is left out because it is long.)\n\n".to_owned());
                     break 'all;
                 }

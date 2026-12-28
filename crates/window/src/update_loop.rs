@@ -66,13 +66,15 @@ pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::S
                     // It still says that it is looking.
                     (_, Ok(proven_update::Outcome::Busy)) => {
                         wait = Duration::from_secs(5);
-                        now = true;
                         continue;
                     }
                     (_, Ok(_)) => Stage::Newest,
                     (_, Err(why)) => Stage::Failed(why),
                 });
                 now = false;
+            } else if !replaced(&programs) {
+                // The person turned it off, maybe while this waited for another window.
+                tell(Stage::Quiet);
             }
         }
     };

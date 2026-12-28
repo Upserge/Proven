@@ -7,7 +7,8 @@ use webview2_com::*;
 use windows::core::{Interface, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_MENU, VK_SHIFT,
+    GetAsyncKeyState, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_MENU,
+    VK_RBUTTON, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
@@ -108,6 +109,8 @@ impl Page {
         let at = RECT { left: x, top: y, right: x + width.max(0), bottom: y + height.max(0) };
         let old = {
             let mut i = self.inner.borrow_mut();
+            // Whoever hides it goes on elsewhere.
+            i.wants &= shown;
             (std::mem::replace(&mut i.at, at), std::mem::replace(&mut i.shown, shown))
         };
         if let Some((c, _)) = self.there().filter(|_| old != (at, shown)) {
@@ -168,6 +171,17 @@ impl Page {
         if now {
             // SAFETY: as above.
             let _ = unsafe { c.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+        }
+    }
+
+    /// The window is in front again. If the person was in the page, they still are, unless they came back by
+    /// pressing something: then the window finds out what for.
+    pub fn come_back(&self) {
+        // SAFETY: only asks.
+        let pressed =
+            [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|b| unsafe { GetAsyncKeyState(b.0.into()) } < 0);
+        if self.has_keys() && !pressed {
+            self.focus();
         }
     }
 
@@ -314,11 +328,14 @@ fn listen(c: &ICoreWebView2Controller, w: &ICoreWebView2, tell: &Tell, keys: Rc<
     let mut token = 0;
     // SAFETY: as in `ready`. The handlers are let go of when the controller is closed.
     unsafe {
-        let n = Rc::clone(&now);
+        let (n, t) = (Rc::clone(&now), Rc::clone(tell));
         w.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |w, e| {
                 if let Some(e) = e.filter(|e| !from_web(&text(|out| e.Uri(out)))) {
                     // It would open a file, or start a program.
+                    if yes(|out| e.IsUserInitiated(out)) {
+                        t(Told::Refused);
+                    }
                     return e.SetCancel(true);
                 }
                 n(w, Some(true));
@@ -382,8 +399,15 @@ fn listen(c: &ICoreWebView2Controller, w: &ICoreWebView2, tell: &Tell, keys: Rc<
         }
         let t = Rc::clone(tell);
         c.add_GotFocus(
-            &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                keys.set(true);
+            &FocusChangedEventHandler::create(Box::new(move |c, _| {
+                // This can come late, when the person has already gone back to the window.
+                let mut shown = BOOL(0);
+                let mut window = HWND::default();
+                if let Some(c) = c {
+                    c.IsVisible(&mut shown)?;
+                    c.ParentWindow(&mut window)?;
+                }
+                keys.set(shown.as_bool() && GetFocus() != window);
                 t(Told::Keys);
                 Ok(())
             })),

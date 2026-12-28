@@ -639,7 +639,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
                 }
                 WindowEvent::Moved(_) => page.moved(),
                 // The person comes back from another program to where they were.
-                WindowEvent::Focused(true) if page.has_keys() => page.focus(),
+                WindowEvent::Focused(true) => page.come_back(),
                 WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
                     let id = a.id;
                     // The window itself hears about it after this.
@@ -993,7 +993,9 @@ impl App {
         match told {
             Told::Now(now) => {
                 // Not while the person types another one.
-                if !now.address.is_empty() {
+                // On the way to another page, the address is still the old one.
+                let new = !now.loading || now.address != self.web.now.borrow().address;
+                if new && !now.address.is_empty() {
                     if !w.get_web_typing() {
                         w.set_web_typed(now.address.as_str().into());
                     }

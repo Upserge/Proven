@@ -36,6 +36,7 @@ export component Web inherits Rectangle {
     // The person types an address, and has not finished.
     out property <bool> typing;
     public function start() { address.start(); }
+    public function stop-typing() { typing = false; }
 
     property <bool> shown: on && !behind && open && trouble == "";
     property <length> px: area.absolute-position.x;
@@ -53,9 +54,9 @@ export component Web inherits Rectangle {
             padding-right: 8px;
             padding-bottom: 8px;
             spacing: 2px;
-            IconPress { name: "Back"; draws: Drawn.back; enabled: back; clicked => { WebAct.back(); } }
-            IconPress { name: "Forward"; draws: Drawn.forward; enabled: forward; clicked => { WebAct.forward(); } }
-            IconPress { name: loading ? "Stop loading" : "Load again"; draws: loading ? Drawn.close : Drawn.again; enabled: open; clicked => { WebAct.again(); } }
+            IconPress { name: "Back"; draws: Drawn.back; enabled: back; clicked => { wrong = ""; WebAct.back(); } }
+            IconPress { name: "Forward"; draws: Drawn.forward; enabled: forward; clicked => { wrong = ""; WebAct.forward(); } }
+            IconPress { name: loading ? "Stop loading" : "Load again"; draws: loading ? Drawn.close : Drawn.again; enabled: open; clicked => { wrong = ""; WebAct.again(); } }
             address := Field {
                 name: "Address";
                 text <=> typed;
@@ -63,7 +64,6 @@ export component Web inherits Rectangle {
                 edited => { root.typing = true; wrong = ""; }
                 accepted(t) => { root.typing = false; WebAct.go(t); }
                 escaped => { root.typing = false; wrong = ""; WebAct.forget(); }
-                changed focused => { if (!self.focused) { root.typing = false; } }
             }
             IconPress { name: "Open in your browser"; draws: Drawn.outside; enabled: open; clicked => { WebAct.outside(); } }
         }

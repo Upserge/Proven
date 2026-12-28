@@ -115,7 +115,7 @@ export component Main inherits Window {
     // The person went on in the page. Nothing here is to have the keys then, or what they type for the page
     // could end up in a message.
     in property <bool> web-keys;
-    changed web-keys => { if (web-keys) { all-keys.focus(); } }
+    changed web-keys => { if (web-keys) { web.stop-typing(); all-keys.focus(); } }
     public function to-address() { web.start(); }
     public function to-nowhere() { all-keys.focus(); }
     callback reveal(string);

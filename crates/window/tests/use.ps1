@@ -152,7 +152,7 @@ try {
 
   # A page from a server on this computer. It makes way for a menu, and the keys of the window work in it.
   $site = New-Item -ItemType Directory "$here\site"
-  '<title>Small page</title><body style="background:#336699;color:white">A page' | Set-Content "$site\index.html"
+  '<title>Small page</title><body style="background:#336699;color:white" onkeydown="this.style.background=String.fromCharCode(35)+993366">A page' | Set-Content "$site\index.html"
   $server = Start-Process python -ArgumentList '-m', 'http.server', '8123', '--bind', '127.0.0.1', '--directory', "`"$site`"" -PassThru -WindowStyle Hidden
   foreach ($i in 1..60) { try { Invoke-WebRequest http://127.0.0.1:8123 -UseBasicParsing | Out-Null; break } catch { Start-Sleep -Milliseconds 250 } }
   Keys '^+b'; Keys 'file:///C:/{ENTER}'; Find 'Only addresses that begin with*' | Out-Null
@@ -163,8 +163,18 @@ try {
   Click 'Chat: *'; Colour '336699' $false; Shot '32-menu-over-page'; Keys '{ESC}'; Colour '336699'
   [W]::SetCursorPos(860, 400) | Out-Null
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
-  Keys '^+b'; Colour '336699' $false; Find 'Browser' | Out-Null
-  Click 'Message'; Keys 'typed after the page'; Find 'Send' | Out-Null; Shot '33-after-page'; Keys '^a{DEL}'
+  # The keys are for the page, also after another program was in front, until the person presses something else.
+  $other = Start-Process notepad -PassThru; Start-Sleep 3; $other.Refresh()
+  [W]::MoveWindow($other.MainWindowHandle, 0, 0, 300, 200, $true) | Out-Null
+  [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep 1
+  Keys 'a'; Colour '993366'
+  [W]::SetForegroundWindow($other.MainWindowHandle) | Out-Null; Start-Sleep 1
+  Click 'Message'; Start-Sleep 1; Keys 'typed after another program'; Find 'Send' | Out-Null; Shot '33-after-other'; Keys '^a{DEL}'
+  $other.Kill()
+  [W]::SetCursorPos(860, 400) | Out-Null
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
+  Keys '^+b'; Colour '993366' $false; Find 'Browser' | Out-Null
+  Click 'Message'; Keys 'typed after the page'; Find 'Send' | Out-Null; Shot '34-after-page'; Keys '^a{DEL}'
   Stop-Process $server
 
   # The chat outlives the window.

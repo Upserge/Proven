@@ -21,7 +21,7 @@ impl Stage {
             Self::Looking => "Looking for updates".into(),
             Self::Installing(v) => format!("Installing version {v}"),
             Self::Newest => "Up to date".into(),
-            Self::Ready(v) => format!("Restart to use version {v}"),
+            Self::Ready(v) => format!("Version {v} is installed"),
             Self::Failed(why) => format!("The update did not work. {why}"),
         }
     }

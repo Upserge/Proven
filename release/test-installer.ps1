@@ -42,7 +42,7 @@ try {
   Copy-Item "$work\next\Proven-Setup.exe" $damaged -Force
   $engine = (Running 'proven-engine').Id
   Click 'Look for updates'
-  Find "Restart to use version $version" | Out-Null; Shot '41-update-ready'
+  Find "Version $version is installed" | Out-Null; Shot '41-update-ready'
   if ($p.HasExited -or -not (Get-Process -Id $engine -ErrorAction Ignore)) { throw 'The update ended something' }
   if ((Get-ItemProperty $entry).DisplayVersion -ne $version) { throw 'Windows does not list the new version' }
   if (-not (Same "$folder\proven-window.exe" "$Programs\proven-window.exe")) { throw 'The window was not replaced' }

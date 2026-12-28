@@ -416,6 +416,35 @@ fn threads_survive_a_killed_window() {
 }
 
 #[test]
+fn it_makes_way_for_another_version_with_its_chats() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let t = w.start(&p);
+    let pid = child(&mut w, t);
+    // A window of another version, as after an update. The first answer to quitting is no.
+    let conn = proven_link::Conn::connect(&p.home).unwrap();
+    let mut lines = proven_link::Lines::new(conn.clone(), 1 << 20);
+    (&conn).write_all(b"{\"version\":0}\n{\"id\":1,\"request\":{\"quit\":{}}}\n").unwrap();
+    assert!(String::from_utf8_lossy(lines.read().unwrap().unwrap()).contains("welcome"));
+    assert!(String::from_utf8_lossy(lines.read().unwrap().unwrap()).contains("Err"));
+    // A program from another folder does not get it to leave.
+    let elsewhere = p.root.join("elsewhere").join("proven-engine");
+    assert!(proven_link::make_way(&p.home, &elsewhere).is_err());
+    w.say(t, "still here");
+    assert_eq!(w.text(t), "echo still here");
+    proven_link::make_way(&p.home, Path::new(ENGINE)).unwrap();
+    assert!(e.0.wait().unwrap().success());
+    goes(pid, "what claude started");
+    // Fine when there is none. And it does not count as stopped by the person.
+    proven_link::make_way(&p.home, Path::new(ENGINE)).unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    assert!(!w.state().stopped);
+    w.start(&p);
+}
+
+#[test]
 fn nothing_is_left_running_when_the_background_process_is_killed() {
     let p = Place::new();
     let mut e = p.engine();

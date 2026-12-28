@@ -32,6 +32,8 @@ pub struct Prefs {
     pub view: View,
     /// No notifications.
     pub quiet: bool,
+    /// Look for a newer version only when the person asks.
+    pub manual_updates: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

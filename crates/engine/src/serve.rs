@@ -18,6 +18,9 @@ const BATCH: usize = 1 << 20;
 /// A window with this many answers waiting is not reading them.
 const ANSWERS: usize = 1000;
 
+/// How long the chats that were told to end have for it. Leaving ends them in any case.
+const ENDING: Duration = Duration::from_secs(10);
+
 /// Requests from one window that may be waiting for a disk at the same time.
 const SLOW: usize = 8;
 
@@ -58,6 +61,11 @@ pub fn serve(home: &Path, idle: Duration, windows: Option<PathBuf>) -> io::Resul
     let mut all = engine.lock();
     loop {
         if all.quitting {
+            // What the chats said last is still written down.
+            let until = Instant::now() + ENDING;
+            while !all.threads.is_empty() && Instant::now() < until {
+                all = engine.wait_for(all, Duration::from_millis(50));
+            }
             // Let the answer reach the window.
             drop(all);
             engine.save_all();
@@ -122,7 +130,7 @@ impl Window {
             let Some(line) = lines.read()? else { return Ok(()) };
             let ask: Ask = serde_json::from_slice(line)?;
             let result = match ask.request {
-                Request::Quit {} => self.engine.request(Request::Quit {}),
+                r @ (Request::Quit {} | Request::MakeWay {}) => self.engine.request(r),
                 _ => Err("This window is from another version of the app.".into()),
             };
             self.send(&json(&Message::Answer { id: ask.id, result })?)?;
@@ -256,6 +264,7 @@ fn slow(r: &Request) -> bool {
         | Request::StopEverything {}
         | Request::Resume {}
         | Request::Quit {}
+        | Request::MakeWay {}
         | Request::Bye {} => false,
     }
 }

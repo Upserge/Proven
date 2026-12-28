@@ -1,0 +1,72 @@
+//! Looks for a newer version now and then, and installs it while the window is used. Nothing happens in a copy
+//! that was not installed.
+use std::path::{Path, PathBuf};
+
+pub use proven_window::updates::Stage;
+
+/// Where releases are. Set while building, for the test of the installer only.
+#[cfg(windows)]
+const FROM: &str = match option_env!("PROVEN_UPDATES_FROM") {
+    Some(from) => from,
+    None => "https://github.com/Upserge/Proven/releases/latest/download/",
+};
+
+/// The folder of this program, if a newer version was installed in it since it started.
+pub fn replaced(programs: &Path) -> bool {
+    proven_update::installed(programs).is_some_and(|v| v > proven_update::Version::running())
+}
+
+pub fn programs() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_owned())
+}
+
+/// Starts looking, if this copy was installed. What is sent to the result makes it look at once.
+#[cfg(windows)]
+pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::Sender<()>> {
+    use proven_link::home;
+    use proven_window::prefs::Prefs;
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+    let programs = programs()?;
+    proven_update::installed(&programs)?;
+    let (ask, asked) = channel();
+    let look = move || {
+        proven_update::tidy(&programs);
+        // After the window has opened, and then once a day.
+        let mut wait = Duration::from_secs(3);
+        loop {
+            let now = match asked.recv_timeout(wait) {
+                Ok(()) => true,
+                Err(RecvTimeoutError::Timeout) => false,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            wait = Duration::from_secs(24 * 60 * 60);
+            let Some(home) = home() else { continue };
+            if now || !Prefs::load(&home).unwrap_or_default().manual_updates {
+                tell(Stage::Looking);
+                let found = |v: proven_update::Version| tell(Stage::Installing(v.to_string()));
+                let result = proven_update::update(
+                    &proven_update::This,
+                    FROM,
+                    &programs,
+                    &home.join("update"),
+                    &found,
+                );
+                tell(match (proven_update::installed(&programs), result) {
+                    // Also when another window did it, or when a look for an even newer one failed.
+                    (Some(v), _) if replaced(&programs) => Stage::Ready(v.to_string()),
+                    (_, Ok(_)) => Stage::Newest,
+                    (_, Err(why)) => Stage::Failed(why),
+                });
+            }
+        }
+    };
+    std::thread::Builder::new().name("updates".into()).spawn(look).ok()?;
+    Some(ask)
+}
+
+/// Only Windows has an installer.
+#[cfg(not(windows))]
+pub fn begin(_tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::Sender<()>> {
+    None
+}

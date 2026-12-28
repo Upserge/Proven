@@ -2,6 +2,8 @@
 
 A desktop app for Claude CLI, written in Rust. It starts the unmodified `claude` program that is already on your computer and shows its requests to you. An independent project, not made or endorsed by Anthropic.
 
+On Windows, download [Proven-Setup.exe](https://github.com/Upserge/Proven/releases/latest/download/Proven-Setup.exe) and open it. It installs for you alone, so it needs no administrator. To build it yourself:
+
 ```
 cargo build --release
 target/release/proven-window
@@ -9,7 +11,7 @@ target/release/proven-window
 
 There is also a plain terminal front end: `cargo run -p proven-harness -- path/to/project`
 
-To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/try-on-windows.md).
+For a first tour, see [docs/try-on-windows.md](docs/try-on-windows.md).
 
 ## How a change is kept from breaking things
 
@@ -24,6 +26,7 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 | `crates/window` | What you see, laid out like Claude Desktop. It reports what you press and never decides anything | Tests of everything it shows and asks for, and a run through the real window on Windows |
 | `crates/history` | Saves, searches, reopens and deletes chats | When a chat may be added to or deleted is proven in the core. The rest, such as removing every file, is tested, also with the real `claude`, on Windows and Linux |
 | `crates/memory` | Keeps the notes that a project's chats share, and works out what each running chat should be told next | Which notes may reach a chat is proven in the core. The rest is tested, on Windows and Linux |
+| `crates/update` | Finds, checks and installs a newer version, on Windows | Tests of every way that can go, and a run in which the real installer updates an open window |
 | `crates/testkit` | The stand-ins | Not shipped |
 
 The harness can only tell `claude` "allowed" by using up an `Approval`, and only the core can make one. The Rust compiler enforces that.
@@ -54,6 +57,10 @@ The panel also has a browser on Windows (Ctrl+Shift+B), for a server you run on 
 
 Files that you add to a message are read by `claude` itself, wherever they are, because you named them. Pictures that you paste are kept in the app's own folder until you delete the chat.
 
+An installed copy looks for a newer version when it opens and then once a day, at the releases of this repository on GitHub. It sends nothing about you or your chats. It installs a newer version while you work, and the window offers to restart. The download has to match the checksum in the release. Neither is signed yet, so whoever can publish a release here can update every installed copy. The settings turn this off. A copy that you built or unpacked yourself never looks.
+
+After a restart, chats that still run go on in the background process that they started in. If the new version cannot talk to that one, the window asks you to end them first. They stay saved.
+
 Main chats: a project can have a main chat, whose Claude can start other chats in the same folder and end them. It does so without asking you. What the other chats do is asked as usual, in each of them. A chat that was started this way gets the mode that you chose for the main chat, or the one that was chosen last for that chat if it is stricter, and cannot start chats itself. The same goes each time the main chat writes to it: if the main chat has the stricter mode, the other chat changes to it, until you choose again. It uses the model of the main chat. The last thing it says in each turn goes to its main chat, unless you were the one who stopped it.
 
 Messages between chats: every open chat of a project can list the others and write to them, also to those of your other projects, without asking you. So what one project knows can reach another, although their notes stay apart. Chats that you open with New chat take no part. Claude is told that such a message is not from you and approves nothing. The chat that receives it works on it in its own mode, so a chat in Plan can ask one in Accept edits to change something. Only a message from its own main chat makes a chat stricter. A message from a chat that has read the web or a connected tool is passed on, and marks the chat that receives it in the same way, so that its notes wait for you too. In the list, a title that such a chat wrote is left out for chats without the mark.
@@ -61,6 +68,13 @@ Messages between chats: every open chat of a project can list the others and wri
 At most 16 chats run in a folder, and after 50 messages sent by the chats of a folder they wait until you say something there. What waits is lost when the background process ends, but it is still in the chat that said it.
 
 Shared notes: Claude may save and read them without asking, through two tools that the app carries itself. Every other tool goes through `claude`'s usual questions. A note waits for you if its chat has read the web or a connected tool, or got a message from a chat that had. The window lists those, and shows each one in full before you can share it. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. This stops accidents, not a command built to get past it. So does a chat that got a command other than a few of `claude`'s own, one that went on outside the app, and one that was running when the background process was killed, because nobody noticed what those read. The mark belongs to one chat: if that chat writes web text to a file and another chat reads the file, the other chat is not marked. Text that looks like a password or key is refused, but no such check finds every secret.
+
+## Publish a version
+
+1. Raise `version` in `Cargo.toml` and merge that.
+2. Open [Checks](https://github.com/Upserge/Proven/actions/workflows/checks.yml), choose **Run workflow** on `main` and tick the box.
+
+When every check has passed, the installer is published as a release, and installed copies update to it. Nothing else publishes one.
 
 ## Checks
 

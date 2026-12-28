@@ -615,6 +615,17 @@ impl Engine {
                     Err("Threads are still running.".into())
                 }
             }
+            Request::MakeWay {} => {
+                // Unlike after "Stop everything", chats can start again as soon as a new one runs.
+                let mut all = self.lock();
+                all.quitting = true;
+                all.reports.clear();
+                for t in all.threads.values_mut() {
+                    t.quiet = true;
+                    t.end();
+                }
+                done
+            }
             Request::Bye {} => done,
         };
         self.wake();

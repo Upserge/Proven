@@ -5,19 +5,9 @@ About ten minutes. Use a personal PC, unless work has approved this. It uses you
 ## Set up
 
 1. In PowerShell, run `claude`. Sign in if it asks, then type `/exit`. If it is not installed, run `irm https://claude.ai/install.ps1 | iex` first and open a new PowerShell window.
-2. Open the newest passing run in [this list](https://github.com/Upserge/Proven/actions/workflows/checks.yml?query=branch%3Amain+event%3Apush+is%3Asuccess), scroll to **Artifacts** and download **proven-windows**. You must be signed in.
-3. In PowerShell, unpack it, make an empty test folder and open the app:
-
-```powershell
-Expand-Archive "$HOME\Downloads\proven-windows.zip" "$HOME\proven" -Force
-Get-ChildItem "$HOME\proven" | Unblock-File
-New-Item -ItemType Directory -Force "$HOME\proven-test" | Out-Null
-& "$HOME\proven\proven-window.exe"
-```
-
-Keep `proven-window.exe` and `proven-engine.exe` in the same folder.
-
-The program is not signed yet, so Windows may warn you. If Smart App Control blocks it, stop there and tell us. Do not turn Smart App Control off for this.
+2. Download [Proven-Setup.exe](https://github.com/Upserge/Proven/releases/latest/download/Proven-Setup.exe) and open it. It is not signed yet, so Windows may warn you: press **More info** and then **Run anyway**. If Smart App Control blocks it, stop there and tell us. Do not turn Smart App Control off for this.
+3. Press **Install**. Proven opens, and is in the Start menu from then on.
+4. Make an empty folder named `proven-test` in your home folder.
 
 ## Test
 
@@ -37,4 +27,4 @@ Then look around: pin or rename a chat with the **⋯** next to it, search with 
 
 What did not match the table, and what `claude --version` says. If no card appeared before the file was made, say so: your Claude settings may already allow it.
 
-To remove everything, press **Stop everything**, close the window, wait a minute, and delete the `proven` and `proven-test` folders in your home folder and `%LOCALAPPDATA%\Proven`.
+To remove it, uninstall **Proven** in the Windows settings under **Apps**. It asks whether your chats, notes and settings go too. Then delete the `proven-test` folder.

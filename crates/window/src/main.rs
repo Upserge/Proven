@@ -1,11 +1,14 @@
 //! The window. It shows the model and passes on presses, and nothing else.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod notify;
+mod update_loop;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod ui {
     slint::include_modules!();
 }
-use proven_link::{open, Author, Effort, Message, Mode, Note, OpenError, Sender, Status, Team};
+use proven_link::{
+    join, make_way, open, Author, Effort, Message, Mode, Note, OpenError, Request, Sender, Status, Team,
+};
 use proven_terminal::{Paint, Run, Terminal};
 use proven_window::browse::{self, Browse, Done, Job, Shown as Seen};
 use proven_window::changes::{self, Sign};
@@ -17,6 +20,7 @@ use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{short_folder, summary, Alert, Chat, Item, Model, Tell, USUAL};
 use proven_window::notes::Notes;
 use proven_window::prefs::{Appearance, Prefs, Theme, View};
+use proven_window::updates::Stage;
 use proven_window::usage;
 use slint::winit_030::{winit, winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{
@@ -66,7 +70,8 @@ const MODES: [(Mode, &str, &str, &str); 3] = [
 
 enum News {
     Connected(Sender, u32),
-    Lost(String),
+    /// Why, and whether chats still run in the background process of another version.
+    Lost(String, bool),
     Message(Message),
 }
 
@@ -162,6 +167,8 @@ struct App {
     only: Cell<Option<u64>>,
     /// The person closed it, and something they confirmed is still carried out.
     closed: Cell<bool>,
+    /// Chats still run in the background process of another version.
+    older: Cell<bool>,
     model: RefCell<Model>,
     prefs: RefCell<Prefs>,
     sender: RefCell<Option<Sender>>,
@@ -216,12 +223,31 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    #[cfg(windows)]
+    proven_update::mark_open();
+    let tell = |stage: Stage| {
+        // Fails when the last window has closed.
+        let _ = slint::invoke_from_event_loop(move || {
+            UPDATE.with_borrow_mut(|u| u.0 = stage);
+            windows().iter().for_each(|a| a.refresh());
+        });
+    };
+    let ask = update_loop::begin(tell);
+    UPDATE.with_borrow_mut(|u| u.1 = ask);
     open_window(Model::default(), None)?;
     // It ends when the last window is closed.
     let done = slint::run_event_loop().map_err(|e| e.to_string());
     for (_, app) in OPEN.take() {
         app.finish();
-        app.sender.take(); // Says goodbye. Threads carry on.
+        let sender = app.sender.take();
+        if let Some(s) = sender.filter(|_| AGAIN.get()) {
+            // Refused while chats run. Then the new window goes on with this one, if it can.
+            let _ = s.send(Request::Quit {});
+        } // Dropping it says goodbye. Threads carry on.
+    }
+    if AGAIN.get() {
+        let new = update_loop::programs().map(|p| p.join("proven-window.exe")).unwrap_or_default();
+        std::process::Command::new(new).spawn().map_err(|e| format!("The new version did not open: {e}"))?;
     }
     done
 }
@@ -230,6 +256,10 @@ thread_local! {
     /// The open windows, for the thread that draws.
     static OPEN: RefCell<Vec<(Main, Rc<App>)>> = const { RefCell::new(vec![]) };
     static LAST: Cell<u64> = const { Cell::new(0) };
+    /// How far an update is, and what makes it look for one now. `None` if this copy was not installed.
+    static UPDATE: RefCell<(Stage, Option<Sending<()>>)> = const { RefCell::new((Stage::Quiet, None)) };
+    /// The person wants the new version to open once this one has closed.
+    static AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
 fn windows() -> Vec<Rc<App>> {
@@ -253,6 +283,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         solo: only.is_some(),
         only: Cell::new(only),
         closed: Cell::default(),
+        older: Cell::default(),
         model: RefCell::new(model),
         prefs: RefCell::new(
             proven_link::home().map(|h| Prefs::load(&h).unwrap_or_default()).unwrap_or_default(),
@@ -293,6 +324,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     connect_files(&window, &app);
     connect_terminal(&window, &app);
     window.set_has_web(cfg!(windows));
+    window.set_version(env!("CARGO_PKG_VERSION").into());
     connect_web(&window, &app);
     app.refresh();
     let tell = move |n: News| {
@@ -313,6 +345,22 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     Ok(())
 }
 
+/// Closes every window, and opens the new version when they are gone.
+fn restart() {
+    let open: Vec<_> = windows().into_iter().filter(|a| !a.closed.get()).collect();
+    if !open.iter().all(App::save_files) {
+        return;
+    }
+    AGAIN.set(true);
+    for a in open {
+        a.close();
+        if let Some(w) = a.window.upgrade() {
+            let _ = w.hide();
+        }
+    }
+    let _ = slint::quit_event_loop();
+}
+
 fn window_hears(id: u64) {
     if let Some(app) = window(id) {
         app.hear();
@@ -323,6 +371,7 @@ fn window_hears(id: u64) {
 fn listen(tell: &dyn Fn(News) -> bool) {
     let mut pause = Duration::from_millis(200);
     loop {
+        let mut older = false;
         let problem = match connect() {
             Ok((sender, mut receiver)) => {
                 pause = Duration::from_millis(200);
@@ -341,9 +390,15 @@ fn listen(tell: &dyn Fn(News) -> bool) {
                     }
                 }
             }
-            Err(e) => e,
+            Err((e, true)) => {
+                // Goes on soon after the person has ended them.
+                pause = Duration::from_secs(1);
+                older = true;
+                e
+            }
+            Err((e, false)) => e,
         };
-        if !tell(News::Lost(problem)) {
+        if !tell(News::Lost(problem, older)) {
             return;
         }
         std::thread::sleep(pause);
@@ -351,15 +406,26 @@ fn listen(tell: &dyn Fn(News) -> bool) {
     }
 }
 
-fn connect() -> Result<(Sender, proven_link::Receiver), String> {
+/// The person's folder for this app, and the background process next to this window.
+fn engine() -> Result<(PathBuf, PathBuf), String> {
     let home = proven_link::home().ok_or("There is no folder for this app's own files.")?;
-    let me = std::env::current_exe().map_err(|e| e.to_string())?;
-    let engine = me.with_file_name(format!("proven-engine{}", std::env::consts::EXE_SUFFIX));
+    let folder = update_loop::programs().ok_or("The folder of this program is not known.")?;
+    Ok((home, folder.join(format!("proven-engine{}", std::env::consts::EXE_SUFFIX))))
+}
+
+/// An error also says whether chats still run in the background process of another version.
+fn connect() -> Result<(Sender, proven_link::Receiver), (String, bool)> {
+    let (home, engine) = engine().map_err(|e| (e, false))?;
+    if engine.parent().is_some_and(update_loop::replaced) {
+        // The program there now is for the next window, so this one may not start it or end it.
+        return join(&home, &engine)
+            .map_err(|_| ("A newer version is installed. Restart Proven to go on.".into(), false));
+    }
     open(&home, &engine).map_err(|e| match e {
         OpenError::OtherVersion(_) => {
-            "Another version of this app is still running chats. End them there, and this window will connect.".into()
+            ("Chats are still running in the version from before the update. End them to go on. They stay saved.".into(), true)
         }
-        OpenError::Failed(e) => format!("The background process could not be started: {e}"),
+        OpenError::Failed(e) => (format!("The background process could not be started: {e}"), false),
     })
 }
 
@@ -575,6 +641,23 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_set_show_archived(move |yes| a.prefer(|p| p.show_archived = yes));
     let a = Rc::clone(app);
     w.on_set_quiet(move |yes| a.prefer(|p| p.quiet = yes));
+    let a = Rc::clone(app);
+    w.on_set_manual_updates(move |yes| a.prefer(|p| p.manual_updates = yes));
+    w.on_look_for_updates(|| {
+        UPDATE.with_borrow(|(_, ask)| {
+            if let Some(ask) = ask {
+                let _ = ask.send(());
+            }
+        });
+    });
+    // Later, because it closes the window that this comes from.
+    w.on_restart(|| Timer::single_shot(Duration::ZERO, restart));
+    w.on_end_older(on(app, |m| {
+        m.problem = Some("Ending the chats".into());
+        // The window connects by itself once they have ended. If they do not, it says so again.
+        let end = || engine().map(|(home, engine)| make_way(&home, &engine));
+        let _ = std::thread::Builder::new().name("end-older".into()).spawn(end);
+    }));
     let a = Rc::clone(app);
     w.on_set_view(move |i| {
         if let Some(view) = View::ALL.get(i as usize) {
@@ -1777,12 +1860,14 @@ impl App {
             for n in self.news.try_iter() {
                 match n {
                     News::Connected(s, process) => {
+                        self.older.set(false);
                         *self.sender.borrow_mut() = Some(s);
                         m.connect(process);
                         m.problem = None;
                     }
-                    News::Lost(why) => {
+                    News::Lost(why, older) => {
                         self.sender.take();
+                        self.older.set(older);
                         m.disconnect();
                         m.problem = Some(why);
                     }
@@ -1902,6 +1987,14 @@ impl App {
         same_or_set(&w.get_sections(), sections.collect(), |v| w.set_sections(v));
         w.set_show_archived(prefs.show_archived);
         w.set_quiet(prefs.quiet);
+        w.set_manual_updates(prefs.manual_updates);
+        w.set_older(self.older.get());
+        UPDATE.with_borrow(|(stage, ask)| {
+            w.set_updates(ask.is_some());
+            w.set_update_says(stage.says().into());
+            w.set_update_busy(stage.busy());
+            w.set_update_ready(stage.ready());
+        });
         w.set_view(View::ALL.iter().position(|v| *v == prefs.view).unwrap_or_default() as i32);
         w.set_by_folder(prefs.by_folder);
         w.set_narrow(prefs.narrow);

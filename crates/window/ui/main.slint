@@ -31,6 +31,7 @@ export struct Entry {
 }
 
 export component Main inherits Window {
+    icon: @image-url("icon.png");
     title: solo && window-title != "" ? window-title : "Proven";
     preferred-width: solo ? 760px : 1100px;
     preferred-height: 760px;
@@ -72,6 +73,19 @@ export component Main inherits Window {
     // Some chat runs, so there is something to stop.
     in property <bool> active;
     in property <string> problem;
+    // The problem is that chats still run in the background process from before an update.
+    in property <bool> older;
+    callback end-older();
+    // This copy was installed, so it can be updated.
+    in property <bool> updates;
+    in property <string> version;
+    in property <string> update-says;
+    in property <bool> update-busy;
+    in property <bool> update-ready;
+    in property <bool> manual-updates;
+    callback look-for-updates();
+    callback set-manual-updates(bool);
+    callback restart();
     in property <string> link;
 
     // The panel on the right, about the chat that was used last: "files", "terminal", "web", or nothing.
@@ -546,6 +560,7 @@ export component Main inherits Window {
                         text: all-notes-waiting == 1 ? "1 note to approve" : all-notes-waiting + " notes to approve";
                         clicked => { renamed = ""; page = ""; root.open-waiting-notes(); }
                     }
+                    if update-ready: LinePress { draws: Drawn.again; alert: true; text: "Restart to update"; clicked => { root.restart(); } }
                     if !stopped && active: LinePress { text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
                     LinePress { text: "Search"; draws: Drawn.search; hint: "Ctrl+K"; clicked => { open-search(); } }
                     LinePress { text: "Settings"; draws: Drawn.settings; on: setting; clicked => { if (setting) { close-page(); } else { open-page("settings"); } } }
@@ -627,6 +642,7 @@ export component Main inherits Window {
                         spacing: 10px;
                         Text { text: bar.text; color: Look.ink; font-size: Look.main; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; accessible-label: bar.text; }
                         if i == 0: Press { text: "Resume"; strong: true; enabled: may-resume; clicked => { root.resume(); } }
+                        if i == 1 && older: Press { text: "End chats"; strong: true; clicked => { root.end-older(); } }
                         if bar.open: Press { text: "Open link"; clicked => { root.follow-link(); } }
                         if bar.close: Press { text: "Close"; quiet: true; clicked => { if (i == 1) { root.close-problem(); } else { root.close-link(); } } }
                     }
@@ -690,6 +706,25 @@ export component Main inherits Window {
                                             theme: i;
                                             on: root.theme == i;
                                             clicked => { root.set-theme(i); }
+                                        }
+                                    }
+                                    if updates: Switch { text: "Update automatically"; on: !manual-updates; clicked => { root.set-manual-updates(!manual-updates); } }
+                                    // Last, because a problem can take more than one line.
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            Text { text: "Version " + version; color: Look.ink; height: 32px; vertical-alignment: center; }
+                                            if updates: Text { text: update-says; font-size: Look.small; color: Look.faint; wrap: word-wrap; min-height: 18px; accessible-role: text; accessible-label: update-says; }
+                                        }
+                                        if updates: VerticalLayout {
+                                            alignment: start;
+                                            Press {
+                                                min-width: 170px;
+                                                text: update-ready ? "Restart to update" : "Look for updates";
+                                                enabled: !update-busy;
+                                                clicked => { if (update-ready) { root.restart(); } else { root.look-for-updates(); } }
+                                            }
                                         }
                                     }
                                 }

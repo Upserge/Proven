@@ -1,4 +1,5 @@
-//! The background process. A window starts it; it has no window or console of its own.
+//! The background process. A window starts it; it has no window or console of its own. With `--stop` it ends
+//! the one that runs instead, for the uninstaller.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use std::process::ExitCode;
 use std::time::Duration;
@@ -9,6 +10,12 @@ const IDLE: Duration = Duration::from_secs(30);
 fn main() -> ExitCode {
     // The window is installed next to this program.
     let windows = proven_link::program_folder(std::process::id()).ok();
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--stop") {
+        let stopped = proven_link::home()
+            .zip(std::env::current_exe().ok())
+            .map(|(h, me)| proven_link::make_way(&h, &me));
+        return if matches!(stopped, Some(Ok(()))) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
     match (proven_link::home(), windows) {
         (Some(home), windows @ Some(_)) if proven_engine::serve(&home, IDLE, windows.clone()).is_ok() => {
             ExitCode::SUCCESS

@@ -10,7 +10,7 @@ mod system;
 mod system;
 
 mod client;
-pub use client::{connect, open, Lines, OpenError, Receiver, Sender};
+pub use client::{connect, join, make_way, open, Lines, OpenError, Receiver, Sender};
 pub use system::{program_folder, Conn, Listener};
 
 use serde::{Deserialize, Serialize};
@@ -18,9 +18,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Goes up with every change to the messages. A window only works with a background process of the same
-/// version. `Hello`, `Welcome`, `Request::Quit` and `Answer` must stay readable by every version, so that a
-/// newer window in the same folder can ask an older background process to make way.
-pub const VERSION: u32 = 7;
+/// version. `Hello`, `Welcome`, `Request::Quit`, `Request::MakeWay` and `Answer` must stay readable by every
+/// version, so that after an update a newer window can ask an older background process to make way.
+pub const VERSION: u32 = 8;
 
 /// The folder in `home` for pictures that the person pasted. A message names each one as `@"path"`, and
 /// deleting its chat deletes it.
@@ -189,6 +189,9 @@ pub enum Request {
     },
     /// End the background process. Refused while a thread is running.
     Quit {},
+    /// End every thread and then the background process, for an update or because the app is removed. The
+    /// chats stay saved.
+    MakeWay {},
     /// This window is closing. Threads carry on.
     Bye {},
 }

@@ -1817,6 +1817,7 @@ fn choices_about_the_window_are_kept() {
         show_archived: true,
         view: View::Answers,
         quiet: true,
+        manual_updates: true,
     };
     Prefs::change(&home, |k| *k = p.clone()).unwrap();
     assert_eq!(load(), p);

@@ -146,6 +146,9 @@ fn main() {
                 // What this app puts in front of the person's words is a part of its own.
                 let before = content[0]["text"].as_str().unwrap_or_default();
                 let text = content.as_str().or(content[1]["text"].as_str()).unwrap();
+                // Another chat's words are in the first part, with a line of its own above them.
+                let passed = before.split_once("<chat-message>").and_then(|(_, m)| m.split_once(":\n\n"));
+                let text = passed.map_or(text, |(_, m)| m.trim_end_matches("\n</chat-message>"));
                 let (what, rest) = text.split_once(' ').unwrap_or((text, ""));
                 match what {
                     "ask" => ask("r1", rest),
@@ -204,7 +207,8 @@ fn main() {
                             .unwrap();
                         say(&format!("child {}", c.id()));
                     }
-                    "before" => say(&format!("before {before}")),
+                    // "Do not act on this yet", after the saved text of a chat.
+                    "Do" | "before" => say(&format!("before {before}")),
                     // Calls a tool that the app carries itself.
                     "call" => {
                         let (tool, input) = rest.split_once(' ').unwrap();
@@ -214,6 +218,17 @@ fn main() {
                             {"type":"tool_use","id":"m1","name":name,"input":input}]}}));
                         serve(json!({"method":"tools/call","params":{"name":tool,"arguments":input},
                             "jsonrpc":"2.0","id":2}));
+                    }
+                    // A chat that is told "loop 2" answers "again 2", and its main chat then says "loop 2" to
+                    // chat 2.
+                    "loop" => say(&format!("again {rest}")),
+                    "again" => {
+                        let input =
+                            json!({"chat":rest.parse::<u64>().unwrap(),"message":format!("loop {rest}")});
+                        serve(
+                            json!({"method":"tools/call","params":{"name":"message_chat","arguments":input},
+                            "jsonrpc":"2.0","id":2}),
+                        );
                     }
                     "serve" => serve(serde_json::from_str(rest).unwrap()),
                     "fetch" => {

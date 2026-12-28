@@ -10,5 +10,6 @@ mod log;
 mod notes;
 mod record;
 mod serve;
+mod team;
 
 pub use serve::serve;

@@ -4,7 +4,7 @@ use crate::changes::Change;
 use crate::files;
 use crate::notes::{self, Notes};
 use proven_link::{
-    Card, Effort, Event, Found, Limit, Look, Message, Mode, Reply, Request, Span, State, Status,
+    Card, Effort, Event, Found, Limit, Look, Message, Mode, Reply, Request, Span, State, Status, Team,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -52,6 +52,17 @@ pub enum Item {
         open: bool,
     },
     Note(String),
+    /// Another chat, by its number in the history, wrote this to Claude here. Not the person.
+    Passed {
+        from: u64,
+        text: String,
+        open: bool,
+    },
+    /// Claude started this chat from here.
+    Began {
+        chat: u64,
+        title: String,
+    },
     /// A press shows what was said before this entry.
     Earlier(u64),
 }
@@ -71,6 +82,8 @@ pub struct Chat {
     pub saved: Option<u64>,
     /// What the chat history calls it.
     name: String,
+    /// What it has to do with other chats. Before it is saved, what the person began it as.
+    pub team: Team,
     /// Is all of it here, or at least a way to show all of it?
     pub loaded: Loaded,
     /// Goes up with every event, and what it was when its contents were asked for.
@@ -82,6 +95,8 @@ pub struct Chat {
     holes: bool,
     pub items: Vec<Item>,
     pub status: Status,
+    /// The last turn ended in another way than it should.
+    pub failed: bool,
     /// Open cards, oldest first, and when the first of them came up.
     pub cards: Vec<Card>,
     pub since: Instant,
@@ -175,7 +190,14 @@ impl Chat {
             _ => None,
         });
         let first = || self.first.as_deref().and_then(|f| f.lines().next());
-        match said.or_else(first) {
+        // Until its name is known, a chat that Claude started is called after its task.
+        let task = || {
+            self.items.iter().find_map(|i| match i {
+                Item::Passed { text, .. } => text.lines().map(str::trim).find(|l| !l.is_empty()),
+                _ => None,
+            })
+        };
+        match said.or_else(first).or_else(task) {
             Some(s) if s.starts_with("@\"") => named(s),
             Some(s) if s.chars().count() > 60 => s.chars().take(60).chain(['…']).collect(),
             Some(s) => s.to_owned(),
@@ -458,6 +480,7 @@ impl Model {
             chosen: false,
             saved: None,
             name: String::new(),
+            team: Team::Alone,
             loaded: Loaded::Yes,
             live: 0,
             asked: 0,
@@ -465,6 +488,7 @@ impl Model {
             holes: false,
             items: vec![],
             status: Status::Starting,
+            failed: false,
             cards: vec![],
             since: now,
             look: None,
@@ -498,14 +522,24 @@ impl Model {
     /// Opens an empty chat, or the one that is already there. It begins in the folder that was used last,
     /// unless the person chose one.
     pub fn new_chat(&mut self, now: Instant) {
+        self.begin(Team::Alone, now);
+    }
+
+    /// The same for the main chat of a project. There is one empty chat of each sort at most.
+    pub fn new_project(&mut self, now: Instant) {
+        self.begin(Team::Main, now);
+    }
+
+    fn begin(&mut self, team: Team, now: Instant) {
         self.notes.close();
         self.deleting = None;
-        if self.chat().is_some_and(Chat::fresh) {
+        let same = |c: &Chat| c.fresh() && (c.team == Team::Main) == (team == Team::Main);
+        if self.chat().is_some_and(same) {
             return;
         }
         let last = self.chat().or_else(|| self.chats.iter().rev().find(|c| !c.fresh()));
         let folder = last.map(|c| c.folder.clone()).unwrap_or_default();
-        let id = match self.chats.iter_mut().find(|c| c.fresh()) {
+        let id = match self.chats.iter_mut().find(|c| same(c)) {
             Some(c) => {
                 if !c.chosen {
                     c.folder = folder;
@@ -516,7 +550,7 @@ impl Model {
                 let id = self.add(folder, None, now);
                 let (model, effort) = (self.model.clone(), self.effort);
                 if let Some(c) = self.get(id) {
-                    (c.model, c.effort) = (model, effort);
+                    (c.model, c.effort, c.team) = (model, effort, team);
                 }
                 id
             }
@@ -561,27 +595,29 @@ impl Model {
         }
     }
 
-    /// Opens a saved chat, such as one that was found.
+    /// Opens a saved chat, such as one that was found or that Claude started.
     pub fn open(&mut self, saved: u64, now: Instant) {
         let known = self.chats.iter().find(|c| c.saved == Some(saved)).map(|c| c.id);
         let known = known.or_else(|| {
             let found = self.found.iter().find(|f| f.chat.chat == saved)?.chat.clone();
             Some(self.list(found, now))
         });
-        if let Some(id) = known {
-            self.select(id, now);
+        match known {
+            Some(id) => self.select(id, now),
+            None => self.problem = Some("This chat is not in the list. It may have been deleted.".into()),
         }
     }
 
     /// Adds a saved chat, below those that are here. Returns the window's number for it.
     fn list(&mut self, saved: proven_link::Chat, now: Instant) -> u64 {
         if let Some(c) = self.chats.iter_mut().find(|c| c.saved == Some(saved.chat)) {
-            c.name = saved.title;
+            (c.name, c.team) = (saved.title, saved.team);
             return c.id;
         }
         let id = self.add(saved.folder, None, now);
         if let Some(mut c) = self.chats.pop() {
             (c.saved, c.name, c.loaded, c.status) = (Some(saved.chat), saved.title, Loaded::No, Status::Idle);
+            c.team = saved.team;
             self.chats.insert(0, c);
         }
         id
@@ -753,7 +789,7 @@ impl Model {
         for c in &mut self.chats {
             c.version += 1;
             for i in &mut c.items {
-                if let Item::Tool { open, .. } = i {
+                if let Item::Tool { open, .. } | Item::Passed { open, .. } = i {
                     *open = false;
                 }
             }
@@ -1081,7 +1117,7 @@ impl Model {
         self.out.push((Request::Resume {}, Why::Other));
     }
 
-    /// Shows or hides what a tool was given and what came back.
+    /// Shows or hides what a tool was given and what came back, or all of what another chat wrote.
     pub fn open_tool(&mut self, item: usize) {
         if let Some(c) = self.selected.and_then(|id| self.get(id)) {
             if let (Some(Item::Earlier(before)), Some(chat), Loaded::Yes) =
@@ -1094,7 +1130,7 @@ impl Model {
                     .push((Request::Entries { chat, before, most: PAGE }, Why::Entries(id, before, request)));
                 return;
             }
-            if let Some(Item::Tool { open, .. }) = c.items.get_mut(item) {
+            if let Some(Item::Tool { open, .. } | Item::Passed { open, .. }) = c.items.get_mut(item) {
                 *open = !*open;
             }
         }
@@ -1183,9 +1219,9 @@ impl Model {
                 let more = chats.len() as u32 >= PAGE && skip + PAGE < LISTED;
                 // A new chat begins in the folder that was used last, unless the person chose one.
                 let last = chats.first().filter(|_| skip == 0).map(|c| c.folder.clone());
-                let empty = self.chats.iter_mut().find(|c| c.fresh() && c.folder.is_empty());
-                if let (Some(c), Some(last)) = (empty, last) {
-                    c.folder = last;
+                if let Some(last) = last {
+                    let empty = self.chats.iter_mut().filter(|c| c.fresh() && c.folder.is_empty());
+                    empty.for_each(|c| c.folder.clone_from(&last));
                 }
                 for c in chats {
                     self.list(c, now);
@@ -1264,7 +1300,7 @@ impl Model {
         if c.items.is_empty() && c.draft.is_empty() && c.files.is_empty() {
             return self.remove(id, now);
         }
-        (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
+        c.not_saved();
         if c.items.iter().any(|i| !matches!(i, Item::Note(_))) {
             if c.draft.is_empty() && c.files.is_empty() {
                 return self.remove(id, now);
@@ -1327,6 +1363,14 @@ impl Model {
                 Kind::Allowed => tool(Some(true)),
                 Kind::Denied => tool(Some(false)),
                 Kind::Unanswered => tool(None),
+                Kind::Passed => match numbered(&e.text) {
+                    Some((from, text)) => Item::Passed { from, text: text.to_owned(), open: false },
+                    None => Item::Passed { from: 0, text: e.text, open: false },
+                },
+                Kind::Began => match numbered(&e.text) {
+                    Some((chat, title)) => Item::Began { chat, title: title.to_owned() },
+                    None => continue,
+                },
                 Kind::Changed => match Change::read(&e.text) {
                     Some(new) => {
                         if let Some(change) = asked_for(&mut old, &new.file) {
@@ -1341,12 +1385,14 @@ impl Model {
             old.push(item);
         }
         c.items = first.map(Item::Earlier).into_iter().chain(old).chain(here).collect();
+        self.name_started();
     }
 
     fn start(&mut self, id: u64) {
         let Some(mode) = self.chats.iter().find(|c| c.id == id).map(|c| self.mode_of(c)) else { return };
         let Some(c) = self.get(id) else { return };
         let (folder, chat, model, effort) = (c.folder.clone(), c.saved, c.model.clone(), c.effort);
+        let main = chat.is_none() && c.team == Team::Main;
         let picked = std::mem::take(&mut c.picked_mode);
         c.usual |= chat.is_none() && model.is_none();
         if chat.is_none() && !c.items.is_empty() {
@@ -1356,7 +1402,7 @@ impl Model {
             // Its usual name is only known now.
             self.keep_mode(folder.clone(), mode);
         }
-        self.out.push((Request::Start { folder, chat, model, effort, mode }, Why::Start(id)));
+        self.out.push((Request::Start { folder, chat, model, effort, mode, main }, Why::Start(id)));
     }
 
     fn started(&mut self, id: u64, thread: u64, now: Instant) {
@@ -1373,6 +1419,10 @@ impl Model {
             c.mode = e.mode.or(going);
             c.items.extend(e.items);
             (c.cards, c.since, c.status, c.over) = (e.cards, now, e.status, e.over);
+            c.failed = e.failed;
+            if e.team != Team::Alone {
+                c.team = e.team;
+            }
             (c.thread, c.latest) = (e.thread, e.latest);
             c.saved = e.saved.or(c.saved);
         } else if c.latest != Some(thread) {
@@ -1392,8 +1442,7 @@ impl Model {
             // It was deleted, or it ended before anything was said in it. The person still wants an answer
             // to what they wrote, so it goes on as a new chat, which says that Claude knows nothing.
             if let Some(c) = self.get(*id).filter(|c| c.saved.is_some()) {
-                // What is here is all there is, so nothing that is saved later may replace it.
-                (c.saved, c.loaded, c.holes) = (None, Loaded::Yes, false);
+                c.not_saved();
                 for i in c.items.iter_mut().filter(|i| is_ours(i)) {
                     let unsure = matches!(i, Item::Note(n) if n == UNSURE);
                     *i = Item::Note(if unsure { GONE } else { LOST }.into());
@@ -1474,11 +1523,12 @@ impl Model {
         c.live += 1;
         match e {
             Event::Mode { mode } => c.is_in(mode),
-            Event::Started { folder, chat, mode, .. } => {
-                c.folder = folder;
+            Event::Started { folder, chat, mode, team, .. } => {
+                (c.folder, c.team) = (folder, team);
                 c.is_in(mode);
                 c.saved = chat.or(c.saved);
                 self.only(id);
+                self.name_started();
             }
             Event::Ready {} => {
                 if c.status == Status::Starting {
@@ -1486,13 +1536,11 @@ impl Model {
                 }
             }
             Event::Loaded { .. } => {}
-            Event::Said { text } => {
-                c.working();
-                c.items.push(Item::Said(text));
-                if std::mem::take(&mut c.told) {
-                    c.note("With this message, Claude was told what is new in the shared notes.");
-                }
-                self.first(id);
+            Event::Said { text } => self.heard(id, Item::Said(text)),
+            Event::Passed { from, text } => self.heard(id, Item::Passed { from, text, open: false }),
+            Event::Began { chat, title } => {
+                c.items.push(Item::Began { chat, title });
+                self.name_started();
             }
             Event::Text { text } => {
                 c.working();
@@ -1553,12 +1601,15 @@ impl Model {
                 }
             }
             Event::TurnEnded { ok, reason } => {
-                c.over = true;
+                (c.over, c.failed) = (true, !ok);
                 c.status = if c.cards.is_empty() { Status::Idle } else { Status::Waiting };
                 if !ok {
                     c.note(format!("Stopped: {reason}"));
                 }
-                if c.cards.is_empty() {
+                let (quiet, team) = (c.cards.is_empty(), c.team);
+                // Its main chat hears that it is done, and the person hears when that one is.
+                let hears = |c: &Chat| c.thread.is_some() && c.saved.map(Team::StartedBy) == Some(team);
+                if quiet && !(ok && self.chats.iter().any(hears)) {
                     self.alert(id, if ok { Alert::Done } else { Alert::Stopped });
                 }
             }
@@ -1600,6 +1651,17 @@ impl Model {
         }
     }
 
+    /// The person or another chat said something to Claude in this chat.
+    fn heard(&mut self, id: u64, item: Item) {
+        let Some(c) = self.get(id) else { return };
+        c.working();
+        c.items.push(item);
+        if std::mem::take(&mut c.told) {
+            c.note("With this message, Claude was told what is new in the shared notes.");
+        }
+        self.first(id);
+    }
+
     /// Adds a chat that another window began. More may have been said in it than this window will hear.
     fn beginning_unknown(&mut self, thread: u64, now: Instant) -> u64 {
         let id = self.add(String::new(), Some(thread), now);
@@ -1607,6 +1669,20 @@ impl Model {
             c.loaded = Loaded::No;
         }
         id
+    }
+
+    /// Chats that Claude started are called what it called them, until the history says more.
+    fn name_started(&mut self) {
+        let began = self.chats.iter().flat_map(|c| &c.items).filter_map(|i| match i {
+            Item::Began { chat, title } => Some((*chat, title.clone())),
+            _ => None,
+        });
+        for (chat, title) in began.collect::<Vec<_>>() {
+            let new = |c: &&mut Chat| c.saved == Some(chat) && c.name.is_empty();
+            if let Some(c) = self.chats.iter_mut().find(new) {
+                (c.name, c.version) = (title, c.version + 1);
+            }
+        }
     }
 
     /// One saved chat is shown once. It can be there twice when its start was missed.
@@ -1621,6 +1697,9 @@ impl Model {
             if let Some(c) = self.get(id) {
                 (c.loaded, c.holes) = (Loaded::No, true);
                 c.name = old.name;
+                if c.team == Team::Alone {
+                    c.team = old.team;
+                }
                 c.files.splice(..0, old.files);
                 if !old.draft.is_empty() {
                     c.given_back += 1;
@@ -1682,7 +1761,8 @@ impl Model {
                 }
             };
             let Some(c) = self.get(id) else { continue };
-            (c.folder, c.status) = (t.folder, t.status);
+            (c.folder, c.status, c.team) = (t.folder, t.status, t.team);
+            c.failed &= c.status == Status::Idle;
             (c.doing, c.context) = (t.effort, t.context.or(c.context));
             c.unconfirmed &= c.doing != c.effort;
             c.is_in(t.mode);
@@ -1705,6 +1785,7 @@ impl Model {
                 }
             }
         }
+        self.name_started();
         if self.selected.is_none() {
             self.selected = self.chats.last().map(|c| c.id);
         }
@@ -1717,7 +1798,17 @@ impl Model {
 }
 
 impl Chat {
+    /// The history does not have it any more, and no main chat hears from it when it goes on as a new one.
+    fn not_saved(&mut self) {
+        // What is here is all there is, so nothing that is saved later may replace it.
+        (self.saved, self.loaded, self.holes) = (None, Loaded::Yes, false);
+        if self.team != Team::Main {
+            self.team = Team::Alone;
+        }
+    }
+
     fn working(&mut self) {
+        self.failed = false;
         if self.cards.is_empty() {
             self.status = Status::Working;
         }
@@ -1788,16 +1879,32 @@ fn letters(s: &str) -> String {
     shown.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
-/// Where the first thing the person said in `live` is in `saved`, and where in `live`. None unless both
-/// go on with the same words from there.
+/// The number in the first line of a saved entry, and the rest.
+fn numbered(s: &str) -> Option<(u64, &str)> {
+    let (number, rest) = s.split_once('\n')?;
+    Some((number.parse().ok()?, rest))
+}
+
+/// Where the first thing that anyone said to Claude in `live` is in `saved`, and where in `live`. That is the
+/// person, or another chat. None unless both go on with the same words from there.
 fn overlap(saved: &[proven_link::Entry], live: &[Item]) -> Option<(usize, usize)> {
-    let said = |i: &Item| if let Item::Said(s) = i { Some(s.clone()) } else { None };
-    let words: Vec<_> = live.iter().filter_map(said).collect();
-    let all: Vec<_> = saved.iter().enumerate().filter(|(_, e)| e.kind == proven_link::Kind::Said).collect();
+    use proven_link::Kind;
+    let heard = |i: &Item| match i {
+        Item::Said(s) => Some((None, letters(s))),
+        Item::Passed { from, text, .. } => Some((Some(*from), letters(text))),
+        _ => None,
+    };
+    let kept = |e: &proven_link::Entry| match e.kind {
+        Kind::Said => Some((None, letters(&e.text))),
+        Kind::Passed => numbered(&e.text).map(|(from, text)| (Some(from), letters(text))),
+        _ => None,
+    };
+    let words: Vec<_> = live.iter().filter_map(heard).collect();
+    let all: Vec<_> = saved.iter().enumerate().filter_map(|(at, e)| Some((at, kept(e)?))).collect();
     let same = all.get(all.len().checked_sub(words.len())?..)?;
-    let equal = same.iter().zip(&words).all(|((_, e), w)| letters(&e.text) == letters(w));
+    let equal = same.iter().zip(&words).all(|((_, e), w)| e == w);
     let at = same.first().filter(|_| equal)?.0;
-    Some((at, live.iter().position(|i| matches!(i, Item::Said(_)))?))
+    Some((at, live.iter().position(|i| heard(i).is_some())?))
 }
 
 /// One line that says what a tool is doing: the first text in its request.

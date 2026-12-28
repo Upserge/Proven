@@ -20,7 +20,7 @@ use std::path::PathBuf;
 /// Goes up with every change to the messages. A window only works with a background process of the same
 /// version. `Hello`, `Welcome`, `Request::Quit` and `Answer` must stay readable by every version, so that a
 /// newer window in the same folder can ask an older background process to make way.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// The folder in `home` for pictures that the person pasted. A message names each one as `@"path"`, and
 /// deleting its chat deletes it.
@@ -81,6 +81,9 @@ pub enum Request {
         /// What `claude` chooses when left out.
         effort: Option<Effort>,
         mode: Mode,
+        /// A new chat becomes the main chat of a project: Claude can start other chats from it, in the same
+        /// folder, and hears when they are done. A saved chat stays what it is.
+        main: bool,
     },
     /// The person chose how much Claude thinks before it answers. `Thread::effort` says what it does,
     /// because not every model can do all of them.
@@ -293,6 +296,19 @@ pub struct Chat {
     pub folder: String,
     /// Milliseconds since 1970.
     pub changed: u64,
+    pub team: Team,
+}
+
+/// What a chat has to do with other chats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Team {
+    #[default]
+    Alone,
+    /// The main chat of a project.
+    Main,
+    /// This main chat started it. It may have been deleted since.
+    StartedBy(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -325,6 +341,10 @@ pub enum Kind {
     /// `claude` changed a file. The first line says how many lines are new and how many are gone, and
     /// which file: `+2 -1 /work/app/main.rs`. Below it are the lines, as in `diff -u` without its head.
     Changed,
+    /// Another chat wrote this to Claude here. The first line is the number of that chat.
+    Passed,
+    /// Claude started another chat from this one. The first line is its number, and the second its title.
+    Began,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -377,6 +397,7 @@ pub enum Event {
         /// The chat shares notes with the others in this folder.
         notes: bool,
         mode: Mode,
+        team: Team,
     },
     /// Claude is in this mode now, because the person chose it or because it began a plan by itself.
     Mode {
@@ -390,6 +411,16 @@ pub enum Event {
     },
     Said {
         text: String,
+    },
+    /// Something that another chat wrote, given to `claude`. It is safe to show, but not from the person.
+    Passed {
+        from: u64,
+        text: String,
+    },
+    /// Claude started another chat from this one.
+    Began {
+        chat: u64,
+        title: String,
     },
     /// Notes of this project that `claude` gets with the next `Said`: new ones, and ones that changed.
     Notes {
@@ -502,6 +533,7 @@ pub struct Thread {
     pub session: Option<String>,
     pub status: Status,
     pub mode: Mode,
+    pub team: Team,
     /// `None` until `claude` says it, or if its model has none.
     pub effort: Option<Effort>,
     /// How full the conversation is: what is used, and all there is. `None` until the first answer.
@@ -510,7 +542,7 @@ pub struct Thread {
     pub reply: Option<Reading>,
 }
 
-/// The piece of reply being written now: all `Text` since the last `Said`, `Tool`, `ContextLost` or
+/// The piece of reply being written now: all `Text` since the last `Said`, `Passed`, `Tool`, `ContextLost` or
 /// `TurnEnded`. Later `Text` events continue it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reading {

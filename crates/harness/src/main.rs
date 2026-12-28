@@ -2,7 +2,7 @@
 use proven_core::modes::Mode;
 use proven_core::project::{self, Action, Event};
 use proven_harness::look::{look, Look};
-use proven_harness::session::{Options, Session, Update};
+use proven_harness::session::{First, Options, Session, Update};
 use proven_harness::text;
 use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
@@ -103,7 +103,16 @@ fn run() -> Result<(), String> {
     let (updates, from_claude) = channel();
     let session = Session::start(
         permit,
-        &Options { program, folder, path, resume, extra: vec![], tools: None, mode: Mode::Ask, settings },
+        Options {
+            program,
+            folder,
+            path,
+            resume,
+            extra: vec![],
+            tools: None,
+            mode: First::chosen(Mode::Ask).ok_or("no mode was chosen")?,
+            settings,
+        },
         updates,
     )
     .map_err(|e| format!("claude did not start: {e}"))?;

@@ -1,7 +1,7 @@
 //! What the window shows and asks for, without opening one.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use proven_link::{
-    Author, Card, Event, Look, Message, Mode, Note, NoteStatus, Reply, Request, State, Status, Thread,
+    Author, Card, Event, Look, Message, Mode, Note, NoteStatus, Reply, Request, State, Status, Team, Thread,
 };
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
@@ -86,6 +86,7 @@ fn thread(cards: Vec<Card>) -> Thread {
     Thread {
         thread: 7,
         mode: Mode::Ask,
+        team: Team::Alone,
         effort: None,
         context: None,
         folder: "/work/app".into(),
@@ -257,7 +258,8 @@ fn a_chat_that_ended_continues_the_same_saved_chat() {
             chat: Some(70),
             model: None,
             effort: None,
-            mode: Mode::Ask
+            mode: Mode::Ask,
+            main: false
         }
     );
     // The first events come before the answer that says whose they are.
@@ -271,6 +273,7 @@ fn a_chat_that_ended_continues_the_same_saved_chat() {
             findings: vec![],
             notes: false,
             mode: Mode::Ask,
+            team: Team::Alone,
         },
     );
     t.event(8, Event::Complaint { text: "slow".into() });
@@ -411,6 +414,7 @@ fn opening_the_window_again_shows_the_same_chats() {
         findings: vec![],
         notes: false,
         mode: Mode::Ask,
+        team: Team::Alone,
     };
     let mut t = Test::new();
     t.event(7, start());
@@ -487,6 +491,7 @@ fn a_chat_that_ends_before_its_start_is_answered_can_go_on() {
         findings: vec![],
         notes: false,
         mode: Mode::Ask,
+        team: Team::Alone,
     };
     let mut t = Test::new();
     // Once, and once more after that.
@@ -626,7 +631,7 @@ fn the_history_says_that_a_chat_is_gone_in_these_words() {
 }
 
 fn saved(chat: u64, title: &str) -> proven_link::Chat {
-    proven_link::Chat { chat, title: title.into(), folder: "/work/app".into(), changed: 0 }
+    proven_link::Chat { chat, title: title.into(), folder: "/work/app".into(), changed: 0, team: Team::Alone }
 }
 
 /// Connected, with two saved chats, of which 5 was used last.
@@ -677,6 +682,7 @@ fn a_saved_chat_is_listed_opened_and_continued() {
         findings: vec![],
         notes: false,
         mode: Mode::Ask,
+        team: Team::Alone,
     };
     t.event(9, started);
     t.event(9, Event::Said { text: "more".into() });
@@ -801,6 +807,7 @@ fn started(chat: u64) -> Event {
         findings: vec![],
         notes: false,
         mode: Mode::Ask,
+        team: Team::Alone,
     }
 }
 
@@ -1422,6 +1429,7 @@ fn some_chats() -> Test {
         title: title.into(),
         folder: folder.into(),
         changed: 0,
+        team: Team::Alone,
     };
     let all = vec![chat(3, "c", "/work/site"), chat(2, "b", "/work/app"), chat(1, "a", "/work/site")];
     t.answer(id, Ok(Reply::Chats(all)));
@@ -1433,6 +1441,7 @@ fn shown(t: &Test, p: &Prefs) -> Vec<String> {
         Line::Heading(h) => format!("# {h}"),
         Line::Section(h) => format!("## {h}"),
         Line::Chat(c) => c.title(),
+        Line::Nested(c) => format!("- {}", c.title()),
     };
     lines(&t.m.chats, p).into_iter().map(line).collect()
 }
@@ -1525,7 +1534,13 @@ fn many_chats_are_deleted_a_few_at_a_time() {
     let mut t = Test { m: Model::default(), now: Instant::now(), asked: 0, event: 0 };
     t.m.connect(1);
     let (id, _) = t.asks();
-    let chat = |chat| proven_link::Chat { chat, title: "x".into(), folder: "/a".into(), changed: 0 };
+    let chat = |chat| proven_link::Chat {
+        chat,
+        title: "x".into(),
+        folder: "/a".into(),
+        changed: 0,
+        team: Team::Alone,
+    };
     t.answer(id, Ok(Reply::Chats((1..=20).rev().map(chat).collect())));
     t.m.pick_some(true);
     let all: Vec<u64> = t.m.chats.iter().filter(|c| c.saved.is_some()).map(|c| c.id).collect();
@@ -1632,7 +1647,13 @@ fn a_new_chat_begins_in_the_folder_used_last() {
     t.m.disconnect();
     t.m.connect(1);
     let (id, _) = t.asks();
-    let chat = proven_link::Chat { chat: 2, title: "b".into(), folder: "/work/app".into(), changed: 0 };
+    let chat = proven_link::Chat {
+        chat: 2,
+        title: "b".into(),
+        folder: "/work/app".into(),
+        changed: 0,
+        team: Team::Alone,
+    };
     t.answer(id, Ok(Reply::Chats(vec![chat])));
     assert_eq!(t.m.chat().unwrap().folder, "/other");
 }
@@ -1771,6 +1792,7 @@ fn another_window_can_choose_the_model() {
         findings: vec![],
         notes: false,
         mode: Mode::Ask,
+        team: Team::Alone,
     };
     t.event(9, started);
     let c = t.m.chat().unwrap();
@@ -2068,4 +2090,297 @@ fn a_change_belongs_to_its_tool() {
     t.answer(id, Ok(Reply::Entries(all)));
     let items: Vec<_> = t.m.chat().unwrap().items.iter().map(tool).collect();
     assert_eq!(items, [("Write".into(), Some(true), known.clone()), ("Edit".into(), None, known)]);
+}
+
+fn passed(from: u64, text: &str) -> Item {
+    Item::Passed { from, text: text.into(), open: false }
+}
+fn began(chat: u64, title: &str) -> Item {
+    Item::Began { chat, title: title.into() }
+}
+fn entry(entry: u64, kind: proven_link::Kind, text: &str) -> proven_link::Entry {
+    proven_link::Entry { entry, kind, at: 0, text: text.into() }
+}
+fn started_by(chat: u64, main: u64) -> Event {
+    match started(chat) {
+        Event::Started { folder, program, chat, resume, findings, notes, mode, .. } => {
+            let team = Team::StartedBy(main);
+            Event::Started { folder, program, chat, resume, findings, notes, mode, team }
+        }
+        e => e,
+    }
+}
+
+/// A main chat with the number 70, which runs as thread 7 and has started chat 71 as thread 8.
+fn project() -> Test {
+    let mut t = Test::running();
+    t.state(vec![Thread { team: Team::Main, status: Status::Working, ..thread(vec![]) }]);
+    t.event(8, started_by(71, 70));
+    t.event(8, Event::Passed { from: 70, text: "Look at the tests\nand run them".into() });
+    t.event(7, Event::Began { chat: 71, title: "Tests".into() });
+    t
+}
+
+/// The chat that the history knows by this number.
+fn by_number(t: &Test, saved: u64) -> &proven_window::model::Chat {
+    t.m.chats.iter().find(|c| c.saved == Some(saved)).unwrap()
+}
+
+#[test]
+fn a_project_begins_with_a_main_chat() {
+    let mut t = Test::new();
+    let chat = t.m.selected;
+    t.m.draft("typed");
+    t.m.new_project(t.now);
+    let project = t.m.selected;
+    assert_ne!(chat, project);
+    let c = t.m.chat().unwrap();
+    assert_eq!((c.team, c.folder.as_str(), c.draft.as_str()), (Team::Main, " /work/app ", ""));
+    // One of each sort is enough, and neither becomes the other.
+    t.m.new_project(t.now);
+    assert_eq!((t.m.selected, t.m.chats.len()), (project, 2));
+    t.m.new_chat(t.now);
+    assert_eq!((t.m.selected, t.m.chat().unwrap().team), (chat, Team::Alone));
+    t.m.new_project(t.now);
+    assert_eq!((t.m.selected, t.m.chats.len()), (project, 2));
+    // It can be started again after the person did not trust the folder at first.
+    for trusted in [false, true] {
+        t.m.say("hello");
+        let (id, _) = t.asks();
+        t.answer(id, Ok(Reply::Look(look(trusted))));
+        if !trusted {
+            t.m.do_not_trust();
+        }
+    }
+    let (id, r) = t.asks();
+    assert!(matches!(r, Request::Start { chat: None, main: true, .. }), "{r:?}");
+    t.answer(id, Ok(Reply::Started { thread: 7, chat: Some(70) }));
+    t.asks();
+    // Once it is saved, the history knows what it is.
+    t.event(7, Event::Ended { code: Some(0) });
+    t.m.say("more");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    assert!(matches!(t.asks().1, Request::Start { chat: Some(70), main: false, .. }));
+}
+
+#[test]
+fn an_ordinary_chat_is_no_main_chat() {
+    let mut t = Test::new();
+    t.m.new_project(t.now);
+    t.m.new_chat(t.now);
+    t.m.say("hello");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    assert!(matches!(t.asks().1, Request::Start { main: false, .. }));
+}
+
+#[test]
+fn both_new_chats_begin_in_the_folder_used_last() {
+    let mut t = Test { m: Model::default(), now: Instant::now(), asked: 0, event: 0 };
+    t.m.new_chat(t.now);
+    t.m.new_project(t.now);
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Chats(vec![saved(1, "a")])));
+    assert_eq!(t.m.chats.iter().filter(|c| c.fresh() && c.folder == "/work/app").count(), 2);
+}
+
+#[test]
+fn what_a_chat_belongs_to_is_known_from_everywhere() {
+    let mut t = project();
+    assert_eq!(by_number(&t, 70).team, Team::Main);
+    assert_eq!(by_number(&t, 71).team, Team::StartedBy(70));
+    let of = |chat, team| proven_link::Chat { team, ..saved(chat, "x") };
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Chats(vec![of(80, Team::Main), of(81, Team::StartedBy(80))])));
+    assert_eq!((by_number(&t, 80).team, by_number(&t, 81).team), (Team::Main, Team::StartedBy(80)));
+    // The first events of a main chat can come before the answer that says whose they are.
+    let mut t = Test::new();
+    t.m.new_project(t.now);
+    t.m.say("hello");
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Look(look(true))));
+    let (id, _) = t.asks();
+    t.event(7, Event::Complaint { text: "slow".into() });
+    t.answer(id, Ok(Reply::Started { thread: 7, chat: Some(70) }));
+    assert_eq!(t.m.chat().unwrap().team, Team::Main);
+}
+
+#[test]
+fn a_chat_that_claude_starts_does_not_take_the_place_of_the_one_on_the_screen() {
+    let t = project();
+    assert_eq!(t.m.chat().unwrap().saved, Some(70));
+    assert_eq!(t.items()[1..], [began(71, "Tests")]);
+    let c = by_number(&t, 71);
+    assert_eq!((c.title().as_str(), c.status, c.folder.as_str()), ("Tests", Status::Working, "/work/app"));
+    assert_eq!(c.items, [passed(70, "Look at the tests\nand run them")]);
+    // Until its name is known, it is called after its task.
+    let mut t = Test::running();
+    t.event(8, started_by(71, 70));
+    t.event(8, Event::Passed { from: 70, text: "\nLook\nat it".into() });
+    assert_eq!(by_number(&t, 71).title(), "Look");
+}
+
+#[test]
+fn what_another_chat_wrote_begins_a_new_reply() {
+    let mut t = project();
+    t.event(7, Event::Text { text: "one".into() });
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.event(7, Event::Notes { notes: vec![1] });
+    t.event(7, Event::Passed { from: 71, text: "done".into() });
+    assert_eq!(t.m.chat().unwrap().status, Status::Working);
+    let at = t.items().iter().position(|i| *i == passed(71, "done")).unwrap();
+    assert!(matches!(&t.items()[at + 1], Item::Note(n) if n.contains("shared notes")));
+    t.event(7, Event::Text { text: "two".into() });
+    let replies: Vec<_> = t.items().iter().filter(|i| matches!(i, Item::Reply { .. })).collect();
+    assert_eq!(replies.len(), 2);
+    // It is the newest chat now.
+    assert_eq!(t.m.chats.last().unwrap().saved, Some(70));
+    // A press shows all of it, and another view closes it.
+    t.m.open_tool(at);
+    assert!(matches!(t.items()[at], Item::Passed { open: true, .. }));
+    t.m.close_tools();
+    assert!(matches!(t.items()[at], Item::Passed { open: false, .. }));
+}
+
+#[test]
+fn a_project_is_read_from_the_history_without_showing_anything_twice() {
+    use proven_link::Kind;
+    let mut t = project();
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.event(7, Event::Passed { from: 71, text: "all\u{200b} good".into() });
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    let before = t.items().to_vec();
+    // This window falls behind, so what is here is compared with what is saved.
+    t.m.chats.iter_mut().for_each(|c| c.loaded = Loaded::No);
+    t.m.select(t.m.selected.unwrap(), t.now);
+    let (id, _) = t.asks();
+    let all = vec![
+        said(1, "hello"),
+        entry(2, Kind::Began, "71\nTests"),
+        entry(3, Kind::Passed, "71\nall<U+200B> good"),
+    ];
+    t.answer(id, Ok(Reply::Entries(all)));
+    assert_eq!(t.items(), before);
+    // The chat that Claude started has nothing that the person said.
+    let task = "Look at the tests\nand run them";
+    t.event(8, Event::Text { text: "fine".into() });
+    t.event(8, Event::TurnEnded { ok: true, reason: String::new() });
+    let before = by_number(&t, 71).items.clone();
+    t.m.open(71, t.now);
+    let (id, _) = t.asks();
+    let all = |more: &[proven_link::Entry]| {
+        let mut all = vec![entry(1, Kind::Passed, &format!("70\n{task}")), entry(2, Kind::Reply, "fine")];
+        all.extend_from_slice(more);
+        Ok(Reply::Entries(all))
+    };
+    t.answer(id, all(&[]));
+    assert_eq!(t.items(), before);
+    // More was passed on than this window heard.
+    t.m.chats.iter_mut().for_each(|c| c.loaded = Loaded::No);
+    t.m.open(71, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, all(&[entry(3, Kind::Passed, "70\nagain")]));
+    let reply = Item::Reply { began: 0, text: "fine".into() };
+    assert_eq!(t.items(), [passed(70, task), reply, passed(70, "again")]);
+}
+
+#[test]
+fn the_same_words_from_the_person_and_from_a_chat_are_not_the_same() {
+    use proven_link::Kind;
+    let mut t = project();
+    t.event(8, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.open(71, t.now);
+    let (id, _) = t.asks();
+    t.answer(id, Ok(Reply::Entries(vec![said(1, "Look at the tests and run them")])));
+    assert_eq!(t.items(), [Item::Said("Look at the tests and run them".into())]);
+    // Without a number nobody knows whose it is, but it is not lost.
+    t.m.chats.iter_mut().for_each(|c| c.loaded = Loaded::No);
+    t.m.open(71, t.now);
+    let (id, _) = t.asks();
+    let odd = vec![entry(1, Kind::Passed, "what?"), entry(2, Kind::Began, "what?")];
+    t.answer(id, Ok(Reply::Entries(odd)));
+    assert_eq!(t.items(), [passed(0, "what?")]);
+}
+
+#[test]
+fn a_chat_that_claude_started_is_opened_from_its_main_chat() {
+    let mut t = project();
+    t.m.open(71, t.now);
+    assert_eq!(t.m.chat().unwrap().saved, Some(71));
+    t.m.open(99, t.now);
+    assert_eq!(t.m.chat().unwrap().saved, Some(71));
+    assert!(t.m.problem.take().is_some(), "the person is told why nothing opens");
+}
+
+#[test]
+fn a_chat_that_claude_started_says_only_what_needs_the_person() {
+    let mut t = project();
+    t.m.alerts.clear();
+    let id = by_number(&t, 71).id;
+    t.event(8, Event::TurnEnded { ok: true, reason: String::new() });
+    assert_eq!(t.m.alerts, [], "its main chat hears it");
+    t.event(8, Event::TurnEnded { ok: false, reason: "tired".into() });
+    assert!(by_number(&t, 71).failed);
+    t.event(8, Event::Card(card(1)));
+    assert_eq!(std::mem::take(&mut t.m.alerts), [(id, Alert::Stopped), (id, Alert::NeedsYou)]);
+    t.event(8, Event::Answered { card: 1, allowed: true });
+    t.event(8, Event::Passed { from: 70, text: "go on".into() });
+    assert!(!by_number(&t, 71).failed);
+    // Nobody else would say it once the main chat has ended.
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.event(7, Event::Ended { code: Some(0) });
+    t.m.alerts.clear();
+    t.event(8, Event::TurnEnded { ok: true, reason: String::new() });
+    assert_eq!(t.m.alerts, [(id, Alert::Done)]);
+}
+
+#[test]
+fn projects_have_their_chats_below_them() {
+    let mut t = some_chats();
+    let of = |chat, title: &str, team| proven_link::Chat { team, ..saved(chat, title) };
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    let by = Team::StartedBy(10);
+    let all =
+        vec![of(12, "new", by), of(11, "old", by), of(10, "main", Team::Main), of(20, "other", Team::Main)];
+    t.answer(id, Ok(Reply::Chats(all)));
+    let mut p = Prefs::default();
+    let projects = ["# Projects", "main", "- new", "- old", "other"];
+    let check = |t: &Test, p: &Prefs, want: &[&[&str]]| {
+        assert_eq!(shown(t, p), want.concat());
+        let by_id = |id: u64| t.m.chats.iter().find(|c| c.id == id).unwrap().title();
+        let order: Vec<_> = order(&t.m.chats, p).into_iter().map(by_id).collect();
+        let chats =
+            want.concat().into_iter().filter(|l| !l.starts_with('#')).map(|l| l.trim_start_matches("- "));
+        assert_eq!(order, chats.collect::<Vec<_>>());
+    };
+    check(&t, &p, &[&projects, &["# Recents", "c", "b", "a"]]);
+    p.by_folder = true;
+    check(&t, &p, &[&projects, &["# site", "c", "a", "# app", "b"]]);
+    p.by_folder = false;
+    // What the person put somewhere stays there.
+    p.pin(11, true);
+    p.put(12, Some("Work"));
+    let rest = ["# Recents", "c", "b", "a"];
+    check(&t, &p, &[&["# Pinned", "old", "# Projects", "main", "other", "## Work", "new"], &rest]);
+    p = Prefs::default();
+    p.pin(10, true);
+    p.put(20, Some("Work"));
+    check(&t, &p, &[&["# Pinned", "main", "- new", "- old", "## Work", "other"], &rest]);
+    // Without their main chat they are chats like the others, unless they are put away with it.
+    p = Prefs::default();
+    p.archive(&[10, 11], true);
+    check(&t, &p, &[&["# Projects", "other", "# Recents", "c", "b", "a", "new"]]);
+    p.show_archived = true;
+    let away = ["# Archived", "main", "- old"];
+    check(&t, &p, &[&["# Projects", "other", "# Recents", "c", "b", "a", "new"], &away]);
+    // One that runs is never left out.
+    p = Prefs::default();
+    p.archive(&[11, 12], true);
+    check(&t, &p, &[&["# Projects", "main", "other"], &rest]);
+    t.m.chats.iter_mut().find(|c| c.saved == Some(11)).unwrap().thread = Some(9);
+    check(&t, &p, &[&["# Projects", "main", "- old", "other"], &rest]);
 }

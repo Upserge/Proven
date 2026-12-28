@@ -4,15 +4,17 @@ use crate::keeper::Keeper;
 use crate::log::Log;
 use crate::notes::{self, Notes, Past};
 use crate::record::{now, Entry, Record, Removal};
+use crate::team::{self, Report};
 use proven_core::chats::{self, ChatPermit, Chats};
 use proven_core::modes;
 use proven_core::project::{self, Project, StartPermit};
 use proven_harness::look::{self, look};
-use proven_harness::session::{Options, Session, Tool, Tools, Update};
+use proven_harness::session::{First, Options, Session, Tool, Tools, Update};
 use proven_harness::text;
 use proven_history::{ChatId, Reopen};
 use proven_link::{
     Card, Effort, Event, Found, Limit, Look, Message, Mode, Reading, Reply, Request, Span, State, Status,
+    Team,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
@@ -23,6 +25,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Threads that may run in one folder at the same time.
 const LIMIT: u32 = 16;
+/// Messages that the chats in one folder may send each other before the person has to say something.
+pub const MESSAGES: u32 = 50;
 /// Memory for recent events.
 const LOG: usize = 16 << 20;
 /// Saved chats or entries in one answer.
@@ -32,17 +36,19 @@ pub struct Engine {
     home: PathBuf,
     all: Mutex<All>,
     changed: Condvar,
-    history: Keeper,
-    notes: Notes,
+    pub history: Keeper,
+    pub notes: Notes,
     /// How `claude` saves and reads notes.
     tools: Arc<Tools>,
+    /// The same, and what the main chat of a project can do with others.
+    main_tools: Arc<Tools>,
 }
 
 /// Everything that changes. A slow disk or a new `claude` can hold this for a moment, but never a
 /// window: sending happens without it.
 pub struct All {
     desks: BTreeMap<String, Desk>,
-    threads: BTreeMap<u64, Thread>,
+    pub threads: BTreeMap<u64, Thread>,
     next_thread: u64,
     /// `None` only while a decision is being made. If that were ever interrupted, no chat could be
     /// opened again.
@@ -59,6 +65,8 @@ pub struct All {
     /// Chats whose session could not be resumed. Next time their saved text is used instead.
     retell: HashSet<u64>,
     history: Keeper,
+    /// By the number of the chat that has something to say to its main chat.
+    pub reports: BTreeMap<u64, Report>,
     limits: BTreeMap<Span, Limit>,
     pub log: Log,
     /// Goes up when something changed that no event tells.
@@ -68,30 +76,39 @@ pub struct All {
 }
 
 /// One folder.
-struct Desk {
+pub struct Desk {
     /// `None` only while a decision is being made. If that were ever interrupted, nothing could be
     /// started here again.
     project: Option<Project>,
     look: Option<(u64, look::Look)>,
 }
 
-struct Thread {
-    folder: String,
-    chat: Option<u64>,
+pub struct Thread {
+    pub folder: String,
+    pub chat: Option<u64>,
+    pub team: Team,
+    /// What the chat was called when this began. Only known for one that another chat started.
+    pub title: String,
+    /// The model it was started with.
+    pub model: Option<String>,
+    /// The person stopped it, so its main chat is not told that it is done.
+    pub quiet: bool,
     /// It continues an earlier session.
     resumed: bool,
     /// The chat has something in it.
     used: bool,
-    session: Session,
+    pub session: Session,
     /// It has been told to end. It stays here until it really has, because until then it must be
     /// recognised as claude's.
-    ending: bool,
+    pub ending: bool,
     session_id: Option<String>,
     chats: Vec<ChatPermit>,
     /// The chat's name in the shared notes. `None` if it has no part in them.
-    member: Option<proven_memory::Chat>,
+    pub member: Option<proven_memory::Chat>,
     /// What to tell it with the next message.
     notes: Option<proven_memory::Update>,
+    /// The saved text of the chat, to be said in front of the first message.
+    recap: Option<String>,
     /// Messages that it may not have read yet.
     unread: u32,
     /// How many threads have run its chat, with this one.
@@ -100,7 +117,7 @@ struct Thread {
     working: bool,
     /// As `claude` last said, like the two below.
     mode: Mode,
-    effort: Option<Effort>,
+    pub effort: Option<Effort>,
     context: Option<(u64, u64)>,
     cards: Vec<Card>,
     reply: Option<Reading>,
@@ -108,8 +125,22 @@ struct Thread {
 }
 
 /// The model and the effort that the person chose.
-type How = (Option<String>, Option<Effort>);
+pub type How = (Option<String>, Option<Effort>);
 type Answer = Result<Reply, String>;
+
+/// Who starts a thread, and what that decides.
+pub enum Begin {
+    Person {
+        mode: Mode,
+        /// A new chat becomes the main chat of a project.
+        main: bool,
+    },
+    /// Claude does, from this main chat.
+    Claude { main: u64, title: String, mode: First },
+}
+
+/// Said after the saved text of a chat, when nothing else is to be said yet.
+const WAIT: &str = "Do not act on this yet: reply only that you are ready to continue.";
 
 const NOT_OPEN: &str = "That card is no longer open.";
 const NOT_RUNNING: &str = "That thread is no longer running.";
@@ -117,14 +148,23 @@ const NOT_RUNNING: &str = "That thread is no longer running.";
 impl Thread {
     /// Ends it now. This only gives the order, so it is quick enough to do while holding `All`, and
     /// nothing `claude` started can use the moment in between.
-    fn end(&mut self) {
+    pub fn end(&mut self) {
         self.ending = true;
         self.session.end();
+    }
+
+    pub fn status(&self) -> Status {
+        match () {
+            () if !self.cards.is_empty() => Status::Waiting,
+            () if self.working => Status::Working,
+            () if !self.ready => Status::Starting,
+            () => Status::Idle,
+        }
     }
 }
 
 impl Desk {
-    fn decide(&mut self, e: project::Event) -> project::Action {
+    pub fn decide(&mut self, e: project::Event) -> project::Action {
         let Some(p) = self.project.take() else { return project::Action::Refuse };
         let (p, action) = project::step(p, e);
         self.project = Some(p);
@@ -141,10 +181,10 @@ impl Desk {
 
 impl All {
     /// A folder that is new here first hears what the person decided earlier.
-    fn desk(&mut self, folder: &str) -> &mut Desk {
+    pub fn desk(&mut self, folder: &str) -> &mut Desk {
         let (stopped, trusted) = (self.decisions.stopped, self.decisions.trusted.contains_key(folder));
         self.desks.entry(folder.to_owned()).or_insert_with(|| {
-            let mut d = Desk { project: Some(project::new(LIMIT, 0)), look: None };
+            let mut d = Desk { project: Some(project::new(LIMIT, MESSAGES)), look: None };
             if stopped {
                 d.decide(project::Event::StopAll);
             }
@@ -179,7 +219,7 @@ impl All {
     }
 
     /// Records an event and shows it to every window.
-    fn emit(&mut self, thread: u64, event: Event) {
+    pub fn emit(&mut self, thread: u64, event: Event) {
         let number = self.log.last() + 1;
         if let Some(t) = self.threads.get_mut(&thread) {
             match &event {
@@ -187,7 +227,11 @@ impl All {
                     let r = t.reply.get_or_insert_with(|| Reading { began: number, text: String::new() });
                     r.text.push_str(text);
                 }
-                Event::Said { .. } | Event::Tool { .. } | Event::ContextLost {} | Event::TurnEnded { .. } => {
+                Event::Said { .. }
+                | Event::Passed { .. }
+                | Event::Tool { .. }
+                | Event::ContextLost {}
+                | Event::TurnEnded { .. } => {
                     t.reply = None;
                 }
                 _ => {}
@@ -222,12 +266,6 @@ impl All {
     }
 
     pub fn state(&self) -> State {
-        let status = |t: &Thread| match () {
-            () if !t.cards.is_empty() => Status::Waiting,
-            () if t.working => Status::Working,
-            () if !t.ready => Status::Starting,
-            () => Status::Idle,
-        };
         State {
             number: self.log.last(),
             stopped: self.decisions.stopped,
@@ -240,8 +278,9 @@ impl All {
                     folder: t.folder.clone(),
                     chat: t.chat,
                     session: t.session_id.clone(),
-                    status: status(t),
+                    status: t.status(),
                     mode: t.mode,
+                    team: t.team,
                     effort: t.effort,
                     context: t.context,
                     cards: t.cards.clone(),
@@ -267,7 +306,11 @@ impl All {
         self.threads.values().any(|t| t.session.owns(pid))
     }
 
-    fn running(&mut self, thread: u64) -> Result<&mut Thread, String> {
+    pub fn stopped(&self) -> bool {
+        self.decisions.stopped
+    }
+
+    pub fn running(&mut self, thread: u64) -> Result<&mut Thread, String> {
         self.threads.get_mut(&thread).filter(|t| !t.ending).ok_or_else(|| NOT_RUNNING.into())
     }
 }
@@ -276,11 +319,15 @@ impl Engine {
     pub fn new(home: &Path) -> io::Result<Arc<Self>> {
         let (history, todo) = Keeper::new();
         let (notes, notes_todo) = Notes::new();
-        let tools = proven_memory::TOOLS.iter().map(|t| {
-            Ok(Tool { name: t.name, description: t.description, input: serde_json::from_str(t.input)? })
-        });
-        let tools = tools.collect::<io::Result<_>>()?;
-        let tools = Arc::new(Tools::new("proven-memory", tools, home.join("tools.json")));
+        let tools = |all: &[&[proven_memory::Tool]]| {
+            let tools = all.iter().copied().flatten().map(|t| {
+                Ok(Tool { name: t.name, description: t.description, input: serde_json::from_str(t.input)? })
+            });
+            let tools = tools.collect::<io::Result<_>>()?;
+            io::Result::Ok(Arc::new(Tools::new("proven-memory", tools, home.join("tools.json"))))
+        };
+        let main_tools = tools(&[proven_memory::TOOLS, team::TOOLS])?;
+        let tools = tools(&[proven_memory::TOOLS])?;
         let (decisions, trouble) = match Decisions::load(home) {
             Ok(d) => (d, None),
             // The person may have stopped everything, so that is what counts until they say otherwise.
@@ -308,13 +355,14 @@ impl Engine {
             limits: BTreeMap::new(),
             retell: HashSet::new(),
             history: history.clone(),
+            reports: BTreeMap::new(),
             log: Log::new(LOG),
             version: 0,
             windows: 0,
             quitting: false,
         };
         let (all, changed) = (Mutex::new(all), Condvar::new());
-        let me = Arc::new(Self { home: home.to_owned(), all, changed, history, notes, tools });
+        let me = Arc::new(Self { home: home.to_owned(), all, changed, history, notes, tools, main_tools });
         todo.run(home.join("history"), Arc::downgrade(&me))?;
         notes_todo.run(home.to_owned(), Arc::downgrade(&me))?;
         Ok(me)
@@ -428,8 +476,8 @@ impl Engine {
                 all.decisions.trusted.remove(&folder);
                 all.save(&self.home).and(done)
             }
-            Request::Start { folder, chat, model, effort, mode } => {
-                self.start(&folder, chat, (model, effort), mode)
+            Request::Start { folder, chat, model, effort, mode, main } => {
+                self.start(&folder, chat, (model, effort), Begin::Person { mode, main })
             }
             Request::SetEffort { thread, effort } => {
                 let mut all = self.lock();
@@ -440,11 +488,25 @@ impl Engine {
             Request::Say { thread, text } => self.say(thread, text).and(done),
             Request::Allow { thread, card, then } => self.answer(thread, card, Ok(then)).and(done),
             Request::Deny { thread, card, why } => self.answer(thread, card, Err(&why)).and(done),
-            Request::Interrupt { thread } => self.lock().running(thread).map(|t| t.session.stop()).and(done),
-            Request::Close { thread } => self.close(thread).and(done),
+            Request::Interrupt { thread } => {
+                let mut all = self.lock();
+                let t = all.running(thread)?;
+                t.quiet = true;
+                t.session.stop();
+                done
+            }
+            Request::Close { thread } => {
+                let mut all = self.lock();
+                all.running(thread)?.quiet = true;
+                all.close(thread).and(done)
+            }
             Request::End { thread } => {
                 // Also when it is already closing, because it may be taking too long.
-                self.lock().threads.get_mut(&thread).map(Thread::end).ok_or(NOT_RUNNING.into()).and(done)
+                let mut all = self.lock();
+                let t = all.threads.get_mut(&thread).ok_or(NOT_RUNNING)?;
+                t.quiet = true;
+                t.end();
+                done
             }
             Request::StopEverything {} => self.stop_everything().and(done),
             Request::Resume {} => {
@@ -561,12 +623,20 @@ impl Engine {
         Ok(())
     }
 
-    fn start(self: &Arc<Self>, folder: &str, chat: Option<u64>, how: How, mode: Mode) -> Answer {
+    pub fn start(self: &Arc<Self>, folder: &str, chat: Option<u64>, how: How, begin: Begin) -> Answer {
         let mut all = self.lock();
         if !all.decisions.trusted.contains_key(folder) {
             return Err("You have not trusted this folder.".into());
         }
-        self.may_accept_edits(folder, mode)?;
+        let chosen = matches!(begin, Begin::Person { .. });
+        let (mode, by, title) = match begin {
+            Begin::Person { mode, main } => {
+                let mode = First::chosen(core_mode(mode)).ok_or("No mode was chosen.")?;
+                (mode, if main { Team::Main } else { Team::Alone }, String::new())
+            }
+            Begin::Claude { main, title, mode } => (mode, Team::StartedBy(main), title),
+        };
+        self.may_accept_edits(folder, shown_mode(mode.mode()))?;
         let thread = all.next_thread;
         all.next_thread += 1;
         // Held from here on, so that nothing else can run, reopen or delete this chat meanwhile.
@@ -577,11 +647,11 @@ impl Engine {
             }
         };
         drop(all);
-        let answer = self.prepare(thread, chat, folder, &mut held).and_then(|mut from| {
+        let answer = self.prepare(thread, chat, folder, (by, title), &mut held).and_then(|mut from| {
             self.join_notes(thread, folder, &mut from);
             let new = from.chat.filter(|_| from.new);
             let (member, run) = (from.member, from.runs + 1);
-            let started = self.launch(thread, folder, from, (how, mode), &mut held);
+            let started = self.launch(thread, folder, from, (how, mode, chosen), &mut held);
             if let (Ok(_), Some(chat)) = (&started, member) {
                 // Only now, because a change made before the thread was there would have missed it.
                 self.notes.refresh(chat);
@@ -598,6 +668,10 @@ impl Engine {
             }
             started
         });
+        if answer.is_ok() {
+            // What other chats had to say while this one did not run.
+            self.lock().send_reports(folder, &self.notes);
+        }
         // Empty if the thread has them now.
         self.lock().close_chats(held);
         answer
@@ -627,34 +701,47 @@ impl Engine {
         thread: u64,
         chat: Option<u64>,
         folder: &str,
+        (team, title): (Team, String),
         held: &mut Vec<ChatPermit>,
     ) -> Result<From, String> {
         let at = PathBuf::from(folder);
         let Some(chat) = chat else {
             // A new chat can go on without being saved. The person is told.
-            return Ok(match self.history.ask_and_report(move |h| h.begin(thread, None, &at)) {
+            let called = title.clone();
+            let begun = self.history.ask_and_report(move |h| {
+                let id = h.begin(thread, None, &at)?;
+                h.join(id, saved_team(team))?;
+                if !called.is_empty() {
+                    h.rename(id, &called)?;
+                }
+                Ok(id)
+            });
+            return match begun {
                 Ok(ChatId(c)) => {
                     held.extend(self.lock().open_chat(&chat_name(c), thread));
-                    From { chat: Some(c), new: true, ..From::default() }
+                    Ok(From { chat: Some(c), new: true, team, title, ..From::default() })
                 }
-                Err(_) => From::default(),
-            });
+                // Another chat could neither write to it again nor hear from it.
+                Err(e) if matches!(team, Team::StartedBy(_)) => Err(e),
+                Err(_) => Ok(From::default()),
+            };
         };
         let retell = self.lock().retell.contains(&chat);
-        let (reopened, threads, others) = self.history.ask(move |h| {
+        let (reopened, threads, others, saved) = self.history.ask(move |h| {
             let id = ChatId(chat);
             let threads = h.threads(id)?;
             let others = !h.only_known(id, &notes::known).unwrap_or(false);
             let how = if retell { Reopen::Recover(h.recover(id)?) } else { h.reopen(id, &at)? };
             h.begin(thread, Some(id), &at)?;
-            Ok((how, threads, others))
+            Ok((how, threads, others, h.chat(id)?))
         })?;
         let (resume, tell) = match reopened {
             Reopen::Resume(r) => (Some(r), None),
             Reopen::Recover(t) => (None, Some(t)),
         };
         let (first, runs) = threads.map_or((None, 0), |(first, runs)| (Some(first), runs));
-        Ok(From { chat: Some(chat), resume, tell, first, runs, others, ..From::default() })
+        let (team, title) = (shown_team(saved.team), saved.title);
+        Ok(From { chat: Some(chat), resume, tell, first, runs, others, team, title, ..From::default() })
     }
 
     fn delete(&self, chat: u64) -> Answer {
@@ -664,6 +751,7 @@ impl Engine {
         all.next_thread += 1;
         let held =
             all.open_chat(&chat_name(chat), holder).ok_or("A thread is running this chat. End it first.")?;
+        all.reports.remove(&chat);
         drop(all);
         let ours = |thread| self.history.ask(move |h| h.chat_of(thread)).map(|c| c == Some(ChatId(chat)));
         let pictures = self.history.ask({
@@ -702,13 +790,13 @@ impl Engine {
         answer
     }
 
-    /// Starts `claude`. Takes what is in `held` if that works.
+    /// Starts `claude`. Takes what is in `held` if that works. `chosen` says that the person chose the mode.
     fn launch(
         self: &Arc<Self>,
         thread: u64,
         folder: &str,
         from: From,
-        ((model, effort), mode): (How, Mode),
+        ((model, effort), mode, chosen): (How, First, bool),
         held: &mut Vec<ChatPermit>,
     ) -> Answer {
         let path = std::env::var_os("PATH").unwrap_or_default();
@@ -751,6 +839,7 @@ impl Engine {
             });
         };
 
+        let shown = shown_mode(mode.mode());
         let started = Event::Started {
             folder: folder.to_owned(),
             program: agreed.program,
@@ -758,21 +847,24 @@ impl Engine {
             resume: from.resume.as_deref().map(text::line),
             findings: agreed.findings,
             notes: from.member.is_some(),
-            mode,
+            mode: shown,
+            team: from.team,
         };
         let (updates, from_claude) = channel();
         // One argument, so a name that starts with a dash cannot become an option.
         let effort = effort.map(|e| format!("--effort={}", e.name()));
-        let extra = model.map(|m| format!("--model={m}")).into_iter().chain(effort).collect();
+        let extra = model.iter().map(|m| format!("--model={m}")).chain(effort).collect();
         let o = Options {
             program: found.program,
             folder: found.folder,
             path,
             resume: from.resume.clone(),
             extra,
-            mode: core_mode(mode),
+            mode,
             settings: self.home.join("settings.json"),
-            tools: from.member.map(|_| Arc::clone(&self.tools)),
+            tools: from
+                .member
+                .map(|_| Arc::clone(if from.team == Team::Main { &self.main_tools } else { &self.tools })),
         };
         let session = record.add_for_sure(Entry::Event(&started)).and_then(|()| {
             let me = Arc::clone(self);
@@ -780,7 +872,7 @@ impl Engine {
             std::thread::Builder::new()
                 .name("thread".into())
                 .spawn(move || me.follow(thread, from_claude))?;
-            Session::start(permit, &o, updates)
+            Session::start(permit, o, updates)
         });
         let session = match session {
             Ok(s) => s,
@@ -794,6 +886,10 @@ impl Engine {
         let t = Thread {
             folder: folder.to_owned(),
             chat: from.chat,
+            team: from.team,
+            title: from.title,
+            model,
+            quiet: false,
             resumed: from.resume.is_some(),
             used: !from.new,
             session,
@@ -802,11 +898,12 @@ impl Engine {
             chats: std::mem::take(held),
             member: from.member,
             notes: None,
+            recap: None,
             unread: 0,
             run: from.runs + 1,
             ready: false,
             working: false,
-            mode,
+            mode: shown,
             effort: None,
             context: None,
             cards: vec![],
@@ -814,6 +911,9 @@ impl Engine {
             record,
         };
         all.threads.insert(thread, t);
+        if chosen {
+            all.keep_mode(thread, shown);
+        }
         all.show(thread, started);
         if from.chat.is_none() {
             all.emit(thread, Event::Notice { text: "This chat is not being saved.".into() });
@@ -824,8 +924,13 @@ impl Engine {
         if let Some(words) = from.tell {
             // Not `Said`, because the person did not say it.
             if let Some(t) = all.threads.get_mut(&thread) {
-                t.working = t.session.say(&words);
-                t.unread = 1;
+                if chosen {
+                    t.working = t.session.say_after(Some(&words), WAIT);
+                    t.unread = 1;
+                } else {
+                    // Another chat's message follows at once, and what Claude says to that is what counts.
+                    t.recap = Some(words);
+                }
             }
             let text = "This chat could not be reopened, so Claude was given its saved text.".into();
             all.emit(thread, Event::Notice { text });
@@ -835,17 +940,36 @@ impl Engine {
 
     /// Says this to `claude`, with whatever is new in the project's notes. Returns false if it is too late.
     fn speak(&self, all: &mut All, thread: u64, text: &str) -> bool {
-        let Some(t) = all.threads.get_mut(&thread) else { return false };
         // `claude` carries out a command such as "/clear" without reading what is in front of it.
-        let update = if text.trim_start().starts_with('/') { None } else { t.notes.take() };
-        if !t.session.say_after(update.as_ref().map(|n| n.text.as_str()), text) {
+        let command = text.trim_start().starts_with('/');
+        if !self.send(all, thread, !command, |session, notes| session.say_after(notes, text)) {
             return false;
         }
-        t.working = true;
-        t.unread += 1;
-        if let Some(chat) = t.member.filter(|_| notes::brings_more(text)) {
+        let member = all.threads.get(&thread).and_then(|t| t.member);
+        if let Some(chat) = member.filter(|_| notes::brings_more(text)) {
             self.notes.brought_more(chat);
         }
+        true
+    }
+
+    /// Sends one message to `claude`. `say` gets what is new in the project's notes, if `notes` allows it.
+    pub fn send(
+        &self,
+        all: &mut All,
+        thread: u64,
+        notes: bool,
+        say: impl FnOnce(&Session, Option<&str>) -> bool,
+    ) -> bool {
+        let Some(t) = all.threads.get_mut(&thread) else { return false };
+        let update = if notes { t.notes.take() } else { None };
+        let recap = if notes { t.recap.take() } else { None };
+        let before: Vec<_> =
+            recap.as_deref().into_iter().chain(update.as_ref().map(|n| n.text.as_str())).collect();
+        if !say(&t.session, (!before.is_empty()).then(|| before.join("\n\n")).as_deref()) {
+            return false;
+        }
+        (t.working, t.used, t.quiet) = (true, true, false);
+        t.unread += 1;
         if let (Some(n), Some(chat)) = (update, t.member) {
             // Only the numbers, so that a note the person deletes is not kept here.
             all.emit(thread, Event::Notes { notes: n.numbers() });
@@ -860,23 +984,11 @@ impl Engine {
         if !self.speak(&mut all, thread, &text) {
             return Err(NOT_RUNNING.into());
         }
-        let t = all.running(thread)?;
-        t.used = true;
-        let folder = t.folder.clone();
+        let folder = all.running(thread)?.folder.clone();
         all.desk(&folder).decide(project::Event::UserSpoke);
         all.emit(thread, Event::Said { text });
-        Ok(())
-    }
-
-    fn close(&self, thread: u64) -> Result<(), String> {
-        let mut all = self.lock();
-        let t = all.running(thread)?;
-        // From here on nothing reaches claude, so nothing may be reported as said or allowed.
-        t.ending = true;
-        t.session.close();
-        for c in std::mem::take(&mut t.cards) {
-            all.emit(thread, Event::CardGone { card: c.card });
-        }
+        // Some may have waited for the person to say something.
+        all.send_reports(&folder, &self.notes);
         Ok(())
     }
 
@@ -907,7 +1019,9 @@ impl Engine {
             written
                 .map_err(|e| format!("Not changed, because the activity record cannot be written: {e}"))?;
         }
-        t.session.set_mode(core_mode(mode)).then_some(()).ok_or(NOT_RUNNING.into())
+        t.session.set_mode(core_mode(mode)).then_some(()).ok_or(NOT_RUNNING)?;
+        all.keep_mode(thread, mode);
+        Ok(())
     }
 
     /// The person answered a card: how to go on, if it is a plan, or why not.
@@ -934,7 +1048,9 @@ impl Engine {
                 false
             }
         };
-        t.cards.remove(at);
+        if t.cards.remove(at).plan && allowed {
+            all.keep_mode(thread, then.unwrap_or_default());
+        }
         all.emit(thread, Event::Answered { card, allowed });
         if answer.is_ok() && !allowed {
             return Err(NOT_OPEN.into());
@@ -948,7 +1064,11 @@ impl Engine {
             d.decide(project::Event::StopAll);
         }
         all.decisions.stopped = true;
-        all.threads.values_mut().for_each(Thread::end);
+        all.reports.clear();
+        for t in all.threads.values_mut() {
+            t.quiet = true;
+            t.end();
+        }
         for thread in all.threads.keys().copied().collect::<Vec<_>>() {
             all.emit(thread, Event::Notice { text: "The person stopped everything.".into() });
         }
@@ -956,7 +1076,7 @@ impl Engine {
     }
 
     /// Passes on everything one `claude` does, until it ends.
-    fn follow(&self, thread: u64, updates: Receiver<Update>) {
+    fn follow(self: &Arc<Self>, thread: u64, updates: Receiver<Update>) {
         for u in updates {
             self.update(thread, u);
             self.wake();
@@ -966,10 +1086,12 @@ impl Engine {
         self.wake();
     }
 
-    fn update(&self, thread: u64, u: Update) {
+    fn update(self: &Arc<Self>, thread: u64, u: Update) {
         let mut all = self.lock();
         let Some(t) = all.threads.get_mut(&thread) else { return };
         let mut cleared = false;
+        // What its main chat hears, if this is the end of its turn.
+        let mut last = None;
         let event = match u {
             Update::Ready => {
                 t.ready = true;
@@ -1004,10 +1126,13 @@ impl Engine {
             }
             Update::Tool { call, tool, details, input } => {
                 t.working = true;
-                if let Some(chat) = t.member.filter(|_| !self.tools.has(&tool)) {
+                if let Some(chat) = t.member.filter(|_| !self.main_tools.has(&tool)) {
                     self.notes.used(chat, tool.clone(), input);
                 }
                 Event::Tool { call, tool, details }
+            }
+            Update::Asked { ask, tool, input } if team::TOOLS.iter().any(|t| t.name == tool) => {
+                return self.coordinate(thread, ask, tool, input);
             }
             Update::Asked { ask, tool, input } => {
                 match t.member {
@@ -1070,11 +1195,18 @@ impl Engine {
                 // One turn can answer several messages, so this can stay above 0. That only means that some
                 // notes are given twice.
                 t.unread = t.unread.saturating_sub(1);
-                Event::TurnEnded { ok, reason: text::line(&reason) }
+                let reason = text::line(&reason);
+                last = Some(match &t.reply {
+                    _ if !ok => format!("(It stopped before it was done: {reason})"),
+                    Some(r) => r.text.clone(),
+                    None => String::new(),
+                });
+                Event::TurnEnded { ok, reason }
             }
             Update::Unknown(what) => Event::Unknown { what },
             Update::Complaint(text) => Event::Complaint { text },
             Update::Ended { code } => {
+                let early = t.working;
                 // It may have ended before it read the last message.
                 if let Some(chat) = t.member.filter(|_| t.unread > 0) {
                     self.notes.forgotten(chat);
@@ -1082,6 +1214,9 @@ impl Engine {
                 // Everything it did has been passed on by now.
                 if let Some(member) = t.member {
                     self.notes.closed(member, t.run);
+                }
+                if early {
+                    all.report(thread, "(It ended before it was done.)", &self.notes);
                 }
                 all.ended(thread, code);
                 return;
@@ -1093,10 +1228,32 @@ impl Engine {
             }
         }
         all.emit(thread, event);
+        if let Some(text) = last {
+            all.report(thread, &text, &self.notes);
+        }
     }
 }
 
 impl All {
+    /// Lets `claude` finish what it is writing and end.
+    pub fn close(&mut self, thread: u64) -> Result<(), String> {
+        let t = self.running(thread)?;
+        // From here on nothing reaches claude, so nothing may be reported as said or allowed.
+        t.ending = true;
+        t.session.close();
+        for c in std::mem::take(&mut t.cards) {
+            self.emit(thread, Event::CardGone { card: c.card });
+        }
+        Ok(())
+    }
+
+    /// Keeps what the person chose for this chat, for when another chat starts it again.
+    fn keep_mode(&self, thread: u64, mode: Mode) {
+        if let Some(chat) = self.threads.get(&thread).and_then(|t| t.chat) {
+            self.history.keep_mode(chat, mode as u8);
+        }
+    }
+
     /// Something about a thread is different now. Every window gets a new state.
     fn now(&mut self, thread: u64, change: impl FnOnce(&mut Thread)) {
         let Some(t) = self.threads.get_mut(&thread) else { return };
@@ -1155,6 +1312,8 @@ struct From {
     chat: Option<u64>,
     /// The chat did not exist before.
     new: bool,
+    team: Team,
+    title: String,
     resume: Option<String>,
     /// Said to `claude` first, when there is nothing to resume.
     tell: Option<String>,
@@ -1175,6 +1334,29 @@ fn core_mode(m: Mode) -> modes::Mode {
         Mode::Plan => modes::Mode::Plan,
         Mode::Ask => modes::Mode::Ask,
         Mode::Edits => modes::Mode::Edits,
+    }
+}
+
+/// What `All::keep_mode` kept.
+pub fn kept_mode(number: Option<u8>) -> Result<Option<modes::Mode>, String> {
+    let Some(number) = number else { return Ok(None) };
+    let known = [Mode::Plan, Mode::Ask, Mode::Edits].into_iter().find(|m| *m as u8 == number);
+    known.map(|m| Some(core_mode(m))).ok_or_else(|| "This chat was in a mode that is not known.".into())
+}
+
+fn saved_team(t: Team) -> proven_history::Team {
+    match t {
+        Team::Alone => proven_history::Team::Alone,
+        Team::Main => proven_history::Team::Main,
+        Team::StartedBy(main) => proven_history::Team::StartedBy(ChatId(main)),
+    }
+}
+
+fn shown_team(t: proven_history::Team) -> Team {
+    match t {
+        proven_history::Team::Alone => Team::Alone,
+        proven_history::Team::Main => Team::Main,
+        proven_history::Team::StartedBy(main) => Team::StartedBy(main.0),
     }
 }
 
@@ -1210,6 +1392,7 @@ fn shown_chat(c: proven_history::Chat) -> proven_link::Chat {
         // Unchanged for every folder that can be trusted, so it can be used to start the chat again.
         folder: text::reveal(&c.folder.to_string_lossy()),
         changed: millis(c.changed),
+        team: shown_team(c.team),
     }
 }
 
@@ -1223,6 +1406,8 @@ fn shown_entry(e: proven_history::Entry) -> proven_link::Entry {
         Kind::Tool(Some(Answer::Denied)) => Shown::Denied,
         Kind::Tool(Some(Answer::Cancelled) | None) => Shown::Unanswered,
         Kind::Changed => Shown::Changed,
+        Kind::Passed => Shown::Passed,
+        Kind::Began => Shown::Began,
     };
     proven_link::Entry { entry: e.id, kind, at: millis(e.at), text: text::reveal(&e.text) }
 }

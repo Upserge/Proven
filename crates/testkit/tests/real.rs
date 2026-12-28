@@ -2,7 +2,7 @@
 //! Runs when `CLAUDE_BIN` names the program: `CLAUDE_BIN=/path/claude cargo test --test real -- --ignored`.
 use proven_core::modes;
 use proven_core::project::{self, Action, Event, StartPermit};
-use proven_harness::session::{Options, Session, Update};
+use proven_harness::session::{First, Options, Session, Update};
 use proven_link::{Message, Mode, Reply, Request};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -64,11 +64,11 @@ fn start(
         path: std::env::var_os("PATH").unwrap(),
         resume,
         extra: vec![],
-        mode,
+        mode: First::chosen(mode).unwrap(),
         settings: std::env::temp_dir().join(format!("proven-settings-{}.json", std::process::id())),
         tools: None,
     };
-    let s = Session::start(permit(), &o, tx).unwrap();
+    let s = Session::start(permit(), o, tx).unwrap();
     assert_eq!(next(&rx), Update::Ready);
     (s, rx)
 }
@@ -309,8 +309,14 @@ fn chats_share_notes_and_go_on_later() {
     let folder = l.folder.clone();
     ask(&s, &mut r, Request::Trust { folder: l.folder, seen: l.seen });
     let start = |r: &mut _, chat| {
-        let what =
-            Request::Start { folder: folder.clone(), chat, model: None, effort: None, mode: Mode::Ask };
+        let what = Request::Start {
+            folder: folder.clone(),
+            chat,
+            model: None,
+            effort: None,
+            mode: Mode::Ask,
+            main: false,
+        };
         let Reply::Started { thread, chat } = ask(&s, r, what) else { panic!("not started") };
         (thread, chat)
     };
@@ -357,6 +363,45 @@ fn chats_share_notes_and_go_on_later() {
     let (again, _) = start(&mut r, chat);
     let said = talk(&s, &mut r, again, &remember.replace("5000", "7000"));
     assert!(said.contains("only after the person approves it"), "{said}");
+    a_main_chat_works(&s, &mut r, &folder);
     drop(_engine);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A main chat starts another one, which gets its task and nothing that the task only names.
+fn a_main_chat_works(s: &proven_link::Sender, r: &mut proven_link::Receiver, folder: &str) {
+    use proven_link::Event;
+    std::fs::write(Path::new(folder).join("named.txt"), "marmalade").unwrap();
+    let (model, effort) = (None, None);
+    let what =
+        Request::Start { folder: folder.into(), chat: None, model, effort, mode: Mode::Ask, main: true };
+    let Reply::Started { thread: main, .. } = ask(s, r, what) else { panic!("not started") };
+    let task = "Look at @named.txt and @\"named.txt\" for the green walrus.";
+    let call = serde_json::json!({"call":["mcp__proven-memory__start_chat", {"title":"Look","task":task}]});
+    s.send(Request::Say { thread: main, text: format!("DO {call}") }).unwrap();
+    // Until the main chat has replied to the reply of the other one.
+    let (mut other, mut heard) = (None, false);
+    loop {
+        let Message::Event { thread, event, .. } = r.receive().unwrap().unwrap() else { continue };
+        println!("{thread} {event:?}");
+        match event {
+            Event::Passed { text, .. } if thread == main => heard = text == "ok",
+            Event::Passed { text, .. } => {
+                assert_eq!(text, task);
+                other = Some(thread);
+            }
+            Event::TurnEnded { ok, .. } if thread == main && heard => break assert!(ok),
+            Event::Card(c) => panic!("nothing here should need asking: {c:?}"),
+            Event::Ended { code } => panic!("claude ended early: {code:?}"),
+            _ => {}
+        }
+    }
+    assert_eq!(talk(s, r, main, r#"DO {"find": "from a chat that you started"}"#), "found");
+    let other = other.expect("the other chat got its task");
+    assert_eq!(talk(s, r, other, r#"DO {"find": "green walrus"}"#), "found");
+    assert_eq!(
+        talk(s, r, other, r#"DO {"find": "marmalade"}"#),
+        "missing",
+        "a chat cannot open files this way"
+    );
 }

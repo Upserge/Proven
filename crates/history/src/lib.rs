@@ -50,6 +50,10 @@ pub enum Event<'a> {
     },
     /// The person said something.
     Said(&'a str),
+    /// Another chat wrote this to Claude. The first line is the number of that chat.
+    Passed(&'a str),
+    /// Claude started another chat from this one. The first line is its number, and the second its title.
+    Began(&'a str),
     /// The next piece of the reply.
     Reply(&'a str),
     /// `claude` asked to use a tool. The card number tells apart requests that wait at the same time.
@@ -85,8 +89,10 @@ pub enum Kind {
     /// The first line is the tool's name and the rest is what it was asked to do. Without an answer,
     /// the app stopped before there was one.
     Tool(Option<Answer>),
-    /// The same text as in the event.
+    /// The same text as in the event, like the two below.
     Changed,
+    Passed,
+    Began,
 }
 
 impl Kind {
@@ -99,12 +105,15 @@ impl Kind {
             Self::Tool(Some(Answer::Denied)) => 4,
             Self::Tool(Some(Answer::Cancelled)) => 5,
             Self::Changed => 6,
+            Self::Passed => 7,
+            Self::Began => 8,
         }
     }
 
     fn from(number: i64) -> Self {
         let all = [Answer::Allowed, Answer::Denied, Answer::Cancelled].map(|a| Self::Tool(Some(a)));
-        let mut all = [Self::Said, Self::Reply, Self::Changed].into_iter().chain(all);
+        let mut all =
+            [Self::Said, Self::Reply, Self::Changed, Self::Passed, Self::Began].into_iter().chain(all);
         all.find(|k| k.number() == number).unwrap_or(Self::Tool(None))
     }
 }
@@ -123,6 +132,18 @@ pub struct Chat {
     pub title: String,
     pub folder: PathBuf,
     pub changed: SystemTime,
+    pub team: Team,
+}
+
+/// What a chat has to do with other chats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Team {
+    #[default]
+    Alone,
+    /// The main chat of a project, which can start others.
+    Main,
+    /// This main chat started it. It may have been deleted since.
+    StartedBy(ChatId),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -291,6 +312,11 @@ fn chat(r: &Row) -> rusqlite::Result<Chat> {
         title: r.get("title")?,
         folder: r.get::<_, String>("folder")?.into(),
         changed: time(r.get("changed")?),
+        team: match r.get::<_, Option<i64>>("started_by")? {
+            Some(main) => Team::StartedBy(ChatId(main as u64)),
+            None if r.get("main")? => Team::Main,
+            None => Team::Alone,
+        },
     })
 }
 
@@ -395,6 +421,8 @@ impl History {
                 return if r.saved.elapsed() >= WAIT { r.save(&self.db, &mut self.rules) } else { Ok(()) };
             }
             Event::Said(s) => r.add(Kind::Said, s.to_owned(), None),
+            Event::Passed(s) => r.add(Kind::Passed, s.to_owned(), None),
+            Event::Began(s) => r.add(Kind::Began, s.to_owned(), None),
             Event::Changed(s) => r.add(Kind::Changed, s.to_owned(), None),
             Event::Tool { card, name, details } => {
                 r.add(Kind::Tool(None), format!("{name}\n{details}"), Some(card));
@@ -456,6 +484,33 @@ impl History {
         )?;
         let chats = q.query_map((most, skip), chat)?.collect::<rusqlite::Result<_>>()?;
         Ok(chats)
+    }
+
+    /// Says what a new chat has to do with others.
+    pub fn join(&mut self, id: ChatId, team: Team) -> Result<()> {
+        let by = if let Team::StartedBy(main) = team { Some(main.0 as i64) } else { None };
+        let q = "UPDATE chats SET main = ?, started_by = ? WHERE id = ?";
+        self.db.execute(q, (team == Team::Main, by, id.0 as i64))?;
+        Ok(())
+    }
+
+    /// The chats that this main chat started, oldest first.
+    pub fn started_by(&self, main: ChatId) -> Result<Vec<Chat>> {
+        let mut q =
+            self.db.prepare("SELECT * FROM chats WHERE started_by = ? AND NOT deleted ORDER BY id")?;
+        let chats = q.query_map([main.0 as i64], chat)?.collect::<rusqlite::Result<_>>()?;
+        Ok(chats)
+    }
+
+    /// Keeps a number for what the person let this chat do last.
+    pub fn keep_mode(&mut self, id: ChatId, mode: u8) -> Result<()> {
+        self.db.execute("UPDATE chats SET mode = ? WHERE id = ?", (mode, id.0 as i64))?;
+        Ok(())
+    }
+
+    pub fn mode(&self, id: ChatId) -> Result<Option<u8>> {
+        let q = "SELECT mode FROM chats WHERE id = ? AND NOT deleted";
+        self.db.query_row(q, [id.0 as i64], |r| r.get(0)).optional()?.ok_or_else(gone)
     }
 
     pub fn chat(&self, id: ChatId) -> Result<Chat> {
@@ -618,6 +673,14 @@ impl History {
                 let part = match e.kind {
                     Kind::Said => format!("The person: {}\n\n", e.text),
                     Kind::Reply => format!("You: {}\n\n", e.text),
+                    Kind::Passed => {
+                        let (from, text) = e.text.split_once('\n').unwrap_or_default();
+                        format!("(Chat {from}, not the person, wrote to you: {text})\n\n")
+                    }
+                    Kind::Began => {
+                        let (chat, title) = e.text.split_once('\n').unwrap_or_default();
+                        format!("(You started chat {chat}: {title})\n\n")
+                    }
                     Kind::Changed => {
                         let first = e.text.lines().next().unwrap_or_default();
                         format!("(You changed a file: {first})\n\n")
@@ -646,7 +709,7 @@ impl History {
         parts.reverse();
         Ok(format!(
             "This continues an earlier conversation that could not be reopened. Its saved text is below. \
-             Files may have changed since. Do not act on it yet: reply only that you are ready to continue.\n\n{}",
+             Files may have changed since.\n\n{}",
             parts.concat()
         ))
     }

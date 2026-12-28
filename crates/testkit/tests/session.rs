@@ -1,7 +1,7 @@
 //! The whole harness against a program that behaves like `claude` and misbehaves on demand.
 use proven_core::modes::Mode;
 use proven_core::project::{self, Action, Event, StartPermit};
-use proven_harness::session::{Options, Session, Tool, Tools, Update};
+use proven_harness::session::{First, Options, Session, Tool, Tools, Update};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
@@ -39,11 +39,11 @@ impl Run {
             path: std::env::var_os("PATH").unwrap(),
             resume: None,
             extra: vec![],
-            mode,
+            mode: First::chosen(mode).unwrap(),
             settings: settings(),
             tools,
         };
-        let r = Self { s: Session::start(permit(), &o, tx).unwrap(), rx };
+        let r = Self { s: Session::start(permit(), o, tx).unwrap(), rx };
         assert_eq!(r.next(), Update::Ready);
         r
     }
@@ -413,20 +413,20 @@ fn a_project_cannot_supply_what_claude_runs() {
     let old = std::env::var_os("PATH").unwrap();
     let path =
         std::env::join_paths(std::iter::once(PathBuf::from(".")).chain(std::env::split_paths(&old))).unwrap();
-    let o = Options {
-        program,
+    let o = || Options {
+        program: program.clone(),
         folder: project.clone(),
-        path,
+        path: path.clone(),
         resume: None,
         extra: vec![],
         tools: None,
-        mode: Mode::Ask,
+        mode: First::chosen(Mode::Ask).unwrap(),
         settings: settings(),
     };
     // On Linux, a program that another test is just starting holds the new file open for a moment.
     let until = Instant::now() + Duration::from_secs(10);
     let _s = loop {
-        match Session::start(permit(), &o, tx.clone()) {
+        match Session::start(permit(), o(), tx.clone()) {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(5));
             }

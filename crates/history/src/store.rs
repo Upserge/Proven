@@ -8,7 +8,7 @@ pub use unicode_normalization::char::is_combining_mark as is_mark;
 use unicode_normalization::UnicodeNormalization;
 
 /// Raise this and add a step in `open` when the tables change.
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 /// Chat numbers are never reused, because folders are named after them. The search index is kept in
 /// step by the database itself, so no code path can forget it.
@@ -56,6 +56,13 @@ CREATE TRIGGER entries_changed AFTER UPDATE OF text ON entries BEGIN
 END;
 ";
 
+/// How chats belong together, and what the person let each one do last.
+const TEAMS: &str = "
+ALTER TABLE chats ADD COLUMN main INTEGER NOT NULL DEFAULT 0;  -- 1 for the main chat of a project
+ALTER TABLE chats ADD COLUMN started_by INTEGER;               -- the main chat that started it, if one did
+ALTER TABLE chats ADD COLUMN mode INTEGER;                     -- a number that the caller chose
+";
+
 /// Text without capitals and accents, for comparing. In scripts such as Hindi the marks are kept,
 /// because there they make a different word.
 pub fn fold(s: &str) -> String {
@@ -96,9 +103,12 @@ pub fn open(path: &Path) -> Result<Connection> {
     if found > VERSION {
         return Err(Error("This chat history was saved by a newer version of the app.".into()));
     }
-    if found == 0 {
+    if found < VERSION {
         let t = db.transaction()?;
-        t.execute_batch(TABLES)?;
+        if found == 0 {
+            t.execute_batch(TABLES)?;
+        }
+        t.execute_batch(TEAMS)?;
         t.pragma_update(None, "user_version", VERSION)?;
         t.commit()?;
     }

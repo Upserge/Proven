@@ -9,7 +9,7 @@ mod secret;
 mod store;
 mod tools;
 
-use proven_core::facts::{self, Action, Event, Facts, GivePermit};
+use proven_core::facts::{self, Action, Event, Facts, GivePermit, PassPermit};
 use proven_core::memory::ReadPermit;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
@@ -224,6 +224,33 @@ impl Memory {
                 c.report(store::Kind::Outside, chat.id, 0)?;
             }
             Ok(())
+        })
+    }
+
+    /// A main chat has started this chat. Returns false if one of them was started by a chat before.
+    pub fn started(&mut self, main: Chat, chat: Chat) -> Result<bool> {
+        self.change(main.project, |c| {
+            c.meet(main)?;
+            c.meet(chat)?;
+            Ok(matches!(c.report(store::Kind::Starts, main.id, chat.id)?, Action::Joined))
+        })
+    }
+
+    /// One chat writes to another. `None` if they may not. If `from` has read from outside, `to` counts as
+    /// having done so too from here on, so give it the message only after this.
+    pub fn message(&mut self, from: Chat, to: Chat) -> Result<Option<PassPermit>> {
+        self.change(from.project, |c| {
+            let outside = c.meet(from)?;
+            c.meet(to)?;
+            match c.report(store::Kind::Message, from.id, to.id)? {
+                Action::Pass(permit) => {
+                    if outside {
+                        c.tx.execute("UPDATE chats SET outside = 1 WHERE id = ?", [store::to(to.id)])?;
+                    }
+                    Ok(Some(permit))
+                }
+                _ => Ok(None),
+            }
         })
     }
 

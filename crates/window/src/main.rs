@@ -5,7 +5,7 @@ mod notify;
 mod ui {
     slint::include_modules!();
 }
-use proven_link::{open, Author, Effort, Message, Mode, Note, OpenError, Sender, Status};
+use proven_link::{open, Author, Effort, Message, Mode, Note, OpenError, Sender, Status, Team};
 use proven_window::changes::{self, Sign};
 use proven_window::files;
 use proven_window::list::{lines, order, Line};
@@ -61,6 +61,9 @@ enum News {
     Message(Message),
 }
 
+/// What a row says about another chat: its title, and what it does now.
+type Other = Option<(String, &'static str)>;
+
 /// The rows on the screen, and which item each came from, so that only what changed is made again.
 #[derive(Default)]
 struct Shown {
@@ -68,8 +71,8 @@ struct Shown {
     version: u64,
     given_back: u64,
     view: View,
-    /// For each item: a copy to compare with, and how many rows it has.
-    items: Vec<(Item, usize)>,
+    /// For each item: a copy to compare with, what it says about another chat, and how many rows it has.
+    items: Vec<(Item, Other, usize)>,
 }
 
 /// The files in one folder, to choose from after "@".
@@ -244,6 +247,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         }
     }
     w.on_new_chat(on(app, |m| m.new_chat(Instant::now())));
+    w.on_new_project(on(app, |m| m.new_project(Instant::now())));
     w.on_interrupt(on(app, Model::interrupt));
     w.on_stop_everything(on(app, Model::stop_everything));
     w.on_resume(on(app, |m| m.resume(Instant::now())));
@@ -478,10 +482,17 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     });
     let a = Rc::clone(app);
     w.on_open_tool(move |i| {
-        let file = a.model.borrow().chat().and_then(|c| match c.items.get(i as usize) {
-            Some(Item::Tool { change: Some(change), .. }) => Some(change.file.clone()),
+        let item = a.model.borrow().chat().and_then(|c| c.items.get(i as usize).cloned());
+        if let Some(Item::Began { chat, .. }) = item {
+            if let Some(w) = a.window.upgrade() {
+                w.invoke_show_chat(format!("saved/{chat}").into());
+            }
+            return;
+        }
+        let file = match item {
+            Some(Item::Tool { change: Some(change), .. }) => Some(change.file),
             _ => None,
-        });
+        };
         let Some(file) = file else {
             a.model.borrow_mut().open_tool(i as usize);
             return a.refresh();
@@ -835,6 +846,7 @@ impl App {
             pinned: c.saved.is_some_and(|s| prefs.pins.contains(&s)),
             archived: c.saved.is_some_and(|s| prefs.archived.contains(&s)),
             picked: m.picked.as_ref().is_some_and(|p| p.contains(&c.id)),
+            nested: false,
             heading: false,
             own: false,
         };
@@ -857,6 +869,7 @@ impl App {
             Line::Heading(h) => Entry { title: (*h).into(), heading: true, ..Entry::default() },
             Line::Section(h) => Entry { title: (*h).into(), heading: true, own: true, ..Entry::default() },
             Line::Chat(c) => entry(c),
+            Line::Nested(c) => Entry { nested: true, ..entry(c) },
         });
         same_or_set(&w.get_chats(), entries.collect(), |v| w.set_chats(v));
         w.set_picking(m.picked.is_some());
@@ -904,6 +917,12 @@ impl App {
         w.set_working(matches!(c.status, Status::Working | Status::Waiting) && c.thread.is_some());
         w.set_running(c.thread.is_some());
         w.set_choosing(c.fresh());
+        w.set_project(c.team == Team::Main);
+        w.set_project_hint(project_hint(m.mode_of(c)).into());
+        // The chat that started this one, if it is still there.
+        let main = m.chats.iter().find(|o| o.saved.map(Team::StartedBy) == Some(c.team));
+        w.set_main_chat(main.map(|m| m.id.to_string()).unwrap_or_default().into());
+        w.set_main_title(main.map(Chat::title).unwrap_or_default().into());
         w.set_saved(c.saved.is_some());
         w.set_chat(c.id.to_string().into());
         w.set_nothing_found(m.searched && m.found.is_empty());
@@ -1043,7 +1062,7 @@ impl App {
             s.chat != Some(c.id) || s.given_back != c.given_back
         };
         self.show_changes(&w, c);
-        let changed = self.show(c);
+        let changed = self.show(&m, c);
         if given_back {
             w.set_draft(c.draft.as_str().into());
             // Names belong to what was being typed. The box says so again when something is.
@@ -1172,13 +1191,16 @@ impl App {
     }
 
     /// Brings the rows up to date. Returns whether any changed.
-    fn show(&self, c: &Chat) -> bool {
+    fn show(&self, m: &Model, c: &Chat) -> bool {
         let mut s = self.shown.borrow_mut();
         let view = self.prefs.borrow().view;
         if s.chat != Some(c.id) || s.view != view {
             *s = Shown { chat: Some(c.id), view, ..Shown::default() };
             self.rows.set_vec(Vec::new());
-        } else if s.version == c.version && s.given_back == c.given_back {
+        } else if s.version == c.version
+            && s.given_back == c.given_back
+            && s.items.iter().all(|(item, was, _)| *was == other(m, item))
+        {
             return false;
         }
         s.version = c.version;
@@ -1186,15 +1208,16 @@ impl App {
         let mut at = 0;
         let mut changed = false;
         for (i, item) in c.items.iter().enumerate() {
-            if let Some((old, n)) = s.items.get(i) {
-                if old == item {
+            let other = other(m, item);
+            if let Some((old, was, n)) = s.items.get(i) {
+                if old == item && *was == other {
                     at += n;
                     continue;
                 }
             }
             changed = true;
-            let new = rows(i, item, view);
-            let had = s.items.get(i).map_or(0, |x| x.1);
+            let new = rows(i, item, &other, view);
+            let had = s.items.get(i).map_or(0, |x| x.2);
             for (j, row) in new.iter().enumerate() {
                 if j >= had {
                     self.rows.insert(at + j, row.clone());
@@ -1207,9 +1230,9 @@ impl App {
             }
             at += new.len();
             if i < s.items.len() {
-                s.items[i] = (item.clone(), new.len());
+                s.items[i] = (item.clone(), other, new.len());
             } else {
-                s.items.push((item.clone(), new.len()));
+                s.items.push((item.clone(), other, new.len()));
             }
         }
         s.items.truncate(c.items.len());
@@ -1265,6 +1288,47 @@ fn status(c: &Chat) -> &'static str {
     }
 }
 
+/// What the start page of a project says about the chats that Claude starts. They get the mode of this one.
+fn project_hint(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Ask => "Claude can start other chats in this folder from here, and follows them. They ask you before they change anything, unless you choose otherwise.",
+        Mode::Edits => "Claude can start other chats in this folder from here, and follows them. They change files without asking you, as this chat does.",
+        Mode::Plan => "Claude can start other chats in this folder from here, and follows them. They only look around and make plans, as this chat does, until you choose otherwise.",
+    }
+}
+
+/// What this item says about another chat.
+fn other(m: &Model, item: &Item) -> Other {
+    let find = |chat: &u64| m.chats.iter().find(|c| c.saved == Some(*chat));
+    match item {
+        Item::Passed { from, .. } => {
+            Some((find(from).map_or("another chat".into(), |c| format!("“{}”", c.title())), ""))
+        }
+        Item::Began { chat, title } => Some(match find(chat) {
+            Some(c) => (c.title(), outcome(c)),
+            None => (title.clone(), ""),
+        }),
+        _ => None,
+    }
+}
+
+/// How a chat that Claude started is getting on.
+fn outcome(c: &Chat) -> &'static str {
+    match status(c) {
+        "" => "Ended",
+        "Ready" if c.failed => "Stopped",
+        "Ready" => "Done",
+        s => s,
+    }
+}
+
+/// The beginning of a text that is too long to be shown at once.
+fn beginning(s: &str) -> Option<String> {
+    let lines = s.lines().take(6).collect::<Vec<_>>().join("\n");
+    let short: String = lines.chars().take(500).collect();
+    (short.trim_end().len() < s.trim_end().len()).then(|| format!("{} …", short.trim_end()))
+}
+
 fn same_or_set<T: Clone + PartialEq + 'static>(old: &ModelRc<T>, new: Vec<T>, set: impl FnOnce(ModelRc<T>)) {
     if !old.iter().eq(new.iter().cloned()) {
         set(ModelRc::new(VecModel::from(new)));
@@ -1289,10 +1353,30 @@ fn tag(id: u64, saved: Option<u64>) -> String {
     saved.map_or_else(|| format!("new-{}-{id}", std::process::id()), |s| s.to_string())
 }
 
-fn rows(i: usize, item: &Item, view: View) -> Vec<Row> {
+fn rows(i: usize, item: &Item, other: &Other, view: View) -> Vec<Row> {
     let row = |kind, words, s: &str| Row { kind, words, plain: s.into(), item: i as i32, ..Row::default() };
     let plain = |kind, s: &str| row(kind, StyledText::from_plain_text(s), s);
+    let (title, state) = other.as_ref().map_or(("", ""), |(title, state)| (title.as_str(), *state));
     match item {
+        Item::Passed { text, open, .. } => {
+            let open = *open != (view == View::Everything);
+            let short = beginning(text);
+            let shown = short.as_deref().filter(|_| !open).unwrap_or(text);
+            let shown = row(Kind::Passed, words(shown), shown);
+            let press = short.as_ref().map_or("", |_| if open { "Show less" } else { "Show all" });
+            vec![Row { label: format!("From {title}").into(), outcome: press.into(), ..shown }]
+        }
+        Item::Began { .. } => {
+            let label = "Started a chat".into();
+            let waiting = state == "Needs you";
+            vec![Row {
+                label,
+                detail: title.into(),
+                outcome: state.into(),
+                waiting,
+                ..plain(Kind::Began, "")
+            }]
+        }
         Item::Said(s) => {
             let (words, with) = files::split(s);
             let with = with.into_iter().map(files::label).collect::<Vec<_>>().join("\n");
@@ -1310,6 +1394,12 @@ fn rows(i: usize, item: &Item, view: View) -> Vec<Row> {
                 Block::Code { language, text } => Row { label: language.into(), ..plain(Kind::Code, &text) },
             })
             .collect(),
+        // The row with the chat that it started says it.
+        Item::Tool { tool, done: Some((true, _)), open: false, .. }
+            if view != View::Everything && tool == "mcp__proven-memory__start_chat" =>
+        {
+            vec![]
+        }
         // Something that went wrong or was refused can be the reason for what Claude says. What was changed is not
         // always known.
         Item::Tool { tool, change: None, allowed, done, open: false, .. }
@@ -1331,6 +1421,10 @@ fn rows(i: usize, item: &Item, view: View) -> Vec<Row> {
             let name = match tool.as_str() {
                 "mcp__proven-memory__remember" => "Save a shared note",
                 "mcp__proven-memory__recall" => "Read shared notes",
+                "mcp__proven-memory__start_chat" => "Start a chat",
+                "mcp__proven-memory__message_chat" => "Write to a chat",
+                "mcp__proven-memory__list_chats" => "Look at the chats",
+                "mcp__proven-memory__end_chat" => "End a chat",
                 "ExitPlanMode" => "Finished the plan",
                 "EnterPlanMode" => "Began to plan",
                 other => other,

@@ -121,11 +121,23 @@ impl Keeper {
         let _ = self.0.send(job);
     }
 
+    /// Keeps the number of a mode, without waiting.
+    pub fn keep_mode(&self, chat: u64, mode: u8) {
+        let job: Job = Box::new(move |h| h.keep_mode(ChatId(chat), mode).map_err(|e| e.to_string()));
+        let _ = self.0.send(job);
+    }
+
     /// Saves what happened in a thread, without waiting.
     pub fn save(&self, thread: u64, event: &Event) {
         // Only copied here. Everything slow happens on the other side.
         let job: Job = match event.clone() {
             Event::Said { text } => then(thread, move |f| f(Saved::Said(&text))),
+            Event::Passed { from, text } => {
+                then(thread, move |f| f(Saved::Passed(&format!("{from}\n{text}"))))
+            }
+            Event::Began { chat, title } => {
+                then(thread, move |f| f(Saved::Began(&format!("{chat}\n{title}"))))
+            }
             Event::Text { text } => then(thread, move |f| f(Saved::Reply(&text))),
             Event::Loaded { session, version, .. } => {
                 then(thread, move |f| f(Saved::Loaded { session: &session, version: &version }))

@@ -1,17 +1,20 @@
-import { Look, Words, Icon, IconPress, Drawn } from "parts.slint";
+import { Look, Words, Icon, IconPress, LinePress, Drawn } from "parts.slint";
 
-export enum Kind { said, text, large, heading, quote, code, tool, note }
+export enum Kind { said, text, large, heading, quote, code, tool, note, passed, began }
 
 export struct Row {
     kind: Kind,
     words: styled-text,
     // The same words for a screen reader.
     plain: string,
-    // The language of code, the name of a tool, or the files that go with what the person said.
+    // The language of code, the name of a tool, the files that go with what the person said, or who wrote this.
     label: string,
-    // A tool: what it is doing, and how that went.
+    // A tool: what it is doing, and how that went. A chat that Claude started: its title, and what it does now.
+    // What another chat wrote: a press that shows more or less of it.
     detail: string,
     outcome: string,
+    // That chat needs the person.
+    waiting: bool,
     item: int,
 }
 export component RowView inherits Rectangle {
@@ -60,7 +63,41 @@ export component RowView inherits Rectangle {
                 }
             }
         }
-        if part.kind != Kind.tool && part.kind != Kind.said: Rectangle {
+        // What another chat wrote stands on the left, in a frame and not on the colour of the person's words.
+        if part.kind == Kind.passed: HorizontalLayout {
+            alignment: LayoutAlignment.start;
+            Rectangle {
+                width: min(column.width * 0.85, max(280px, max(from.preferred-width + 60px, passed-measure.preferred-width + 34px)));
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Look.line;
+                passed-measure := Text { visible: false; accessible-role: none; text: part.plain; font-size: 14px; }
+                VerticalLayout {
+                    padding: 12px;
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Icon { size: 16px; draws: Drawn.project; }
+                        from := Text { text: part.label; font-size: 12px; color: Look.faint; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    }
+                    Words {
+                        text: part.words;
+                        accessible-role: text;
+                        accessible-label: part.plain;
+                        default-font-size: 14px;
+                        link-clicked(l) => { root.open-link(l); }
+                    }
+                    if part.outcome != "": Rectangle {
+                        height: 26px;
+                        // Its words begin where the others do.
+                        LinePress { x: -8px; width: self.preferred-width; height: 26px; text: part.outcome; name: part.outcome + ", " + part.label; clicked => { root.open-tool(part.item); } }
+                    }
+                }
+            }
+        }
+        if part.kind != Kind.tool && part.kind != Kind.said && part.kind != Kind.passed && part.kind != Kind.began: Rectangle {
             background: part.kind == Kind.code ? Look.code : transparent;
             border-radius: 10px;
             border-width: part.kind == Kind.code ? 1px : 0px;
@@ -94,7 +131,7 @@ export component RowView inherits Rectangle {
                 IconPress { size: 26px; name: "Copy"; draws: Drawn.copy; clicked => { root.copy(part.plain); } }
             }
         }
-        if part.kind == Kind.tool: Rectangle {
+        if part.kind == Kind.tool || part.kind == Kind.began: Rectangle {
             height: 34px;
             border-radius: 8px;
             background: area.has-hover ? Look.hover : transparent;
@@ -108,8 +145,8 @@ export component RowView inherits Rectangle {
                 padding-right: 12px;
                 spacing: 8px;
                 Text { accessible-role: none; text: part.label; font-size: 13px; font-weight: 600; color: Look.ink; vertical-alignment: center; }
-                Text { accessible-role: none; text: part.detail; font-size: 13px; color: Look.faint; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                Text { accessible-role: none; text: part.outcome; font-size: 12px; color: Look.faint; vertical-alignment: center; }
+                Text { accessible-role: none; text: part.detail; font-size: 13px; color: part.kind == Kind.began ? Look.ink : Look.faint; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                Text { accessible-role: none; text: part.outcome; font-size: 12px; color: part.waiting ? Look.accent : Look.faint; vertical-alignment: center; }
             }
             area := TouchArea { mouse-cursor: pointer; clicked => { root.open-tool(part.item); } }
         }

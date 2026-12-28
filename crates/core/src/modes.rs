@@ -23,6 +23,10 @@ pub enum Event {
     UserChose { mode: Mode, change: u64 },
     /// `claude` answered this choice. Everything it says from here on is said in the new mode.
     Answered { change: u64 },
+    /// This chat starts another one, starts it again, or writes to it.
+    StartsChat,
+    /// Another chat starts this one, or writes to it. `last` is what was chosen last for it, if it ran before.
+    StartedBy { permit: SharePermit, last: Option<Mode>, change: u64 },
     /// `claude` says which mode it is in. `None` is any mode that this app does not offer.
     Reported { mode: Option<Mode> },
 }
@@ -38,9 +42,21 @@ impl ModePermit {
     }
 }
 
+/// How much the person lets one chat do, for one start of another chat by it or one message to it.
+pub struct SharePermit {
+    mode: Mode,
+}
+
+impl SharePermit {
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+}
+
 pub enum Action {
     Nothing,
     Use(ModePermit),
+    Share(SharePermit),
     /// `claude` does more without asking than the person chose, so it must end now.
     End,
 }
@@ -60,6 +76,15 @@ fn within(mode: Mode, most: Mode) -> bool {
     }
 }
 
+/// The one of the two that does less without asking.
+fn stricter(a: Mode, b: Mode) -> Mode {
+    if within(a, b) {
+        a
+    } else {
+        b
+    }
+}
+
 pub fn new() -> Modes {
     Modes { chosen: Mode::Plan, change: 0, waiting: false }
 }
@@ -73,6 +98,14 @@ pub fn step(m: Modes, e: Event) -> (Modes, Action) {
         Event::Answered { change: answered } => {
             let waiting = waiting && answered != change;
             (Modes { chosen, change, waiting }, Action::Nothing)
+        }
+        Event::StartsChat => (Modes { chosen, change, waiting }, Action::Share(SharePermit { mode: chosen })),
+        Event::StartedBy { permit, last, change } => {
+            let mode = match last {
+                Some(last) => stricter(permit.mode, last),
+                None => permit.mode,
+            };
+            (Modes { chosen: mode, change, waiting: true }, Action::Use(ModePermit { mode }))
         }
         Event::Reported { mode } => {
             let good = match mode {

@@ -4,12 +4,15 @@
 //! that a message from the person never waits for a disk.
 use crate::engine::Engine;
 use crate::files::{private_folder, Projects};
+use crate::team::Report;
+use proven_core::facts::PassPermit;
 use proven_core::memory::{self, Action, Grants, ReadPermit};
+use proven_core::project::MessagePermit;
 use proven_harness::protocol::is_ours;
 use proven_link::{Author, NoteStatus};
 use proven_memory::{Chat, Error, Fact, Memory, Saved, Status, Update};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Weak;
@@ -229,6 +232,15 @@ impl Host {
         Ok(())
     }
 
+    /// Asks whether one chat may write to another, and marks the receiver if the sender is marked.
+    fn pass(&mut self, from: Chat, to: Chat) -> Result<Option<PassPermit>> {
+        // It may have read something that is not written down yet.
+        if self.owed.get(&from.id).is_some_and(|o| o.mark) {
+            return Err(Error::Storage("what a chat read is not written down yet".into()));
+        }
+        self.change(Of::Chat(to), |h| h.memory.message(from, to))
+    }
+
     /// Says how many threads had run this chat when one last ended as it should.
     fn closed(&self, chat: u64) -> PathBuf {
         self.home.join("memory").join("closed").join(chat.to_string())
@@ -337,6 +349,49 @@ impl Notes {
             // Refused if the chat belongs to another folder.
             h.next(chat).map(|_| chat)
         })
+    }
+
+    /// A main chat has started this chat.
+    pub fn join(&self, main: Chat, chat: Chat) -> std::result::Result<(), String> {
+        let joined = self.ask(move |h| h.memory.started(main, chat))?;
+        joined.then_some(()).ok_or_else(|| "a chat that was started by another one cannot start more".into())
+    }
+
+    /// Which of these chats, by their numbers here, count as having read from outside? One that nothing is
+    /// known about is not in the answer.
+    pub fn marked(&self, chats: Vec<u64>) -> std::result::Result<HashMap<u64, bool>, String> {
+        self.ask(move |h| {
+            let mut all = HashMap::new();
+            for chat in chats {
+                let owed = h.owed.get(&chat).is_some_and(|o| o.mark).then_some(true);
+                if let Some(marked) = owed.map_or_else(|| h.memory.marked(chat), |o| Ok(Some(o)))? {
+                    all.insert(chat, marked);
+                }
+            }
+            Ok(all)
+        })
+    }
+
+    /// One chat writes to another.
+    pub fn pass(&self, from: Chat, to: Chat) -> std::result::Result<PassPermit, String> {
+        self.ask(move |h| h.pass(from, to))?
+            .ok_or_else(|| "these two chats cannot write to each other".into())
+    }
+
+    /// The same for a chat's last reply, which goes to thread `to` once everything that the chat read before
+    /// is written down.
+    pub fn report(&self, to: u64, chat: u64, main: Chat, one: MessagePermit, report: Report) {
+        self.tell(move |h| {
+            let pass = h.pass(report.from(), main);
+            let (pass, problem) = match pass {
+                Ok(pass) => (pass, Ok(())),
+                Err(e) => (None, Err(e)),
+            };
+            if let Some(engine) = h.engine.upgrade() {
+                engine.arrive(to, chat, one, pass, report);
+            }
+            problem
+        });
     }
 
     /// Works out what to tell this chat next, and waits for it.

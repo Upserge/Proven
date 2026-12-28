@@ -7,7 +7,8 @@ use proven_core::facts::{self, Action, Event, Facts};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::Path;
 
-const VERSION: i64 = 1;
+/// 2 has more kinds of events in the same tables.
+const VERSION: i64 = 2;
 const SCHEMA: &str = "
 CREATE TABLE facts (
     id INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused
@@ -86,6 +87,8 @@ pub fn open(folder: &Path) -> Result<Connection> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if version == 0 {
         tx.execute_batch(SCHEMA)?;
+    }
+    if version < VERSION {
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.commit()?;
@@ -117,11 +120,23 @@ pub enum Kind {
     Removed = 5,
     /// a: old, b: new
     Replaced = 6,
+    /// a: main chat, b: chat
+    Starts = 7,
+    /// a: from, b: to
+    Message = 8,
 }
 
 impl Kind {
-    const ALL: [Self; 6] =
-        [Self::Outside, Self::ChatSaved, Self::PersonSaved, Self::Approved, Self::Removed, Self::Replaced];
+    const ALL: [Self; 8] = [
+        Self::Outside,
+        Self::ChatSaved,
+        Self::PersonSaved,
+        Self::Approved,
+        Self::Removed,
+        Self::Replaced,
+        Self::Starts,
+        Self::Message,
+    ];
 
     pub fn event(self, project: u64, a: u64, b: u64) -> Event {
         match self {
@@ -131,6 +146,8 @@ impl Kind {
             Self::Approved => Event::UserApproves { fact: a, project },
             Self::Removed => Event::Remove { fact: a },
             Self::Replaced => Event::Replace { old: a, new: b, project },
+            Self::Starts => Event::Starts { main: a, chat: b },
+            Self::Message => Event::Message { from: a, to: b },
         }
     }
 }
@@ -143,6 +160,8 @@ fn number(action: &Action) -> i64 {
         Action::Replaced => 3,
         Action::Refuse => 4,
         Action::Give(_) => 5,
+        Action::Joined => 6,
+        Action::Pass(_) => 7,
     }
 }
 
@@ -153,14 +172,15 @@ pub fn record(db: &Connection, project: u64, kind: Kind, a: u64, b: u64, decisio
 }
 
 /// Reports every stored event to a new core, which must decide as it did before.
-pub fn replay(db: &Connection, project: u64) -> Result<Facts> {
+pub fn replay(db: &Connection) -> Result<Facts> {
     let mut core = facts::new();
-    let mut q = db.prepare("SELECT kind, a, b, decision FROM events WHERE project = ? ORDER BY number")?;
-    let mut rows = q.query([to(project)])?;
+    let mut q = db.prepare("SELECT kind, a, b, decision, project FROM events ORDER BY number")?;
+    let mut rows = q.query([])?;
     while let Some(row) = rows.next()? {
         let kind: i64 = row.get(0)?;
         let kind = Kind::ALL.into_iter().find(|k| *k as i64 == kind).ok_or(Error::Damaged)?;
-        let (next, action) = facts::step(core, kind.event(project, from(row.get(1)?), from(row.get(2)?)));
+        let (next, action) =
+            facts::step(core, kind.event(from(row.get(4)?), from(row.get(1)?), from(row.get(2)?)));
         if number(&action) != row.get::<_, i64>(3)? {
             return Err(Error::Damaged);
         }

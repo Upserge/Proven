@@ -246,6 +246,7 @@ fn slow(r: &Request) -> bool {
         | Request::Distrust { .. }
         | Request::Say { .. }
         | Request::SetMode { .. }
+        | Request::KeepMode { .. }
         | Request::SetEffort { .. }
         | Request::Allow { .. }
         | Request::Deny { .. }

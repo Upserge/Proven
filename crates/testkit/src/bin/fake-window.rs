@@ -17,6 +17,7 @@ fn main() {
                     model: None,
                     effort: None,
                     mode: Mode::Ask,
+                    main: false,
                 })
                 .unwrap();
             }

@@ -1,7 +1,7 @@
 //! The background process with real windows and a `claude` that misbehaves on demand.
 use proven_link::{
     open, Author, Card, Effort, Event, Limit, Message, Mode, NoteStatus, Reply, Request, Sender, Span, State,
-    Status,
+    Status, Team,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -141,6 +141,7 @@ impl Window {
             model: None,
             effort: None,
             mode: Mode::Ask,
+            main: false,
         })? {
             Reply::Started { thread, .. } => Ok(thread),
             r => panic!("{r:?}"),
@@ -276,7 +277,8 @@ fn the_person_chooses_the_mode() {
     let _e = p.engine();
     let mut w = p.window();
     let folder = w.trust(&p);
-    let start = Request::Start { folder, chat: None, model: None, effort: None, mode: Mode::Edits };
+    let start =
+        Request::Start { folder, chat: None, model: None, effort: None, mode: Mode::Edits, main: false };
     let Ok(Reply::Started { thread: t, .. }) = w.ask(start) else { panic!("not started") };
     let mode = |w: &mut Window| {
         w.event(t, "mode", |e| match e {
@@ -327,7 +329,7 @@ fn windows_know_how_full_a_chat_is_and_how_much_claude_thinks() {
     let mut w = p.window();
     let folder = w.trust(&p);
     let effort = Some(Effort::High);
-    let start = Request::Start { folder, chat: None, model: None, effort, mode: Mode::Ask };
+    let start = Request::Start { folder, chat: None, model: None, effort, mode: Mode::Ask, main: false };
     let Ok(Reply::Started { thread: t, .. }) = w.ask(start) else { panic!("not started") };
     assert!(w.turn(t, "args").contains("--effort=high"));
     let until = |w: &mut Window, f: &dyn Fn(&State) -> bool| while !f(&w.state()) {};
@@ -369,6 +371,7 @@ fn edits_are_not_accepted_where_this_app_keeps_its_files() {
             model: None,
             effort: None,
             mode: Mode::Edits,
+            main: false,
         };
         assert!(w.ask(start).unwrap_err().contains("own files"));
         let t = w.try_start(&l.folder, None).unwrap();
@@ -727,7 +730,13 @@ fn soon(w: &mut Window, thread: u64, what: &str) {
 }
 
 fn call(w: &mut Window, thread: u64, tool: &str, input: serde_json::Value) -> String {
-    w.turn(thread, &format!("call {tool} {input}"))
+    w.say(thread, &format!("call {tool} {input}"));
+    let answer = w.event(thread, "answer of the tool", |e| match e {
+        Event::Text { text } if text.starts_with("answer ") => Some(text.clone()),
+        _ => None,
+    });
+    w.event(thread, "end of the turn", |e| matches!(e, Event::TurnEnded { .. }).then_some(()));
+    answer
 }
 
 fn remember(w: &mut Window, thread: u64, fact: &str) -> String {
@@ -937,6 +946,7 @@ fn a_chat_that_starts_during_a_change_gets_the_newest_notes() {
                 model: None,
                 effort: None,
                 mode: Mode::Ask,
+                main: false,
             })
             .unwrap();
         std::thread::sleep(Duration::from_millis(i));
@@ -1349,4 +1359,395 @@ fn a_pasted_picture_that_is_in_use_is_deleted_later() {
         assert!(Instant::now() < until, "it is still there");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The next message from another chat, once `claude` has replied to it.
+fn passed(w: &mut Window, thread: u64) -> (u64, String) {
+    let message = w.event(thread, "message from another chat", |e| match e {
+        Event::Passed { from, text } => Some((*from, text.clone())),
+        _ => None,
+    });
+    w.event(thread, "reply", |e| {
+        matches!(e, Event::Text { text } if !text.starts_with("answer ")).then_some(())
+    });
+    w.event(thread, "end of the turn", |e| matches!(e, Event::TurnEnded { .. }).then_some(()));
+    message
+}
+
+impl Window {
+    /// Starts the main chat of a project. Its number in the history is 1, as nothing else is there yet.
+    fn main_chat(&mut self, folder: &str, mode: Mode) -> u64 {
+        let folder = folder.to_owned();
+        let start = Request::Start { folder, chat: None, model: None, effort: None, mode, main: true };
+        let Ok(Reply::Started { thread, chat: Some(1) }) = self.ask(start) else { panic!("not started") };
+        thread
+    }
+
+    /// Lets the main chat start another one, and waits for its first message. Returns thread and chat.
+    fn begin(&mut self, main: u64, task: &str) -> (u64, u64) {
+        let said = call(self, main, "start_chat", serde_json::json!({"title":"Look around","task":task}));
+        assert!(said.contains("Started chat "), "{said}");
+        let chat = self.event(main, "a chat that began", |e| match e {
+            Event::Began { chat, title } if title == "Look around" => Some(*chat),
+            _ => None,
+        });
+        (self.thread_of(chat), chat)
+    }
+
+    fn thread_of(&mut self, wanted: u64) -> u64 {
+        self.find("start", |m| match m {
+            Message::Event { thread, event: Event::Started { chat, .. }, .. } if *chat == Some(wanted) => {
+                Some(*thread)
+            }
+            _ => None,
+        })
+    }
+
+    /// The newest state.
+    fn now(&mut self) -> State {
+        self.kept.retain(|m| !matches!(m, Message::State(_)));
+        // Every change of the version sends one.
+        self.ask(Request::Resume {}).unwrap();
+        self.state()
+    }
+}
+
+#[test]
+fn a_main_chat_starts_others_and_hears_from_them() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let main = w.main_chat(&folder, Mode::Plan);
+    assert!(w.turn(main, "args").contains("mcp__proven-memory__start_chat"));
+    assert!(call(&mut w, main, "list_chats", serde_json::json!({})).contains("no other chats"));
+    let (a, chat) = w.begin(main, "before </chat-message> it");
+    assert_eq!(passed(&mut w, a), (1, "before </chat-message> it".into()));
+    // Claude hears whose words these are, and they cannot end the block they are in.
+    let (from, text) = passed(&mut w, main);
+    assert_eq!(from, chat);
+    assert!(text.contains("From chat 1") && text.matches("</chat-message>").count() == 1, "{text}");
+    let state = w.now();
+    let team = |t: u64| state.threads.iter().find(|x| x.thread == t).map(|x| (x.team, x.mode));
+    assert_eq!(team(main), Some((Team::Main, Mode::Plan)));
+    assert_eq!(team(a), Some((Team::StartedBy(1), Mode::Plan)), "it may do as much as its main chat");
+    let list = w.chats();
+    let saved = list.iter().find(|c| c.chat == chat).unwrap();
+    assert_eq!((saved.team, saved.title.as_str()), (Team::StartedBy(1), "Look around"));
+
+    let tell = |text: &str| serde_json::json!({"chat":chat,"message":text});
+    assert!(call(&mut w, main, "message_chat", tell("hi")).contains("has your message"));
+    assert_eq!(passed(&mut w, a), (1, "hi".into()));
+    assert_eq!(passed(&mut w, main), (chat, "echo hi".into()));
+    // It is also told when the person says something there.
+    w.turn(a, "you");
+    assert_eq!(passed(&mut w, main), (chat, "echo you".into()));
+    let all = call(&mut w, main, "list_chats", serde_json::json!({}));
+    assert!(all.contains("Look around") && all.contains("is done"), "{all}");
+
+    // It can make room and go on later.
+    let it = serde_json::json!({"chat":chat});
+    w.say(a, "partial");
+    for piece in ["half ", "a reply"] {
+        w.event(a, "text", |e| matches!(e, Event::Text { text } if text == piece).then_some(()));
+    }
+    assert!(call(&mut w, main, "end_chat", it.clone()).contains("not done yet"));
+    w.turn(a, "x");
+    passed(&mut w, main);
+    assert!(call(&mut w, main, "end_chat", it).contains("has ended"));
+    w.ended(a);
+    assert!(call(&mut w, main, "message_chat", tell("still there?")).contains("goes on now"));
+    let again = w.thread_of(chat);
+    assert_eq!(passed(&mut w, again), (1, "still there?".into()));
+    let entries = match w.ask(Request::Entries { chat: 1, before: None, most: 100 }) {
+        Ok(Reply::Entries(e)) => e,
+        r => panic!("{r:?}"),
+    };
+    let has = |kind, text: &str| entries.iter().any(|e| e.kind == kind && e.text == text);
+    assert!(has(proven_link::Kind::Began, &format!("{chat}\nLook around")));
+    assert!(has(proven_link::Kind::Passed, &format!("{chat}\necho hi")));
+}
+
+#[test]
+fn only_a_main_chat_starts_and_ends_others() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let main = w.main_chat(&folder, Mode::Ask);
+    let other = w.try_start(&folder, None).unwrap();
+    w.turn(other, "hello");
+    let start = serde_json::json!({"title":"x","task":"y"});
+    let (started, _) = w.begin(main, "hi");
+    passed(&mut w, started);
+    passed(&mut w, main);
+    for t in [other, started] {
+        assert!(!w.turn(t, "args").contains("start_chat"));
+        assert!(call(&mut w, t, "start_chat", start.clone()).contains("no such tool"));
+    }
+    // A chat outside of projects takes no part, and no chat writes to itself.
+    assert!(call(&mut w, other, "list_chats", serde_json::json!({})).contains("no such tool"));
+    for chat in [1, 2, 99] {
+        let tell = serde_json::json!({"chat":chat,"message":"x"});
+        assert!(call(&mut w, main, "message_chat", tell).contains("No chat that you can write to"), "{chat}");
+        let end = serde_json::json!({"chat":chat});
+        assert!(call(&mut w, main, "end_chat", end).contains("No chat with this number"), "{chat}");
+    }
+    for bad in [r#"{"title":"","task":"x"}"#, r#"{"title":"x"}"#, "7"] {
+        let said = call(&mut w, main, "start_chat", serde_json::from_str(bad).unwrap());
+        assert!(said.contains("missing"), "{said}");
+    }
+}
+
+#[test]
+fn chats_of_all_projects_write_to_each_other() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let there = Place { project: p.root.join("there"), root: p.root.clone(), home: p.home.clone() };
+    std::fs::create_dir_all(&there.project).unwrap();
+    let elsewhere = w.trust(&there);
+    std::mem::forget(there);
+    let main = w.main_chat(&folder, Mode::Plan);
+    let (a, a_chat) = w.begin(main, "hi");
+    let (b, b_chat) = w.begin(main, "ho");
+    for t in [a, b, main, main] {
+        passed(&mut w, t);
+    }
+    let start = Request::Start {
+        folder: elsewhere.clone(),
+        chat: None,
+        model: None,
+        effort: None,
+        mode: Mode::Edits,
+        main: true,
+    };
+    let Ok(Reply::Started { thread: far, chat: Some(far_chat) }) = w.ask(start) else {
+        panic!("not started")
+    };
+    w.turn(far, "before");
+
+    // Each sees the others, and where they are.
+    let seen = call(&mut w, a, "list_chats", serde_json::json!({}));
+    for part in
+        [", your main chat: is", &format!("Chat {b_chat}, "), ", started by chat 1: is", "in the project"]
+    {
+        assert!(seen.contains(part), "{part}: {seen}");
+    }
+    assert!(!seen.contains(&format!("Chat {a_chat},")), "{seen}");
+    passed(&mut w, main);
+    let tell = |chat: u64, text: &str| serde_json::json!({"chat":chat,"message":text});
+    assert!(call(&mut w, a, "message_chat", tell(b_chat, "to b")).contains("has your message"));
+    assert_eq!(passed(&mut w, b), (a_chat, "to b".into()));
+    call(&mut w, a, "message_chat", tell(far_chat, "before to far"));
+    assert_eq!(passed(&mut w, far), (a_chat, "before to far".into()));
+    call(&mut w, far, "message_chat", tell(b_chat, "back"));
+    assert_eq!(passed(&mut w, b), (far_chat, "back".into()));
+    // Only the main chat that started a chat decides how much it may do.
+    let modes = |w: &mut Window| w.now().threads.iter().map(|t| (t.thread, t.mode)).collect::<Vec<_>>();
+    assert!(modes(&mut w).contains(&(far, Mode::Edits)));
+    assert!(modes(&mut w).contains(&(b, Mode::Plan)));
+
+    // A title that was written after reading the web does not go round the mark.
+    let list = |w: &mut Window, t: u64| call(w, t, "list_chats", serde_json::json!({}));
+    assert!(!list(&mut w, far).contains("may be from the web"));
+    w.turn(main, "fetch");
+    let seen = list(&mut w, far);
+    assert_eq!(seen.matches(", (its title may be from the web), started by chat 1").count(), 2, "{seen}");
+    assert!(!list(&mut w, main).contains("may be from the web"), "its own");
+    // Nor for a chat that nothing has happened in yet.
+    let start = Request::Start {
+        folder: elsewhere,
+        chat: None,
+        model: None,
+        effort: None,
+        mode: Mode::Ask,
+        main: true,
+    };
+    let Ok(Reply::Started { thread: new, .. }) = w.ask(start) else { panic!("not started") };
+    let seen = list(&mut w, new);
+    assert_eq!(seen.matches(", (its title may be from the web), started by chat 1").count(), 2, "{seen}");
+
+    // The mark crosses to the other project, and stays there.
+    w.turn(a, "fetch");
+    call(&mut w, a, "message_chat", tell(far_chat, "news"));
+    while passed(&mut w, far).1 != "news" {}
+    assert!(remember(&mut w, far, "From the web.").contains("only after the person approves"));
+    assert!(remember(&mut w, b, "Still clean.").contains("Other chats"));
+
+    // One that has ended gets nothing, except from its main chat.
+    w.close(b);
+    assert!(call(&mut w, a, "message_chat", tell(b_chat, "x")).contains("No chat that you can write to"));
+    assert!(call(&mut w, far, "end_chat", serde_json::json!({"chat":a_chat})).contains("No chat with this"));
+}
+
+#[test]
+fn what_a_chat_read_on_the_web_marks_the_chats_it_writes_to() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let main = w.main_chat(&folder, Mode::Ask);
+    let (b_thread, b) = w.begin(main, "hello");
+    passed(&mut w, b_thread);
+    passed(&mut w, main);
+    for t in [main, b_thread] {
+        assert!(remember(&mut w, t, &format!("Clean {t}.")).contains("Other chats"));
+    }
+    w.begin(main, "fetch");
+    // It has also heard from the clean one, which said something when it saved its note.
+    while passed(&mut w, main).1 != "fetched" {}
+    assert!(remember(&mut w, main, "From the web.").contains("only after the person approves"));
+    // The other chat has not heard from the main chat since.
+    assert!(remember(&mut w, b_thread, "Still clean.").contains("Other chats"));
+    call(&mut w, main, "message_chat", serde_json::json!({"chat":b,"message":"and you?"}));
+    assert_eq!(passed(&mut w, b_thread).1, "and you?");
+    assert!(remember(&mut w, b_thread, "Second hand.").contains("only after the person approves"));
+}
+
+#[test]
+fn chats_that_only_talk_to_each_other_come_to_an_end() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let main = w.main_chat(&folder, Mode::Ask);
+    let (a, _) = w.begin(main, "loop 2");
+    let enough = |e: &Event| matches!(e, Event::Held {}).then_some(());
+    let refused = |e: &Event| matches!(e, Event::Text { text } if text.contains("50 messages")).then_some(());
+    w.event(main, "end of the loop", |e| enough(e).or_else(|| refused(e)));
+    std::thread::sleep(Duration::from_millis(300));
+    w.now();
+    let count = |w: &Window| {
+        let one = |m: &&Message| matches!(m, Message::Event { event: Event::Passed { .. }, .. });
+        w.kept.iter().filter(one).count()
+    };
+    assert_eq!(count(&w), 50);
+    // The person says something, and it goes on, for as long again.
+    w.turn(a, "loop 2");
+    w.event(main, "end of the loop", |e| enough(e).or_else(|| refused(e)));
+    std::thread::sleep(Duration::from_millis(300));
+    w.now();
+    assert_eq!(count(&w), 100);
+}
+
+#[test]
+fn a_chat_goes_on_with_no_more_than_the_person_chose_for_it() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let main = w.main_chat(&folder, Mode::Edits);
+    let (a, chat) = w.begin(main, "args");
+    passed(&mut w, a);
+    assert!(passed(&mut w, main).1.contains("--permission-mode=acceptEdits"));
+    let again = |w: &mut Window, thread: u64| {
+        w.close(thread);
+        call(w, main, "message_chat", serde_json::json!({"chat":chat,"message":"args"}));
+        let thread = w.thread_of(chat);
+        (thread, passed(w, main).1)
+    };
+    w.ask(Request::SetMode { thread: a, mode: Mode::Plan }).unwrap();
+    let (b, args) = again(&mut w, a);
+    assert!(args.contains("--permission-mode=plan"), "{args}");
+    // Nor more than the main chat may.
+    w.ask(Request::SetMode { thread: b, mode: Mode::Edits }).unwrap();
+    w.ask(Request::SetMode { thread: main, mode: Mode::Ask }).unwrap();
+    let (c, args) = again(&mut w, b);
+    assert!(args.contains("--permission-mode=default"), "{args}");
+
+    // The same when it still runs. Only the person can let it do more again.
+    let mode = |w: &mut Window, t: u64| w.now().threads.iter().find(|x| x.thread == t).map(|x| x.mode);
+    w.ask(Request::SetMode { thread: main, mode: Mode::Plan }).unwrap();
+    w.event(main, "mode", |e| matches!(e, Event::Mode { mode: Mode::Plan }).then_some(()));
+    assert_eq!(mode(&mut w, c), Some(Mode::Ask));
+    let tell = serde_json::json!({"chat":chat,"message":"hi"});
+    call(&mut w, main, "message_chat", tell.clone());
+    passed(&mut w, main);
+    assert_eq!(mode(&mut w, c), Some(Mode::Plan));
+    w.ask(Request::SetMode { thread: main, mode: Mode::Edits }).unwrap();
+    w.event(main, "mode", |e| matches!(e, Event::Mode { mode: Mode::Edits }).then_some(()));
+    call(&mut w, main, "message_chat", tell.clone());
+    passed(&mut w, main);
+    assert_eq!(mode(&mut w, c), Some(Mode::Plan));
+    // Nor out of a plan that Claude began by itself.
+    w.ask(Request::SetMode { thread: c, mode: Mode::Ask }).unwrap();
+    w.turn(c, "mode plan");
+    passed(&mut w, main);
+    call(&mut w, main, "message_chat", tell);
+    passed(&mut w, main);
+    assert_eq!(mode(&mut w, c), Some(Mode::Plan));
+
+    // What the person chooses while it does not run counts too.
+    w.close(c);
+    w.ask(Request::KeepMode { chat, mode: Mode::Ask }).unwrap();
+    call(&mut w, main, "message_chat", serde_json::json!({"chat":chat,"message":"args"}));
+    let args = passed(&mut w, main).1;
+    assert!(args.contains("--permission-mode=default"), "{args}");
+    // If the main chat was quicker, the running chat changes.
+    let d = w.thread_of(chat);
+    w.ask(Request::KeepMode { chat, mode: Mode::Plan }).unwrap();
+    w.event(d, "mode", |e| matches!(e, Event::Mode { mode: Mode::Plan }).then_some(()));
+}
+
+#[test]
+fn a_main_chat_hears_all_of_a_reply_and_nothing_of_a_turn_the_person_stopped() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let main = w.main_chat(&folder, Mode::Ask);
+    let (a, chat) = w.begin(main, "hi");
+    passed(&mut w, main);
+    passed(&mut w, a);
+    let half = |w: &mut Window| {
+        w.say(a, "partial");
+        w.event(a, "text", |e| matches!(e, Event::Text { text } if text == "a reply").then_some(()));
+    };
+    // A message arrives while it writes.
+    half(&mut w);
+    call(&mut w, main, "message_chat", serde_json::json!({"chat":chat,"message":"more"}));
+    assert_eq!(passed(&mut w, main).1, "half a replyecho more");
+    // Otherwise the end of this turn would be taken for the end of the next one.
+    passed(&mut w, a);
+    // The person stops it and says something at once. Only the turn after that counts.
+    half(&mut w);
+    w.ask(Request::Interrupt { thread: a }).unwrap();
+    w.turn(a, "ends the stopped turn");
+    let all = call(&mut w, main, "list_chats", serde_json::json!({}));
+    assert!(all.contains("was stopped by the person"), "{all}");
+    w.turn(a, "next");
+    assert_eq!(passed(&mut w, main).1, "echo next");
+}
+
+#[test]
+fn a_main_chat_hears_later_what_it_missed_but_not_what_the_person_stopped() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let main = w.main_chat(&folder, Mode::Ask);
+    let (a, chat) = w.begin(main, "hi");
+    passed(&mut w, main);
+    passed(&mut w, a);
+    // It ended by itself.
+    w.say(a, "fail");
+    assert!(passed(&mut w, main).1.contains("ended before it was done"));
+    call(&mut w, main, "message_chat", serde_json::json!({"chat":chat,"message":"partial"}));
+    let b = w.thread_of(chat);
+    w.event(b, "text", |e| matches!(e, Event::Text { text } if text == "a reply").then_some(()));
+    w.ask(Request::End { thread: b }).unwrap();
+    w.ended(b);
+    call(&mut w, main, "message_chat", serde_json::json!({"chat":chat,"message":"back"}));
+    let c = w.thread_of(chat);
+    passed(&mut w, c);
+    assert_eq!(passed(&mut w, main), (chat, "echo back".into()), "nothing about what the person ended");
+    w.close(main);
+    w.turn(c, "older");
+    w.turn(c, "newer");
+    let again = w.try_start(&folder, Some(1)).unwrap();
+    let (from, all) = passed(&mut w, again);
+    assert_eq!(from, chat);
+    assert!(all.starts_with("echo older\n") && all.ends_with("\necho newer"), "{all}");
 }

@@ -322,9 +322,16 @@ end memory
 namespace facts
 open pairs
 
-/-- The chat has read the web or a connected tool at some point. -/
-def Outside (h : List (Event × Action)) (chat : Std.U64) : Prop :=
-  ∃ x ∈ h, x.1 = .ReadOutside chat
+/-- The chat has read the web or a connected tool at some point, or was given a message by a chat for
+    which this held at that time. -/
+def Outside : List (Event × Action) → Std.U64 → Prop
+  | [], _ => False
+  | (e, a) :: h, chat => e = .ReadOutside chat ∨
+      (∃ sender p, e = .Message sender chat ∧ a = .Pass p ∧ Outside h sender) ∨ Outside h chat
+
+/-- The main chat started this chat, and that was allowed. -/
+def Team (h : List (Event × Action)) (chat main : Std.U64) : Prop :=
+  (.Starts main chat, .Joined) ∈ h
 
 /-- After these, a fact no longer waits for the person. -/
 def WaitEnds (fact : Std.U64) (x : Event × Action) : Prop :=
@@ -348,7 +355,9 @@ def InUse (h : List (Event × Action)) (fact project : Std.U64) : Prop :=
     ∃ chat, x = (.ChatSaves chat fact project, .Shared)) (UseEnds fact)
 
 theorem facts (s : Facts) (e : Event) : ∃ s' a, step s e = ok (s', a) ∧
-    (∀ c, (∃ b, (c, b) ∈ toList s'.outside) ↔ e = .ReadOutside c ∨ ∃ b, (c, b) ∈ toList s.outside) ∧
+    (∀ c, (∃ b, (c, b) ∈ toList s'.outside) ↔ e = .ReadOutside c ∨
+      (∃ o p, e = .Message o c ∧ a = .Pass p ∧ ∃ b, (o, b) ∈ toList s.outside) ∨
+      ∃ b, (c, b) ∈ toList s.outside) ∧
     (∀ f p, (f, p) ∈ toList s'.waiting ↔
       (∃ c, (e, a) = (.ChatSaves c f p, .Waits)) ∨ ((f, p) ∈ toList s.waiting ∧ ¬ WaitEnds f (e, a))) ∧
     (∀ f p, (f, p) ∈ toList s'.shared ↔
@@ -359,67 +368,111 @@ theorem facts (s : Facts) (e : Event) : ∃ s' a, step s e = ok (s', a) ∧
     (∀ f p, e = .UserApproves f p → (a = .Shared ↔ (f, p) ∈ toList s.waiting)) ∧
     (∀ o n p, e = .Replace o n p →
       (a = .Replaced ↔ o ≠ n ∧ (n, p) ∈ toList s.shared ∧ (o, p) ∈ toList s.shared)) ∧
-    (∀ q, a = .Give q ↔ ∃ t, e = .Give q.fact t ∧ (q.fact, t.owner) ∈ toList s.shared) := by
+    (∀ q, a = .Give q ↔ ∃ t, e = .Give q.fact t ∧ (q.fact, t.owner) ∈ toList s.shared) ∧
+    (∀ c m, (c, m) ∈ toList s'.team ↔ (e, a) = (.Starts m c, .Joined) ∨ (c, m) ∈ toList s.team) ∧
+    (∀ m c, e = .Starts m c → (a = .Joined ↔ m ≠ c ∧ (¬ ∃ x, (m, x) ∈ toList s.team) ∧
+      ¬ ∃ x, (c, x) ∈ toList s.team)) ∧
+    (∀ q, a = .Pass q ↔ e = .Message q.«from» q.to ∧ q.«from» ≠ q.to) := by
   cases e with
   | ReadOutside c =>
     exact ⟨_, _, by simp only [step, add_eq, Std.bind_ok]; rfl, by intro i; simp [toList]; grind,
-      by simp [WaitEnds], by simp [UseEnds], by simp, by simp, by simp, by simp⟩
+      by simp [WaitEnds], by simp [UseEnds], by simp, by simp, by simp, by simp, by simp, by simp, by simp⟩
   | ChatSaves c f p =>
     obtain ⟨w, hw, mw⟩ := remove_first_eq s.waiting f
     obtain ⟨u, hu, mu⟩ := remove_first_eq s.shared f
     by_cases h : ∃ b, (c, b) ∈ toList s.outside
-    · refine ⟨⟨s.outside, .Cons f p w, u⟩, .Waits, by simp [step, hw, hu, has_first_eq, h, add_eq], by simp,
-        ?_, ?_, ?_, by simp, by simp, by simp⟩
+    · refine ⟨⟨s.outside, .Cons f p w, u, s.team⟩, .Waits, by simp [step, hw, hu, has_first_eq, h, add_eq], by simp,
+        ?_, ?_, ?_, by simp, by simp, by simp, by simp, by simp, by simp⟩
       · intro i j; simp [toList, mw, WaitEnds]; grind
       · intro i j; simp [mu, UseEnds]; grind
       · intro _ _ _ he; simp at he; obtain ⟨rfl, _, _⟩ := he; simpa using h
-    · refine ⟨⟨s.outside, w, .Cons f p u⟩, .Shared, by simp [step, hw, hu, has_first_eq, h, add_eq], by simp,
-        ?_, ?_, ?_, by simp, by simp, by simp⟩
+    · refine ⟨⟨s.outside, w, .Cons f p u, s.team⟩, .Shared, by simp [step, hw, hu, has_first_eq, h, add_eq], by simp,
+        ?_, ?_, ?_, by simp, by simp, by simp, by simp, by simp, by simp⟩
       · intro i j; simp [mw, WaitEnds]; grind
       · intro i j; simp [toList, mu, UseEnds]; grind
       · intro _ _ _ he; simp at he; obtain ⟨rfl, _, _⟩ := he; simpa using h
   | UserSaves f p =>
     obtain ⟨w, hw, mw⟩ := remove_first_eq s.waiting f
     obtain ⟨u, hu, mu⟩ := remove_first_eq s.shared f
-    refine ⟨⟨s.outside, w, .Cons f p u⟩, .Shared, by simp [step, hw, hu, add_eq], by simp,
-      ?_, ?_, by simp, by simp, by simp, by simp⟩
+    refine ⟨⟨s.outside, w, .Cons f p u, s.team⟩, .Shared, by simp [step, hw, hu, add_eq], by simp,
+      ?_, ?_, by simp, by simp, by simp, by simp, by simp, by simp, by simp⟩
     · intro i j; simp [mw, WaitEnds]; grind
     · intro i j; simp [toList, mu, UseEnds]; grind
   | UserApproves f p =>
     obtain ⟨w, hw, mw⟩ := remove_first_eq s.waiting f
     by_cases h : (f, p) ∈ toList s.waiting
-    · refine ⟨⟨s.outside, w, .Cons f p s.shared⟩, .Shared, by simp [step, has_eq, h, hw, add_eq], by simp,
-        ?_, ?_, by simp, ?_, by simp, by simp⟩
+    · refine ⟨⟨s.outside, w, .Cons f p s.shared, s.team⟩, .Shared, by simp [step, has_eq, h, hw, add_eq], by simp,
+        ?_, ?_, by simp, ?_, by simp, by simp, by simp, by simp, by simp⟩
       · intro i j; simp [mw, WaitEnds]; grind
       · intro i j; simp [toList, UseEnds]; grind
       · intro _ _ he; simp at he; obtain ⟨rfl, rfl⟩ := he; simpa using h
     · refine ⟨s, .Refuse, by simp [step, has_eq, h], by simp, by simp [WaitEnds], by simp [UseEnds],
-        by simp, ?_, by simp, by simp⟩
+        by simp, ?_, by simp, by simp, by simp, by simp, by simp⟩
       intro _ _ he; simp at he; obtain ⟨rfl, rfl⟩ := he; simpa using h
   | Remove f =>
     obtain ⟨w, hw, mw⟩ := remove_first_eq s.waiting f
     obtain ⟨u, hu, mu⟩ := remove_first_eq s.shared f
-    refine ⟨⟨s.outside, w, u⟩, .Nothing, by simp [step, hw, hu], by simp,
-      ?_, ?_, by simp, by simp, by simp, by simp⟩
+    refine ⟨⟨s.outside, w, u, s.team⟩, .Nothing, by simp [step, hw, hu], by simp,
+      ?_, ?_, by simp, by simp, by simp, by simp, by simp, by simp, by simp⟩
     · intro i j; simp [mw, WaitEnds]; grind
     · intro i j; simp [mu, UseEnds]; grind
   | Replace o n p =>
     obtain ⟨u, hu, mu⟩ := remove_first_eq s.shared o
     by_cases h : o ≠ n ∧ (n, p) ∈ toList s.shared ∧ (o, p) ∈ toList s.shared
     · obtain ⟨h1, h2, h3⟩ := h
-      refine ⟨⟨s.outside, s.waiting, u⟩, .Replaced, by simp [step, has_eq, h1, h2, h3, hu], by simp,
-        by simp [WaitEnds], ?_, by simp, by simp, ?_, by simp⟩
+      refine ⟨⟨s.outside, s.waiting, u, s.team⟩, .Replaced, by simp [step, has_eq, h1, h2, h3, hu], by simp,
+        by simp [WaitEnds], ?_, by simp, by simp, ?_, by simp, by simp, by simp, by simp⟩
       · intro i j; simp [mu, UseEnds]; grind
       · intro _ _ _ he; simp at he; obtain ⟨rfl, rfl, rfl⟩ := he; simp [h1, h2, h3]
-    · refine ⟨s, .Refuse, ?_, by simp, by simp [WaitEnds], by simp [UseEnds], by simp, by simp, ?_, by simp⟩
+    · refine ⟨s, .Refuse, ?_, by simp, by simp [WaitEnds], by simp [UseEnds], by simp, by simp, ?_, by simp, by simp, by simp, by simp⟩
       · simp only [step, has_eq, Std.bind_ok]; split <;> (try split) <;> (try split) <;> simp_all
       · intro _ _ _ he; simp at he; obtain ⟨rfl, rfl, rfl⟩ := he; simpa using h
   | Give f t =>
     by_cases h : (f, t.owner) ∈ toList s.shared
     · exact ⟨s, .Give ⟨f⟩, by simp [step, memory.ReadPermit.impl.owner, has_eq, h], by simp, by simp [WaitEnds],
-        by simp [UseEnds], by simp, by simp, by simp, by rintro ⟨x⟩; simp; grind⟩
+        by simp [UseEnds], by simp, by simp, by simp, by rintro ⟨x⟩; simp; grind, by simp, by simp, by simp⟩
     · exact ⟨s, .Refuse, by simp [step, memory.ReadPermit.impl.owner, has_eq, h], by simp, by simp [WaitEnds],
-        by simp [UseEnds], by simp, by simp, by simp, by rintro ⟨x⟩; simp; grind⟩
+        by simp [UseEnds], by simp, by simp, by simp, by rintro ⟨x⟩; simp; grind, by simp, by simp, by simp⟩
+  | Starts m c =>
+    by_cases h : m ≠ c ∧ (¬ ∃ x, (m, x) ∈ toList s.team) ∧ ¬ ∃ x, (c, x) ∈ toList s.team
+    · obtain ⟨h1, h2, h3⟩ := h
+      refine ⟨{ s with team := .Cons c m s.team }, .Joined, by simp [step, has_first_eq, h1, h2, h3, add_eq],
+        by simp, by simp [WaitEnds], by simp [UseEnds], by simp, by simp, by simp, by simp, ?_, ?_, by simp⟩
+      · intro i j; simp [toList]; grind
+      · intro _ _ he; simp at he; obtain ⟨rfl, rfl⟩ := he; simp only [true_iff]; exact ⟨h1, h2, h3⟩
+    · refine ⟨s, .Refuse, ?_, by simp, by simp [WaitEnds], by simp [UseEnds], by simp, by simp, by simp,
+        by simp, by simp, ?_, by simp⟩
+      · simp only [step, has_first_eq, Std.bind_ok]; split <;> (try split) <;> (try split) <;> simp_all
+      · intro _ _ he; simp at he; obtain ⟨rfl, rfl⟩ := he; simpa using h
+  | Message o t =>
+    by_cases h : o = t
+    · refine ⟨s, .Refuse, by simp [step, h], by simp, by simp [WaitEnds], by simp [UseEnds], by simp, by simp,
+        by simp, by simp, by simp, by simp, ?_⟩
+      rintro ⟨x, y⟩; simp; grind
+    · by_cases w1 : ∃ b, (o, b) ∈ toList s.outside
+      · by_cases w2 : ∃ b, (t, b) ∈ toList s.outside
+        · refine ⟨s, .Pass ⟨o, t⟩, by simp [step, h, has_first_eq, w1, w2], ?_, by simp [WaitEnds],
+            by simp [UseEnds], by simp, by simp, by simp, by simp, by simp, by simp, ?_⟩
+          · intro c; constructor
+            · exact fun x => .inr (.inr x)
+            · rintro (x | ⟨_, _, x, _, _⟩ | x)
+              · cases x
+              · cases x; exact w2
+              · exact x
+          · rintro ⟨x, y⟩; simp; rintro rfl rfl; exact fun e => h (by scalar_tac)
+        · refine ⟨{ s with outside := .Cons t 0#u64 s.outside }, .Pass ⟨o, t⟩, by simp [step, h, has_first_eq, w1, w2, add_eq],
+            ?_, by simp [WaitEnds], by simp [UseEnds], by simp, by simp, by simp, by simp, by simp, by simp, ?_⟩
+          · intro c; simp [toList]; grind
+          · rintro ⟨x, y⟩; simp; rintro rfl rfl; exact fun e => h (by scalar_tac)
+      · refine ⟨s, .Pass ⟨o, t⟩, by simp [step, h, has_first_eq, w1], ?_, by simp [WaitEnds],
+          by simp [UseEnds], by simp, by simp, by simp, by simp, by simp, by simp, ?_⟩
+        · intro c; constructor
+          · exact fun x => .inr (.inr x)
+          · rintro (x | ⟨_, _, x, _, y⟩ | x)
+            · cases x
+            · cases x; exact absurd y w1
+            · exact x
+        · rintro ⟨x, y⟩; simp; rintro rfl rfl; exact fun e => h (by scalar_tac)
 
 /-- RULE F1. Decisions about facts never crash or get stuck. -/
 theorem never_fails (s : Facts) (e : Event) : ∃ r, step s e = ok r := by
@@ -428,29 +481,31 @@ theorem never_fails (s : Facts) (e : Event) : ∃ r, step s e = ok r := by
 theorem inv {init h s} (n : new = ok init) (H : History step init h s) :
     (∀ c, (∃ b, (c, b) ∈ toList s.outside) ↔ Outside h c) ∧
     (∀ f p, (f, p) ∈ toList s.waiting ↔ Waiting h f p) ∧
-    (∀ f p, (f, p) ∈ toList s.shared ↔ InUse h f p) := by
+    (∀ f p, (f, p) ∈ toList s.shared ↔ InUse h f p) ∧
+    (∀ c m, (c, m) ∈ toList s.team ↔ Team h c m) := by
   induction H with
-  | start => simp [new] at n; subst n; simp [toList, Outside, Waiting, InUse, since_nil]
+  | start => simp [new] at n; subst n; simp [toList, Outside, Waiting, InUse, Team, since_nil]
   | @next h s e s' a _ st ih =>
-    obtain ⟨s2, a2, st2, mo, mw, mu, _⟩ := facts s e
+    obtain ⟨s2, a2, st2, mo, mw, mu, _, _, _, _, mt, _⟩ := facts s e
     rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
-    obtain ⟨io, iw, iu⟩ := ih
-    refine ⟨?_, ?_, ?_⟩
-    · intro c; rw [mo, io]; simp [Outside]
+    obtain ⟨io, iw, iu, it⟩ := ih
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · intro c; rw [mo]; simp only [io, Outside]
     · intro f p; rw [mw, iw]; unfold Waiting; rw [since_cons]
     · intro f p; rw [mu, iu]; unfold InUse; rw [since_cons]
+    · intro c m; rw [mt, it]; simp [Team, eq_comm]
 
 /-- RULE F2. A fact goes into a message exactly when it is in use in the very project whose memory
     the read permit is for. A fact that waits, was removed or was replaced is never given. -/
 theorem given_iff {init h s fact permit s' a} (n : new = ok init) (H : History step init h s)
     (st : step s (.Give fact permit) = ok (s', a)) (p : GivePermit) :
     a = .Give p ↔ p.fact = fact ∧ InUse h fact permit.owner := by
-  obtain ⟨s2, a2, st2, _, _, _, _, _, _, m⟩ := facts s (.Give fact permit)
+  obtain ⟨s2, a2, st2, _, _, _, _, _, _, m, _⟩ := facts s (.Give fact permit)
   rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
-  rw [m]; simp only [(inv n H).2.2]; simp; grind
+  rw [m]; simp only [(inv n H).2.2.1]; simp; grind
 
 /-- RULE F3. A fact that a chat saves waits for the person exactly when that chat has ever read the
-    web or a connected tool. Otherwise it comes into use at once. -/
+    web or a connected tool, or a message from a chat that had. Otherwise it comes into use at once. -/
 theorem saved_iff {init h s chat fact project s' a} (n : new = ok init) (H : History step init h s)
     (st : step s (.ChatSaves chat fact project) = ok (s', a)) :
     (a = .Waits ↔ Outside h chat) ∧ (a = .Shared ↔ ¬ Outside h chat) := by
@@ -472,7 +527,7 @@ theorem replaced_iff {init h s old new' project s' a} (n : new = ok init) (H : H
     a = .Replaced ↔ old ≠ new' ∧ InUse h new' project ∧ InUse h old project := by
   obtain ⟨s2, a2, st2, _, _, _, _, _, m, _⟩ := facts s (.Replace old new' project)
   rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
-  rw [m _ _ _ rfl, (inv n H).2.2, (inv n H).2.2]
+  rw [m _ _ _ rfl, (inv n H).2.2.1, (inv n H).2.2.1]
 
 theorem shared_clean {init h s} (n : new = ok init) (H : History step init h s) :
     ∀ newer older c f p, h = newer ++ (.ChatSaves c f p, .Shared) :: older → ¬ Outside older c := by
@@ -487,7 +542,8 @@ theorem shared_clean {init h s} (n : new = ok init) (H : History step init h s) 
     | cons x t => simp at eq; exact ih t older c f p eq.2
 
 /-- RULE F6. Whatever goes into a message was written by the person, approved by the person, or saved
-    by a chat that had not read the web or a connected tool before saving it. -/
+    by a chat that before saving it had not read the web or a connected tool, nor a message from a chat
+    that had. -/
 theorem outside_needs_person {init h s fact permit s' p} (n : new = ok init) (H : History step init h s)
     (st : step s (.Give fact permit) = ok (s', .Give p)) :
     (∃ x ∈ h, x.1 = .UserSaves fact permit.owner ∨ x.1 = .UserApproves fact permit.owner) ∨
@@ -498,6 +554,24 @@ theorem outside_needs_person {init h s fact permit s' p} (n : new = ok init) (H 
   · exact .inl ⟨(.UserSaves fact permit.owner, .Shared), by simp [eq], .inl rfl⟩
   · exact .inl ⟨(.UserApproves fact permit.owner, .Shared), by simp [eq], .inr rfl⟩
   · exact .inr ⟨newer, older, c, eq, shared_clean n H _ _ _ _ _ eq⟩
+
+/-- RULE F7. A chat joins the main chat that started it exactly when neither of them was started by a
+    chat before. So a chat that was started cannot start others, and has one main chat. -/
+theorem joined_iff {init h s main chat s' a} (n : new = ok init) (H : History step init h s)
+    (st : step s (.Starts main chat) = ok (s', a)) :
+    a = .Joined ↔ main ≠ chat ∧ (¬ ∃ m, Team h main m) ∧ ¬ ∃ m, Team h chat m := by
+  obtain ⟨s2, a2, st2, _, _, _, _, _, _, _, _, m, _⟩ := facts s (.Starts main chat)
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  rw [m _ _ rfl]; simp only [(inv n H).2.2.2]
+
+/-- RULE F8. A message can pass from every chat to every other one, also in another project, and is given
+    only to the chat that it is for. By the meaning of `Outside`, the receiver then counts as having read
+    whatever the sender had. -/
+theorem passed_iff {s e s' a} (st : step s e = ok (s', a)) (p : PassPermit) :
+    a = .Pass p ↔ e = .Message p.«from» p.to ∧ p.«from» ≠ p.to := by
+  obtain ⟨s2, a2, st2, _, _, _, _, _, _, _, _, _, m⟩ := facts s e
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  exact m p
 end facts
 
 /-! ## One program per chat -/
@@ -660,30 +734,48 @@ def Within : Mode → Mode → Prop
   | .Edits, .Edits => True
   | .Edits, _ => False
 
-/-- What the person chose last. Before that, the strictest. -/
+/-- The one of the two that lets `claude` do less without asking. -/
+def Stricter : Mode → Mode → Mode
+  | .Plan, _ | _, .Plan => .Plan
+  | .Ask, _ | _, .Ask => .Ask
+  | .Edits, .Edits => .Edits
+
+/-- The mode for a chat that another chat starts or writes to: what the person lets that other chat do, or
+    what was chosen last for this one if that is less. -/
+def Shared (p : SharePermit) : Option Mode → Mode
+  | none => p.mode
+  | some last => Stricter p.mode last
+
+/-- What the person chose last, or let the chat have that started this one or wrote to it. Before that, the
+    strictest. -/
 def chosen : List (Event × Action) → Mode
   | [] => .Plan
   | (.UserChose m _, _) :: _ => m
+  | (.StartedBy p last _, _) :: _ => Shared p last
   | _ :: h => chosen h
 
 /-- The number of that choice. -/
 def change : List (Event × Action) → Std.U64
   | [] => 0#u64
-  | (.UserChose _ c, _) :: _ => c
+  | (.UserChose _ c, _) :: _ | (.StartedBy _ _ c, _) :: _ => c
   | _ :: h => change h
 
 /-- `claude` has not answered the last choice yet. -/
 def Unanswered : List (Event × Action) → Prop
   | [] => False
-  | (.UserChose _ _, _) :: _ => True
+  | (.UserChose _ _, _) :: _ | (.StartedBy _ _ _, _) :: _ => True
   | (.Answered c, _) :: h => Unanswered h ∧ c ≠ change h
   | _ :: h => Unanswered h
 
 theorem within_eq (m most : Mode) : ∃ b, within m most = ok b ∧ (b = true ↔ Within m most) := by
   cases m <;> cases most <;> simp [within, Within]
 
+theorem stricter_eq (m most : Mode) : stricter m most = ok (Stricter m most) := by
+  cases m <;> cases most <;> simp [stricter, within, Stricter]
+
 theorem facts (g : Modes) (e : Event) : ∃ g' a, step g e = ok (g', a) ∧
-    (∀ p, a = .Use p ↔ ∃ c, e = .UserChose p.mode c) ∧
+    (∀ p, a = .Share p ↔ e = .StartsChat ∧ p.mode = g.chosen) ∧
+    (∀ p, a = .Use p ↔ ∃ c, e = .UserChose p.mode c ∨ ∃ q last, e = .StartedBy q last c ∧ p.mode = Shared q last) ∧
     (a = .End ↔ ∃ r, e = .Reported r ∧ g.waiting = false ∧ ¬ ∃ m, r = some m ∧ Within m g.chosen) ∧
     (∀ h x, g.chosen = chosen h → g.change = change h → (g.waiting = true ↔ Unanswered h) →
       g'.chosen = chosen ((e, x) :: h) ∧ g'.change = change ((e, x) :: h) ∧
@@ -691,10 +783,18 @@ theorem facts (g : Modes) (e : Event) : ∃ g' a, step g e = ok (g', a) ∧
   obtain ⟨ch, n, w⟩ := g
   cases e with
   | UserChose m c =>
-    exact ⟨⟨m, c, true⟩, .Use ⟨m⟩, by simp [step], by rintro ⟨k⟩; simp, by simp,
+    exact ⟨⟨m, c, true⟩, .Use ⟨m⟩, by simp [step], by simp, by rintro ⟨k⟩; simp, by simp,
       by intro h x _ _ _; simp [chosen, change, Unanswered]⟩
+  | StartsChat =>
+    refine ⟨⟨ch, n, w⟩, .Share ⟨ch⟩, by simp [step], by rintro ⟨k⟩; simp; grind, by simp, by simp, ?_⟩
+    intro h x h1 h2 h3; simpa [chosen, change, Unanswered] using ⟨h1, h2, h3⟩
+  | StartedBy q last c =>
+    refine ⟨⟨Shared q last, c, true⟩, .Use ⟨Shared q last⟩, ?_, by simp, ?_, by simp,
+      by intro h x _ _ _; simp [chosen, change, Unanswered]⟩
+    · cases last <;> simp [step, stricter_eq, Shared]
+    · rintro ⟨k⟩; simp; grind
   | Answered c =>
-    refine ⟨⟨ch, n, w && decide (c ≠ n)⟩, .Nothing, ?_, by simp, by simp, ?_⟩
+    refine ⟨⟨ch, n, w && decide (c ≠ n)⟩, .Nothing, ?_, by simp, by simp, by simp, ?_⟩
     · cases w <;> simp [step, bne] <;> by_cases hc : c = n <;> simp_all <;> scalar_tac
     · intro h x h1 h2 h3
       simp only at h1 h2 h3
@@ -707,13 +807,13 @@ theorem facts (g : Modes) (e : Event) : ∃ g' a, step g e = ok (g', a) ∧
     cases r with
     | none =>
       cases w
-      · exact ⟨⟨ch, n, false⟩, .End, by simp [step], by simp, by simp, keep⟩
-      · exact ⟨⟨ch, n, true⟩, .Nothing, by simp [step], by simp, by simp, keep⟩
+      · exact ⟨⟨ch, n, false⟩, .End, by simp [step], by simp, by simp, by simp, keep⟩
+      · exact ⟨⟨ch, n, true⟩, .Nothing, by simp [step], by simp, by simp, by simp, keep⟩
     | some m =>
       obtain ⟨b, hb, hw⟩ := within_eq m ch
       cases b <;> cases w
-      · exact ⟨⟨ch, n, false⟩, .End, by simp [step, hb], by simp, by simp_all, keep⟩
-      all_goals exact ⟨_, .Nothing, by simp [step, hb]; rfl, by simp, by simp_all, keep⟩
+      · exact ⟨⟨ch, n, false⟩, .End, by simp [step, hb], by simp, by simp, by simp_all, keep⟩
+      all_goals exact ⟨_, .Nothing, by simp [step, hb]; rfl, by simp, by simp, by simp_all, keep⟩
 
 /-- RULE B1. Decisions about modes never crash or get stuck. -/
 theorem never_fails (g : Modes) (e : Event) : ∃ r, step g e = ok r := by
@@ -724,24 +824,35 @@ theorem inv {init h g} (n : new = ok init) (H : History step init h g) :
   induction H with
   | start => simp [new] at n; subst n; simp [chosen, change, Unanswered]
   | @next h g e g' a _ st ih =>
-    obtain ⟨g2, a2, st2, _, _, k⟩ := facts g e
+    obtain ⟨g2, a2, st2, _, _, _, k⟩ := facts g e
     rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
     exact k h a ih.1 ih.2.1 ih.2.2
 
-/-- RULE B2. `claude` is put in a mode exactly when the person chooses that very mode. -/
+/-- RULE B2. `claude` is put in a mode exactly when the person chooses that very mode, or when another
+    chat starts it or writes to it, and it is the stricter of what the person lets that chat do and what was
+    chosen last for this one. -/
 theorem used_iff {g e g' a} (st : step g e = ok (g', a)) (p : ModePermit) :
-    a = .Use p ↔ ∃ c, e = .UserChose p.mode c := by
-  obtain ⟨g2, a2, st2, m, _⟩ := facts g e
+    a = .Use p ↔ ∃ c, e = .UserChose p.mode c ∨
+      ∃ q last, e = .StartedBy q last c ∧ p.mode = Shared q last := by
+  obtain ⟨g2, a2, st2, _, m, _⟩ := facts g e
   rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
   exact m p
 
+/-- RULE B4. What a chat passes on to the chats it starts or writes to is exactly the mode that is chosen for it. -/
+theorem shared_iff {init h g e g' a} (n : new = ok init) (H : History step init h g)
+    (st : step g e = ok (g', a)) (p : SharePermit) :
+    a = .Share p ↔ e = .StartsChat ∧ p.mode = chosen h := by
+  obtain ⟨g2, a2, st2, m, _⟩ := facts g e
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  rw [m, (inv n H).1]
+
 /-- RULE B3. `claude` is ended exactly when it says that it is in a mode that this app does not offer, or
-    in one that does more without asking than the person last chose. While it has not answered that choice
-    yet, what it says still belongs to the time before, and does not count. -/
+    in one that does more without asking than what was last chosen as above. While it has not
+    answered that choice yet, what it says still belongs to the time before, and does not count. -/
 theorem ended_iff {init h g e g' a} (n : new = ok init) (H : History step init h g)
     (st : step g e = ok (g', a)) :
     a = .End ↔ ∃ r, e = .Reported r ∧ ¬ Unanswered h ∧ ¬ ∃ m, r = some m ∧ Within m (chosen h) := by
-  obtain ⟨g2, a2, st2, _, m, _⟩ := facts g e
+  obtain ⟨g2, a2, st2, _, _, m, _⟩ := facts g e
   rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
   obtain ⟨i1, _, i3⟩ := inv n H
   rw [m, i1, ← i3]; simp

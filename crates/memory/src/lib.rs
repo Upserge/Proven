@@ -9,11 +9,10 @@ mod secret;
 mod store;
 mod tools;
 
-use proven_core::facts::{self, Action, Event, Facts, GivePermit};
+use proven_core::facts::{self, Action, Event, Facts, GivePermit, PassPermit};
 use proven_core::memory::ReadPermit;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::fmt;
 pub use tools::{Tool, TOOLS};
 
@@ -178,9 +177,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 pub struct Memory {
     db: Connection,
-    /// The core's state for each project. Left out after any failure, and then worked out again from
-    /// the stored events.
-    cores: HashMap<u64, Facts>,
+    /// The core's state, for all projects together, because their chats can write to each other. Left out
+    /// after any failure, and then worked out again from the stored events.
+    core: Option<Facts>,
 }
 
 /// One change to one project: everything in it is stored, or nothing is.
@@ -193,21 +192,21 @@ struct Change<'a> {
 impl Memory {
     /// Opens the memory kept in this folder, which must be private to the person.
     pub fn open(folder: &std::path::Path) -> Result<Self> {
-        Ok(Self { db: store::open(folder)?, cores: HashMap::new() })
+        Ok(Self { db: store::open(folder)?, core: None })
     }
 
     fn change<T>(&mut self, project: u64, work: impl FnOnce(&mut Change) -> Result<T>) -> Result<T> {
-        let core = self.cores.remove(&project);
+        let core = self.core.take();
         let tx = self.db.transaction()?;
         let core = match core {
             Some(core) => core,
-            None => store::replay(&tx, project)?,
+            None => store::replay(&tx)?,
         };
         let mut change = Change { tx, project, core };
         let out = work(&mut change)?;
         let Change { tx, core, .. } = change;
         tx.commit()?;
-        self.cores.insert(project, core);
+        self.core = Some(core);
         Ok(out)
     }
 
@@ -224,6 +223,38 @@ impl Memory {
                 c.report(store::Kind::Outside, chat.id, 0)?;
             }
             Ok(())
+        })
+    }
+
+    /// Does this chat count as having read from outside? `None` if nothing is known about it.
+    pub fn marked(&self, chat: u64) -> Result<Option<bool>> {
+        Ok(store::project_of(&self.db, chat)?.map(|(_, outside)| outside))
+    }
+
+    /// A main chat has started this chat. Returns false if one of them was started by a chat before.
+    pub fn started(&mut self, main: Chat, chat: Chat) -> Result<bool> {
+        self.change(main.project, |c| {
+            c.meet(main)?;
+            c.meet(chat)?;
+            Ok(matches!(c.report(store::Kind::Starts, main.id, chat.id)?, Action::Joined))
+        })
+    }
+
+    /// One chat writes to another, perhaps in another project. `None` if it may not. If `from` has read from outside, `to` counts as
+    /// having done so too from here on, so give it the message only after this.
+    pub fn message(&mut self, from: Chat, to: Chat) -> Result<Option<PassPermit>> {
+        self.change(from.project, |c| {
+            let outside = c.meet(from)?;
+            c.meet(to)?;
+            match c.report(store::Kind::Message, from.id, to.id)? {
+                Action::Pass(permit) => {
+                    if outside {
+                        c.tx.execute("UPDATE chats SET outside = 1 WHERE id = ?", [store::to(to.id)])?;
+                    }
+                    Ok(Some(permit))
+                }
+                _ => Ok(None),
+            }
         })
     }
 
@@ -472,12 +503,12 @@ impl Memory {
     /// Asks both rules: may this project read that one, and is the fact in use there?
     fn give(&mut self, chat: Chat, fact: u64, owner: u64, may_read: MayRead) -> Result<Option<GivePermit>> {
         let Some(permit) = may_read(chat.project, owner) else { return Ok(None) };
-        let core = match self.cores.remove(&owner) {
+        let core = match self.core.take() {
             Some(core) => core,
-            None => store::replay(&self.db, owner)?,
+            None => store::replay(&self.db)?,
         };
         let (core, action) = facts::step(core, Event::Give { fact, permit });
-        self.cores.insert(owner, core);
+        self.core = Some(core);
         Ok(match action {
             Action::Give(permit) => Some(permit),
             _ => None,

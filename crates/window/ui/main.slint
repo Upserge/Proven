@@ -22,6 +22,8 @@ export struct Entry {
     picked: bool,
     // The heading of a part that the person made.
     own: bool,
+    // Claude started it from the main chat above it.
+    nested: bool,
 }
 
 export component Main inherits Window {
@@ -49,6 +51,12 @@ export component Main inherits Window {
 
     // The chat has not begun, so its folder can be chosen.
     in property <bool> choosing;
+    // It is the main chat of a project, and what that means in its mode.
+    in property <bool> project;
+    in property <string> project-hint;
+    // The chat that started this one, or nothing.
+    in property <string> main-chat;
+    in property <string> main-title;
     in property <string> folder;
     in property <string> folder-name;
     in property <[Choice]> folders;
@@ -207,6 +215,7 @@ export component Main inherits Window {
     property <bool> start: choosing && !asking && !covered;
 
     callback new-chat();
+    callback new-project();
     callback pick(string);
     // The next or the previous chat.
     callback step(int);
@@ -286,7 +295,14 @@ export component Main inherits Window {
     function open-models() { if (may-model || may-effort) { open-menu("model", model-press.absolute-position.x + model-press.width - 300px, model-press.absolute-position.y + (start ? model-press.height + 4px : -6px), !start); } }
     function open-modes() { if (may-mode) { open-menu("mode", mode-press.absolute-position.x, mode-press.absolute-position.y + (start ? mode-press.height + 4px : -6px), !start); } }
     function open-chat(id: string) { renamed = ""; page = ""; root.pick(id); to-box(); }
-    function begin() { renamed = ""; page = ""; menu = ""; if (searching) { searching = false; root.search(""); } root.new-chat(); to-box(); }
+    function begin(main: bool) {
+        renamed = "";
+        page = "";
+        menu = "";
+        if (searching) { searching = false; root.search(""); }
+        if (main) { root.new-project(); } else { root.new-chat(); }
+        to-box();
+    }
     function chosen(c: string) {
         // One menu takes the place of another.
         if (c == "move") { menu = "move"; return; }
@@ -353,7 +369,7 @@ export component Main inherits Window {
                 return reject;
             }
             if (!e.modifiers.control || e.modifiers.alt || e.repeat) { return reject; }
-            if (e.text == "n") { begin(); return accept; }
+            if (e.text == "n") { begin(false); return accept; }
             if (e.text == "k") { if (searching) { close-search(); } else { open-search(); } return accept; }
             if (e.text == "/") { if (page == "shortcuts") { close-page(); } else if (!searching) { open-page("shortcuts"); } return accept; }
             if (e.text == ",") { if (!searching) { open-page("settings"); } return accept; }
@@ -384,7 +400,8 @@ export component Main inherits Window {
                         IconPress { name: "Hide sidebar"; draws: Drawn.side; clicked => { root.set-narrow(true); } }
                     }
                     Rectangle { height: 4px; }
-                    LinePress { text: "New chat"; draws: Drawn.plus; hint: "Ctrl+N"; on: choosing && !covered; clicked => { begin(); } }
+                    LinePress { text: "New chat"; draws: Drawn.plus; hint: "Ctrl+N"; on: choosing && !project && !covered; clicked => { begin(false); } }
+                    LinePress { text: "New project"; draws: Drawn.project; on: choosing && project && !covered; clicked => { begin(true); } }
                     if all-notes-waiting > 0: LinePress {
                         draws: Drawn.note;
                         alert: true;
@@ -401,7 +418,7 @@ export component Main inherits Window {
                             if c.heading: Rectangle { accessible-role: text; accessible-label: c.title; }
                             if !c.heading: Rectangle {
                                 accessible-role: button;
-                                accessible-label: c.title + ", " + c.folder + (c.status == "" ? "" : ", " + c.status);
+                                accessible-label: c.title + ", " + c.folder + (c.nested ? ", started by Claude" : "") + (c.status == "" ? "" : ", " + c.status);
                                 accessible-checkable: picking;
                                 accessible-checked: c.picked;
                                 accessible-action-default => { press(); }
@@ -431,7 +448,7 @@ export component Main inherits Window {
                                 }
                             }
                             HorizontalLayout {
-                                padding-left: 8px;
+                                padding-left: c.nested ? 26px : 8px;
                                 padding-right: more.visible ? 34px : 8px;
                                 padding-top: c.heading ? 10px : 0px;
                                 spacing: 6px;
@@ -503,7 +520,8 @@ export component Main inherits Window {
                     height: 46px;
                     spacing: 8px;
                     if narrow: IconPress { name: "Show sidebar"; draws: Drawn.side; clicked => { root.set-narrow(false); } }
-                    if narrow: IconPress { name: "New chat"; draws: Drawn.plus; clicked => { begin(); } }
+                    if narrow: IconPress { name: "New chat"; draws: Drawn.plus; clicked => { begin(false); } }
+                    if narrow: IconPress { name: "New project"; draws: Drawn.project; clicked => { begin(true); } }
                     if narrow && active && !stopped: LinePress { height: 30px; max-width: self.preferred-width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
                     if narrow && all-notes-waiting > 0 && !noting: LinePress {
                         height: 30px;
@@ -540,6 +558,14 @@ export component Main inherits Window {
                             menu-archived = archived;
                             open-menu("chat", self.absolute-position.x, self.absolute-position.y + 34px, false);
                         }
+                    }
+                    if main-chat != "" && !asking && !covered: LinePress {
+                        height: 30px;
+                        max-width: min(self.preferred-width, 240px);
+                        draws: Drawn.project;
+                        text: main-title;
+                        name: "Go to the main chat: " + main-title;
+                        clicked => { open-chat(main-chat); }
                     }
                     if page != "": Text { text: setting ? "Settings" : "Changes"; font-weight: 600; color: Look.ink; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; min-width: 0px; }
@@ -773,12 +799,21 @@ export component Main inherits Window {
                     vertical-stretch: start ? 1 : 0;
                     preferred-height: 0px;
                     max-height: start ? 100000px : 0px;
-                    if start: Text {
+                    if start: VerticalLayout {
+                        x: (parent.width - self.width) / 2;
                         y: parent.height - self.height - 8px;
-                        text: "What are we working on?";
-                        font-size: 28px;
-                        font-weight: 600;
-                        color: Look.ink;
+                        width: wide;
+                        height: self.preferred-height;
+                        spacing: 8px;
+                        Text {
+                            text: project ? "What should this project get done?" : "What are we working on?";
+                            font-size: 28px;
+                            font-weight: 600;
+                            color: Look.ink;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                        if project: Text { text: project-hint; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
                     }
                 }
                 Rectangle {

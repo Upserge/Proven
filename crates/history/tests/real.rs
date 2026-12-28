@@ -2,7 +2,7 @@
 //! `CLAUDE_BIN=/path/claude cargo test -p proven-history --test real -- --ignored`
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use proven_core::project::{self, Action, Event as Ask, StartPermit};
-use proven_harness::session::{Options, Session, Update};
+use proven_harness::session::{First, Options, Session, Update};
 use proven_history::{ChatId, Claude, Event, History, Reopen};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
@@ -42,12 +42,12 @@ fn talk(
         path: std::env::var_os("PATH").unwrap(),
         resume,
         extra: vec![],
-        mode: proven_core::modes::Mode::Ask,
+        mode: First::chosen(proven_core::modes::Mode::Ask).unwrap(),
         settings: std::env::temp_dir().join(format!("proven-settings-{}.json", std::process::id())),
         tools: None,
     };
     let chat = h.begin(thread, chat, &folder).unwrap();
-    let s = Session::start(permit(), &o, tx).unwrap();
+    let s = Session::start(permit(), o, tx).unwrap();
     s.say(say);
     h.record(thread, Event::Said(say)).unwrap();
     let mut session = None;

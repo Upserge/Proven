@@ -44,14 +44,20 @@ The page with changes lists what Claude's own editing tools changed in a chat. W
 
 Files that you add to a message are read by `claude` itself, wherever they are, because you named them. Pictures that you paste are kept in the app's own folder until you delete the chat.
 
-Shared notes: Claude may save and read them without asking, through two tools that the app carries itself. Every other tool goes through `claude`'s usual questions. A note waits for you if its chat has read the web or a connected tool. The window lists those, and shows each one in full before you can share it. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. This stops accidents, not a command built to get past it. So does a chat that got a command other than a few of `claude`'s own, one that went on outside the app, and one that was running when the background process was killed, because nobody noticed what those read. The mark belongs to one chat: if that chat writes web text to a file and another chat reads the file, the other chat is not marked. Text that looks like a password or key is refused, but no such check finds every secret.
+Main chats: a project can have a main chat, whose Claude can start other chats in the same folder and end them. It does so without asking you. What the other chats do is asked as usual, in each of them. A chat that was started this way gets the mode that you chose for the main chat, or the one that was chosen last for that chat if it is stricter, and cannot start chats itself. The same goes each time the main chat writes to it: if the main chat has the stricter mode, the other chat changes to it, until you choose again. It uses the model of the main chat. The last thing it says in each turn goes to its main chat, unless you were the one who stopped it.
+
+Messages between chats: every open chat of a project can list the others and write to them, also to those of your other projects, without asking you. So what one project knows can reach another, although their notes stay apart. Chats that you open with New chat take no part. Claude is told that such a message is not from you and approves nothing. The chat that receives it works on it in its own mode, so a chat in Plan can ask one in Accept edits to change something. Only a message from its own main chat makes a chat stricter. A message from a chat that has read the web or a connected tool is passed on, and marks the chat that receives it in the same way, so that its notes wait for you too. In the list, a title that such a chat wrote is left out for chats without the mark.
+
+At most 16 chats run in a folder, and after 50 messages sent by the chats of a folder they wait until you say something there. What waits is lost when the background process ends, but it is still in the chat that said it.
+
+Shared notes: Claude may save and read them without asking, through two tools that the app carries itself. Every other tool goes through `claude`'s usual questions. A note waits for you if its chat has read the web or a connected tool, or got a message from a chat that had. The window lists those, and shows each one in full before you can share it. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. This stops accidents, not a command built to get past it. So does a chat that got a command other than a few of `claude`'s own, one that went on outside the app, and one that was running when the background process was killed, because nobody noticed what those read. The mark belongs to one chat: if that chat writes web text to a file and another chat reads the file, the other chat is not marked. Text that looks like a password or key is refused, but no such check finds every secret.
 
 ## Checks
 
 ```
 cargo test
 proofs/tools.sh && proofs/check.sh      # Linux
-python3 proofs/mutants.py               # breaks the core 47 ways; every one must be caught
+python3 proofs/mutants.py               # breaks the core 60 ways; every one must be caught
 CLAUDE_BIN=/path/to/claude cargo test -p testkit -p proven-history --test real -- --ignored
 ```
 

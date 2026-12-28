@@ -241,12 +241,13 @@ def chats.step
     ok ({ «open» := p }, chats.Action.Nothing)
 
 /-- [proven_core::facts::Facts]
-    Source: 'crates/core/src/facts.rs', lines 5:0-13:1
+    Source: 'crates/core/src/facts.rs', lines 5:0-15:1
     Visibility: public -/
 structure facts.Facts where
   outside : pairs.Pairs
   waiting : pairs.Pairs
   shared : pairs.Pairs
+  team : pairs.Pairs
 
 /-- [proven_core::memory::ReadPermit]
     Source: 'crates/core/src/memory.rs', lines 26:0-28:1
@@ -255,7 +256,7 @@ structure memory.ReadPermit where
   owner : Std.U64
 
 /-- [proven_core::facts::Event]
-    Source: 'crates/core/src/facts.rs', lines 15:0-49:1
+    Source: 'crates/core/src/facts.rs', lines 17:0-61:1
     Visibility: public -/
 @[discriminant isize]
 inductive facts.Event where
@@ -266,21 +267,42 @@ inductive facts.Event where
 | Remove : Std.U64 → facts.Event
 | Replace : Std.U64 → Std.U64 → Std.U64 → facts.Event
 | Give : Std.U64 → memory.ReadPermit → facts.Event
+| Starts : Std.U64 → Std.U64 → facts.Event
+| Message : Std.U64 → Std.U64 → facts.Event
 
 /-- [proven_core::facts::GivePermit]
-    Source: 'crates/core/src/facts.rs', lines 52:0-54:1
+    Source: 'crates/core/src/facts.rs', lines 64:0-66:1
     Visibility: public -/
 structure facts.GivePermit where
   fact : Std.U64
 
 /-- [proven_core::facts::{proven_core::facts::GivePermit}::fact]:
-    Source: 'crates/core/src/facts.rs', lines 57:4-59:5
+    Source: 'crates/core/src/facts.rs', lines 69:4-71:5
     Visibility: public -/
 def facts.GivePermit.impl.fact (self : facts.GivePermit) : Result Std.U64 := do
   ok self.fact
 
+/-- [proven_core::facts::PassPermit]
+    Source: 'crates/core/src/facts.rs', lines 75:0-78:1
+    Visibility: public -/
+structure facts.PassPermit where
+  «from» : Std.U64
+  «to» : Std.U64
+
+/-- [proven_core::facts::{proven_core::facts::PassPermit}::from]:
+    Source: 'crates/core/src/facts.rs', lines 81:4-83:5
+    Visibility: public -/
+def facts.PassPermit.impl.from (self : facts.PassPermit) : Result Std.U64 := do
+  ok self.from
+
+/-- [proven_core::facts::{proven_core::facts::PassPermit}::to]:
+    Source: 'crates/core/src/facts.rs', lines 84:4-86:5
+    Visibility: public -/
+def facts.PassPermit.impl.to (self : facts.PassPermit) : Result Std.U64 := do
+  ok self.to
+
 /-- [proven_core::facts::Action]
-    Source: 'crates/core/src/facts.rs', lines 62:0-71:1
+    Source: 'crates/core/src/facts.rs', lines 89:0-101:1
     Visibility: public -/
 @[discriminant isize]
 inductive facts.Action where
@@ -289,17 +311,20 @@ inductive facts.Action where
 | Waits : facts.Action
 | Replaced : facts.Action
 | Give : facts.GivePermit → facts.Action
+| Joined : facts.Action
+| Pass : facts.PassPermit → facts.Action
 | Refuse : facts.Action
 
 /-- [proven_core::facts::new]:
-    Source: 'crates/core/src/facts.rs', lines 73:0-75:1
+    Source: 'crates/core/src/facts.rs', lines 103:0-105:1
     Visibility: public -/
 def facts.new : Result facts.Facts := do
   ok
     {
       outside := pairs.Pairs.Nil,
       waiting := pairs.Pairs.Nil,
-      shared := pairs.Pairs.Nil
+      shared := pairs.Pairs.Nil,
+      team := pairs.Pairs.Nil
     }
 
 /-- [proven_core::memory::{proven_core::memory::ReadPermit}::owner]:
@@ -310,7 +335,7 @@ def memory.ReadPermit.impl.owner
   ok self.owner
 
 /-- [proven_core::facts::step]:
-    Source: 'crates/core/src/facts.rs', lines 77:0-125:1
+    Source: 'crates/core/src/facts.rs', lines 107:0-175:1
     Visibility: public -/
 def facts.step
   (f : facts.Facts) (e : facts.Event) :
@@ -367,6 +392,34 @@ def facts.step
     let b ← pairs.has f.shared fact i
     if b
     then ok (f, facts.Action.Give { fact })
+    else ok (f, facts.Action.Refuse)
+  | facts.Event.Starts main chat =>
+    if main = chat
+    then ok (f, facts.Action.Refuse)
+    else
+      let b ← pairs.has_first f.team main
+      if b
+      then ok (f, facts.Action.Refuse)
+      else
+        let b1 ← pairs.has_first f.team chat
+        if b1
+        then ok (f, facts.Action.Refuse)
+        else
+          let p ← pairs.add f.team chat main
+          ok ({ f with team := p }, facts.Action.Joined)
+  | facts.Event.Message «from» «to» =>
+    if «from» != «to»
+    then
+      let b ← pairs.has_first f.outside «from»
+      if b
+      then
+        let b1 ← pairs.has_first f.outside «to»
+        if b1
+        then ok (f, facts.Action.Pass { «from», «to» })
+        else
+          let outside ← pairs.add f.outside «to» 0#u64
+          ok ({ f with outside }, facts.Action.Pass { «from», «to» })
+      else ok (f, facts.Action.Pass { «from», «to» })
     else ok (f, facts.Action.Refuse)
 
 /-- [proven_core::history::History]
@@ -612,39 +665,59 @@ structure modes.Modes where
   change : Std.U64
   waiting : Bool
 
+/-- [proven_core::modes::SharePermit]
+    Source: 'crates/core/src/modes.rs', lines 46:0-48:1
+    Visibility: public -/
+structure modes.SharePermit where
+  mode : modes.Mode
+
 /-- [proven_core::modes::Event]
-    Source: 'crates/core/src/modes.rs', lines 21:0-28:1
+    Source: 'crates/core/src/modes.rs', lines 21:0-32:1
     Visibility: public -/
 @[discriminant isize]
 inductive modes.Event where
 | UserChose : modes.Mode → Std.U64 → modes.Event
 | Answered : Std.U64 → modes.Event
+| StartsChat : modes.Event
+| StartedBy :
+  modes.SharePermit →
+  Option modes.Mode →
+  Std.U64 →
+  modes.Event
 | Reported : Option modes.Mode → modes.Event
 
 /-- [proven_core::modes::ModePermit]
-    Source: 'crates/core/src/modes.rs', lines 31:0-33:1
+    Source: 'crates/core/src/modes.rs', lines 35:0-37:1
     Visibility: public -/
 structure modes.ModePermit where
   mode : modes.Mode
 
 /-- [proven_core::modes::{proven_core::modes::ModePermit}::mode]:
-    Source: 'crates/core/src/modes.rs', lines 36:4-38:5
+    Source: 'crates/core/src/modes.rs', lines 40:4-42:5
     Visibility: public -/
 def modes.ModePermit.impl.mode
   (self : modes.ModePermit) : Result modes.Mode := do
   ok self.mode
 
+/-- [proven_core::modes::{proven_core::modes::SharePermit}::mode]:
+    Source: 'crates/core/src/modes.rs', lines 51:4-53:5
+    Visibility: public -/
+def modes.SharePermit.impl.mode
+  (self : modes.SharePermit) : Result modes.Mode := do
+  ok self.mode
+
 /-- [proven_core::modes::Action]
-    Source: 'crates/core/src/modes.rs', lines 41:0-46:1
+    Source: 'crates/core/src/modes.rs', lines 56:0-62:1
     Visibility: public -/
 @[discriminant isize]
 inductive modes.Action where
 | Nothing : modes.Action
 | Use : modes.ModePermit → modes.Action
+| Share : modes.SharePermit → modes.Action
 | End : modes.Action
 
 /-- [proven_core::modes::within]:
-    Source: 'crates/core/src/modes.rs', lines 49:0-61:1 -/
+    Source: 'crates/core/src/modes.rs', lines 65:0-77:1 -/
 def modes.within (mode : modes.Mode) (most : modes.Mode) : Result Bool := do
   match mode with
   | modes.Mode.Plan => ok true
@@ -659,14 +732,22 @@ def modes.within (mode : modes.Mode) (most : modes.Mode) : Result Bool := do
     | modes.Mode.Ask => ok false
     | modes.Mode.Edits => ok true
 
+/-- [proven_core::modes::stricter]:
+    Source: 'crates/core/src/modes.rs', lines 80:0-86:1 -/
+def modes.stricter (a : modes.Mode) (b : modes.Mode) : Result modes.Mode := do
+  let b1 ← modes.within a b
+  if b1
+  then ok a
+  else ok b
+
 /-- [proven_core::modes::new]:
-    Source: 'crates/core/src/modes.rs', lines 63:0-65:1
+    Source: 'crates/core/src/modes.rs', lines 88:0-90:1
     Visibility: public -/
 def modes.new : Result modes.Modes := do
   ok { chosen := modes.Mode.Plan, change := 0#u64, waiting := false }
 
 /-- [proven_core::modes::step]:
-    Source: 'crates/core/src/modes.rs', lines 67:0-86:1
+    Source: 'crates/core/src/modes.rs', lines 92:0-119:1
     Visibility: public -/
 def modes.step
   (m : modes.Modes) (e : modes.Event) :
@@ -680,6 +761,16 @@ def modes.step
     then
       ok ({ m with waiting := (answered != m.change) }, modes.Action.Nothing)
     else ok (m, modes.Action.Nothing)
+  | modes.Event.StartsChat => ok (m, modes.Action.Share { mode := m.chosen })
+  | modes.Event.StartedBy permit last change =>
+    match last with
+    | none =>
+      ok ({ chosen := permit.mode, change, waiting := true }, modes.Action.Use
+        { mode := permit.mode })
+    | some last1 =>
+      let mode ← modes.stricter permit.mode last1
+      ok ({ chosen := mode, change, waiting := true }, modes.Action.Use
+        { mode })
   | modes.Event.Reported mode =>
     let good ←
       match mode with

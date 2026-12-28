@@ -2,7 +2,7 @@
 //! Lean proves the rules about the source. This would catch a compiler or translation mistake.
 //! Each expected answer is worked out from the whole history, not from the core's own state.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use proven_core::{approval, chats, facts, history, memory, project};
+use proven_core::{approval, chats, facts, history, memory, modes, project};
 
 struct Rng(u64);
 impl Rng {
@@ -148,15 +148,17 @@ fn facts_reach_chats() {
         Waits(u64),
         InUse(u64),
     }
-    let (mut given, mut replaced) = (0, 0);
+    let (mut given, mut replaced, mut passed) = (0, 0, 0);
     sequences(|r| {
         let mut s = facts::new();
         let mut outside = std::collections::HashSet::new();
+        // (chat, main chat)
+        let mut team: Vec<(u64, u64)> = vec![];
         // One state for each number is enough, because saving a number again ends its earlier use.
         let mut now = std::collections::HashMap::new();
         for _ in 0..40 {
             let (kind, chat, fact, other, project) =
-                (r.below(12), r.below(3), r.below(3), r.below(3), r.below(2));
+                (r.below(17), r.below(3), r.below(3), r.below(3), r.below(2));
             let in_use = |f| now.get(&f) == Some(&Now::InUse(project));
             let (e, want) = match kind {
                 0 => (E::ReadOutside { chat }, 0),
@@ -171,6 +173,11 @@ fn facts_reach_chats() {
                     let ok = fact != other && in_use(fact) && in_use(other);
                     (E::Replace { old: fact, new: other, project }, if ok { 3 } else { 5 })
                 }
+                10 => {
+                    let ok = chat != other && !team.iter().any(|t| t.0 == chat || t.0 == other);
+                    (E::Starts { main: chat, chat: other }, if ok { 6 } else { 5 })
+                }
+                11..=14 => (E::Message { from: chat, to: other }, if chat == other { 5 } else { 7 }),
                 _ => {
                     let read = memory::Event::Read { reader: project, owner: project };
                     let (_, memory::Action::Read(permit)) = memory::step(memory::new(), read) else {
@@ -191,9 +198,16 @@ fn facts_reach_chats() {
                     4
                 }
                 Action::Refuse => 5,
+                Action::Joined => 6,
+                Action::Pass(p) => {
+                    assert_eq!((p.from(), p.to()), (chat, other));
+                    7
+                }
             };
             assert_eq!(got, want);
             match (kind, want) {
+                (_, 6) => team.push((other, chat)),
+                (_, 7) if outside.contains(&chat) => drop(outside.insert(other)),
                 (0, _) => drop(outside.insert(chat)),
                 (_, 1) => drop(now.insert(fact, Now::InUse(project))),
                 (_, 2) => drop(now.insert(fact, Now::Waits(project))),
@@ -202,9 +216,10 @@ fn facts_reach_chats() {
             }
             given += u32::from(want == 4);
             replaced += u32::from(want == 3);
+            passed += u32::from(want == 7);
         }
     });
-    assert!(given > 10_000 && replaced > 1_000, "the test must reach these decisions");
+    assert!(given > 10_000 && replaced > 1_000 && passed > 10_000, "the test must reach these decisions");
 }
 
 #[test]
@@ -255,4 +270,21 @@ fn saving_and_deleting() {
         }
     });
     assert!(permits.iter().all(|n| *n > 10_000), "the test must reach both permits");
+}
+
+#[test]
+fn a_started_chat_does_no_more_than_the_person_chose() {
+    use modes::{new, step, Action, Event as E, Mode};
+    // From the least to the most.
+    let all = [Mode::Plan, Mode::Ask, Mode::Edits];
+    for (most, main) in all.into_iter().enumerate() {
+        for last in [None, Some(0), Some(1), Some(2)] {
+            let (m, _) = step(new(), E::UserChose { mode: main, change: 1 });
+            let (_, Action::Share(permit)) = step(m, E::StartsChat) else { panic!("nothing shared") };
+            let (_, action) =
+                step(new(), E::StartedBy { permit, last: last.map(|n: usize| all[n]), change: 0 });
+            let Action::Use(permit) = action else { panic!("no mode") };
+            assert_eq!(permit.mode(), all[last.map_or(most, |n| n.min(most))]);
+        }
+    }
 }

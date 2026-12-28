@@ -5,8 +5,9 @@ use crate::process::Family;
 use crate::protocol::{self, Incoming, Limit};
 use crate::text::{exact, line, reveal, short};
 use proven_core::approval::{self, Action, Approval, Event, Gate};
-use proven_core::modes::{self, Mode, ModePermit, Modes};
-use proven_core::project::StartPermit;
+use proven_core::facts::PassPermit;
+use proven_core::modes::{self, Mode, ModePermit, Modes, SharePermit};
+use proven_core::project::{MessagePermit, StartPermit};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -39,13 +40,47 @@ pub struct Options {
     /// A session ID to continue.
     pub resume: Option<String>,
     pub extra: Vec<String>,
-    /// How much `claude` may do without asking, as the person chose.
-    pub mode: Mode,
+    /// How much `claude` may do without asking.
+    pub mode: First,
     /// A small file that is written when it is needed, for the same reason as the one in `Tools`. It must be
     /// in a private folder.
     pub settings: PathBuf,
     /// Tools of this app's own. `claude` may use them without asking.
     pub tools: Option<Arc<Tools>>,
+}
+
+/// The mode that a session starts in. `None` from the two functions that make it means that the core made
+/// no decision, so nothing may start.
+pub struct First {
+    modes: Modes,
+    permit: ModePermit,
+}
+
+impl First {
+    /// The person chose it.
+    pub fn chosen(mode: Mode) -> Option<Self> {
+        Self::new(modes::Event::UserChose { mode, change: 0 })
+    }
+
+    /// Another chat starts this one, which gets the same as that chat, or what the person chose last for
+    /// this one if that is less.
+    pub fn shared(permit: SharePermit, last: Option<Mode>) -> Option<Self> {
+        Self::new(modes::Event::StartedBy { permit, last, change: 0 })
+    }
+
+    fn new(event: modes::Event) -> Option<Self> {
+        let (modes, action) = modes::step(modes::new(), event);
+        // It never runs in another one, so everything it says counts.
+        let (modes, _) = modes::step(modes, modes::Event::Answered { change: 0 });
+        match action {
+            modes::Action::Use(permit) => Some(Self { modes, permit }),
+            _ => None,
+        }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.permit.mode()
+    }
 }
 
 pub struct Tool {
@@ -189,6 +224,10 @@ pub enum Update {
     },
 }
 
+/// The program has ended or is closing.
+#[derive(Debug)]
+pub struct Late;
+
 struct Card {
     id: u64,
     request: String,
@@ -261,17 +300,6 @@ fn plan_details(input: &Map<String, Value>) -> String {
     [plan, rest].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
-/// The mode to start `claude` in.
-fn first_mode(mode: Mode) -> (Modes, Option<ModePermit>) {
-    let (modes, action) = modes::step(modes::new(), modes::Event::UserChose { mode, change: 0 });
-    // It never runs in another one, so everything it says counts.
-    let (modes, _) = modes::step(modes, modes::Event::Answered { change: 0 });
-    match action {
-        modes::Action::Use(permit) => (modes, Some(permit)),
-        _ => (modes, None),
-    }
-}
-
 impl State {
     fn decide(&mut self, e: Event) -> Action {
         let Some(gate) = self.gate.take() else { return Action::Nothing };
@@ -294,6 +322,27 @@ impl State {
         match self.decide_mode(modes::Event::UserChose { mode, change }) {
             modes::Action::Use(permit) => self.send(&protocol::set_mode(permit, &format!("{MODE}{change}"))),
             _ => false,
+        }
+    }
+
+    /// A chat that may do this much writes to this one, which may then do no more than that.
+    fn follow(&mut self, permit: SharePermit) -> Result<Option<Mode>, Late> {
+        let modes::Action::Share(own) = self.decide_mode(modes::Event::StartsChat) else { return Err(Late) };
+        let now = own.mode();
+        // It can be in a stricter mode than the chosen one by its own doing, such as to write a plan. So
+        // nothing is sent unless less is allowed from now on.
+        if First::shared(own, Some(permit.mode())).is_some_and(|f| f.mode() == now) {
+            return Ok(None);
+        }
+        self.changes += 1;
+        let change = self.changes;
+        match self.decide_mode(modes::Event::StartedBy { permit, last: Some(now), change }) {
+            modes::Action::Use(permit) => {
+                let mode = permit.mode();
+                let sent = self.send(&protocol::set_mode(permit, &format!("{MODE}{change}")));
+                sent.then_some(Some(mode)).ok_or(Late)
+            }
+            _ => Err(Late),
         }
     }
 
@@ -546,7 +595,7 @@ impl Shared {
 impl Session {
     /// Start `claude`. The permit comes from the proven core, so this cannot be called for a folder
     /// the person has not trusted, or past the thread limit.
-    pub fn start(_permit: StartPermit, o: &Options, updates: Sender<Update>) -> io::Result<Self> {
+    pub fn start(_permit: StartPermit, o: Options, updates: Sender<Update>) -> io::Result<Self> {
         let mut cmd = Command::new(&o.program);
         cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
         cmd.args(["--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"]);
@@ -562,9 +611,9 @@ impl Session {
         let mut settings = std::ffi::OsString::from("--settings=");
         settings.push(&o.settings);
         cmd.arg(settings);
-        let (modes, permit) = first_mode(o.mode);
+        let First { modes, permit } = o.mode;
         // The folder's own settings can name a mode too. This wins over them.
-        cmd.arg(protocol::mode_argument(permit.ok_or_else(|| io::Error::other("no mode was chosen"))?));
+        cmd.arg(protocol::mode_argument(permit));
         cmd.args(&o.extra).current_dir(&o.folder);
         let path = locate::safe_path(&o.path);
         cmd.env("PATH", path.ok_or_else(|| io::Error::other("no safe folder on the search path (PATH)"))?);
@@ -674,6 +723,28 @@ impl Session {
         let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
         let id = protocol::message_id(time, COUNT.fetch_add(1, Ordering::Relaxed));
         lock(&self.shared.state).send(&protocol::user(&id, before, text))
+    }
+
+    /// Gives `claude` something that another chat wrote. The first permit is one of the few that a project has
+    /// until the person says something, and the second says that these two chats may do this. `about` comes
+    /// after the text and is always one of this app's own sentences, because `claude` carries out commands and
+    /// opens files that the last part of a message names.
+    pub fn pass_on(&self, _one: MessagePermit, _pass: PassPermit, text: &str, about: &'static str) -> bool {
+        self.say_after(Some(text), about)
+    }
+
+    /// Lets this chat start another one or write to it, which may do as much without asking as this one.
+    pub fn share_mode(&self) -> Option<SharePermit> {
+        match lock(&self.shared.state).decide_mode(modes::Event::StartsChat) {
+            modes::Action::Share(permit) => Some(permit),
+            _ => None,
+        }
+    }
+
+    /// Before a message from another chat, which gave `permit`: from here on this one does no more without
+    /// asking than that one. Returns the new mode if it had to change.
+    pub fn follow(&self, permit: SharePermit) -> Result<Option<Mode>, Late> {
+        lock(&self.shared.state).follow(permit)
     }
 
     /// Answers `Update::Asked`. Returns false if `claude` no longer waits for it.

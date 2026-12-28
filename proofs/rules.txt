@@ -13,6 +13,8 @@ facts.saved_iff
 facts.approved_iff
 facts.replaced_iff
 facts.outside_needs_person
+facts.joined_iff
+facts.passed_iff
 chats.never_fails
 chats.opened_iff
 history.never_fails
@@ -23,3 +25,4 @@ history.stays_deleted
 modes.never_fails
 modes.used_iff
 modes.ended_iff
+modes.shared_iff

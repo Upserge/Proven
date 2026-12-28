@@ -67,7 +67,7 @@ pub enum Item {
     Earlier(u64),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Chat {
     /// The window's own number, which stays the same when the chat is continued.
     pub id: u64,
@@ -606,6 +606,30 @@ impl Model {
             Some(id) => self.select(id, now),
             None => self.problem = Some("This chat is not in the list. It may have been deleted.".into()),
         }
+    }
+
+    /// A model with only this chat, for a window of its own. It knows what this one knows, as if its connection
+    /// had been lost and came back. What is not sent yet stays here.
+    pub fn alone(&self, id: u64, now: Instant) -> Option<Self> {
+        let here = self.chats.iter().find(|c| c.id == id && c.saved.is_some() && !c.doomed)?;
+        let mut c = here.clone();
+        c.mode = c.mode.filter(|_| c.thread.is_some()).or(Some(self.mode_of(here)));
+        (c.look, c.first, c.going) = (None, None, None);
+        (c.starting, c.restarting, c.picked_mode) = (false, false, false);
+        (c.since, c.seen) = (now, now);
+        c.sent();
+        if c.loaded == Loaded::Soon {
+            c.loaded = Loaded::No;
+        }
+        Some(Self {
+            chats: vec![c],
+            selected: Some(id),
+            limits: self.limits.clone(),
+            process: self.process,
+            last: self.last,
+            next: self.next,
+            ..Self::default()
+        })
     }
 
     /// Adds a saved chat, below those that are here. Returns the window's number for it.

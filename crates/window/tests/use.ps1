@@ -173,6 +173,20 @@ try {
   Keys '^o'; Start-Sleep 1; Shot '22-answers'
   Keys '^o'
 
+  # A window of its own, with only that chat. The other one stays.
+  Click 'Chat: *'; Click 'Open in new window'
+  foreach ($i in 1..60) { $own = [W]::FindWindow([NullString]::Value, 'A better name'); if ($own -ne 0) { break }; Start-Sleep -Milliseconds 250 }
+  if ($own -eq 0) { throw 'The chat has no window of its own' }
+  $main = $root
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($own)
+  Find 'Message' | Out-Null; Start-Sleep 1; Shot '26-own-window'
+  if (Everything | Where-Object { $_.Current.Name -eq 'New chat' }) { throw 'Its own window has the list of chats' }
+  $root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+  Start-Sleep 1
+  $root = $main; [W]::SetForegroundWindow($h) | Out-Null
+  if ([W]::FindWindow([NullString]::Value, 'A better name') -ne 0) { throw 'Its own window is still open' }
+  if ($p.HasExited) { throw 'The main window closed too' }
+
   # A section of its own, and out of it. Archived and back.
   Click 'Chat: *'; Click 'Move to section'; Keys 'Work{ENTER}'
   Find 'Section: Work' | Out-Null; Shot '23-section'

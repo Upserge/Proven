@@ -27,8 +27,8 @@ export struct Entry {
 }
 
 export component Main inherits Window {
-    title: "Proven";
-    preferred-width: 1100px;
+    title: solo && window-title != "" ? window-title : "Proven";
+    preferred-width: solo ? 760px : 1100px;
     preferred-height: 760px;
     min-width: 640px;
     min-height: 480px;
@@ -36,6 +36,12 @@ export component Main inherits Window {
     default-font-family: "Segoe UI";
     default-font-size: Look.main;
 
+    // The window is for one chat, whose title it has. The list of chats is in the main window.
+    in property <bool> solo;
+    in property <string> window-title;
+    callback open-window(string);
+    // Which key was held when a chat in the list was pressed.
+    property <bool> held-control;
     in property <[Entry]> chats;
     in property <[Row]> rows;
     in property <string> heading;
@@ -135,6 +141,7 @@ export component Main inherits Window {
     callback set-quiet(bool);
     callback set-view(int);
     in property <bool> narrow;
+    property <bool> bare: narrow || solo;
     in property <int> appearance <=> Look.wanted;
     in property <int> theme <=> Look.theme;
 
@@ -320,6 +327,8 @@ export component Main inherits Window {
             root.set-by-folder(false);
         } else if (c == "pin") {
             root.pin(menu-chat, !menu-pinned);
+        } else if (c == "window") {
+            root.open-window(menu-chat);
         } else if (from-menu == "move") {
             root.put(menu-chat, c);
         } else if (from-menu == "section") {
@@ -369,6 +378,8 @@ export component Main inherits Window {
                 return reject;
             }
             if (!e.modifiers.control || e.modifiers.alt || e.repeat) { return reject; }
+            // These are about the list of chats, or about all windows.
+            if (solo && (e.text == "n" || e.text == "k" || e.text == "/" || e.text == "," || e.text == Key.Tab || e.text == Key.Backtab)) { return accept; }
             if (e.text == "n") { begin(false); return accept; }
             if (e.text == "k") { if (searching) { close-search(); } else { open-search(); } return accept; }
             if (e.text == "/") { if (page == "shortcuts") { close-page(); } else if (!searching) { open-page("shortcuts"); } return accept; }
@@ -387,7 +398,7 @@ export component Main inherits Window {
             y: 0;
             width: root.width;
             height: root.height;
-            if !narrow: Rectangle {
+            if !bare: Rectangle {
                 width: 264px;
                 background: Look.side;
                 VerticalLayout {
@@ -415,9 +426,13 @@ export component Main inherits Window {
                                 accessible-label: c.title + ", " + c.folder + (c.nested ? ", started by Claude" : "") + (c.status == "" ? "" : ", " + c.status);
                                 accessible-checkable: picking;
                                 accessible-checked: c.picked;
-                                accessible-action-default => { press(); }
+                                accessible-action-default => { held-control = false; press(); }
                             }
-                            function press() { if (picking) { root.toggle-pick(c.id); } else { open-chat(c.id); } }
+                            function press() {
+                                if (picking) { root.toggle-pick(c.id); }
+                                else if (held-control && c.saved) { root.open-window(c.id); }
+                                else { open-chat(c.id); }
+                            }
                             function offer-section(x: length, y: length) {
                                 menu-section = c.title;
                                 open-menu("section", x, y, false);
@@ -427,12 +442,13 @@ export component Main inherits Window {
                                 menu-saved = c.saved;
                                 menu-pinned = c.pinned;
                                 menu-archived = c.archived;
-                                open-menu("chat", x, y, y > root.height - 200px);
+                                open-menu("chat", x, y, y > root.height - 260px);
                             }
                             t := TouchArea {
                                 enabled: !c.heading || c.own;
                                 clicked => { if (!c.heading) { press(); } }
                                 pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down) { held-control = e.modifiers.control; }
                                     if (picking || e.button != PointerEventButton.right || e.kind != PointerEventKind.up) { return; }
                                     if (c.heading) {
                                         offer-section(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
@@ -520,11 +536,11 @@ export component Main inherits Window {
                     padding: 8px;
                     height: 46px;
                     spacing: 8px;
-                    if narrow: IconPress { name: "Show sidebar"; draws: Drawn.side; clicked => { root.set-narrow(false); if (!renaming && !note-writing) { to-box(); } } }
-                    if narrow: IconPress { name: "New chat"; draws: Drawn.plus; clicked => { begin(false); } }
-                    if narrow: IconPress { name: "New project"; draws: Drawn.project; clicked => { begin(true); } }
-                    if narrow && active && !stopped: LinePress { height: 30px; max-width: self.preferred-width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
-                    if narrow && all-notes-waiting > 0 && !noting: LinePress {
+                    if narrow && !solo: IconPress { name: "Show sidebar"; draws: Drawn.side; clicked => { root.set-narrow(false); if (!renaming && !note-writing) { to-box(); } } }
+                    if narrow && !solo: IconPress { name: "New chat"; draws: Drawn.plus; clicked => { begin(false); } }
+                    if narrow && !solo: IconPress { name: "New project"; draws: Drawn.project; clicked => { begin(true); } }
+                    if narrow && !solo && active && !stopped: LinePress { height: 30px; max-width: self.preferred-width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
+                    if narrow && !solo && all-notes-waiting > 0 && !noting: LinePress {
                         height: 30px;
                         max-width: self.preferred-width;
                         draws: Drawn.note;
@@ -560,7 +576,7 @@ export component Main inherits Window {
                             open-menu("chat", self.absolute-position.x, self.absolute-position.y + 34px, false);
                         }
                     }
-                    if main-chat != "" && !asking && !covered: LinePress {
+                    if main-chat != "" && !solo && !asking && !covered: LinePress {
                         height: 30px;
                         max-width: min(self.preferred-width, 240px);
                         draws: Drawn.project;
@@ -680,6 +696,7 @@ export component Main inherits Window {
                                         { does: "New chat", keys: "Ctrl+N" },
                                         { does: "Search chats", keys: "Ctrl+K" },
                                         { does: "Next or previous chat", keys: "Ctrl+Tab, Ctrl+Shift+Tab" },
+                                        { does: "Open a chat in a new window", keys: "Ctrl+click" },
                                         { does: "Send", keys: "Enter" },
                                         { does: "New line", keys: "Shift+Enter" },
                                         { does: "Stop Claude's reply", keys: "Esc" },
@@ -1072,7 +1089,14 @@ export component Main inherits Window {
                                 { id: "by-folder", text: "Group by folder", on: by-folder },
                                 { id: "archived", text: "Show archived chats", on: show-archived },
                                 { id: "some", text: "Select chats" },
+                            ] : solo ? [
+                                { id: "pin", text: menu-pinned ? "Unpin" : "Pin" },
+                                { id: "rename", text: "Rename", off: !connected },
+                                { id: "archive", text: "Archive", off: !connected || !can-delete },
+                                { id: "notes", text: "Shared notes", off: !connected },
+                                { id: "delete", text: "Delete", off: !connected || !can-delete },
                             ] : [
+                                { id: "window", text: "Open in new window", off: !menu-saved },
                                 { id: "pin", text: menu-pinned ? "Unpin" : "Pin", off: !menu-saved },
                                 { id: "rename", text: "Rename", off: !menu-saved || !connected },
                                 { id: "move", text: "Move to section", off: !menu-saved },
@@ -1201,7 +1225,7 @@ export component Main inherits Window {
     // What comes above the page moves it down. What is pressed there has to stand still a moment first.
     property <string> above: (stopped ? "stopped" : "") + problem + link;
     changed above => { root.uncovered(); }
-    property <length> side: narrow ? 0px : 264px;
+    property <length> side: bare ? 0px : 264px;
     property <length> wide: min(740px, root.width - side - 40px);
     property <bool> talking: !covered && !choosing && !asking;
 }

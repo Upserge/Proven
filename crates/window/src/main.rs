@@ -15,7 +15,9 @@ use proven_window::notes::Notes;
 use proven_window::prefs::{Appearance, Prefs, Theme, View};
 use proven_window::usage;
 use slint::winit_030::{winit, winit::event::WindowEvent, EventResult, WinitWindowAccessor};
-use slint::{ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -89,7 +91,13 @@ struct Names {
 }
 
 struct App {
+    /// Tells the open windows apart.
+    id: u64,
     window: slint::Weak<Main>,
+    /// The number in the history of the one chat that this window is for. The main window has all chats.
+    only: Option<u64>,
+    /// The person closed it, and something they confirmed is still carried out.
+    closed: Cell<bool>,
     model: RefCell<Model>,
     prefs: RefCell<Prefs>,
     sender: RefCell<Option<Sender>>,
@@ -124,12 +132,43 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    open_window(Model::default(), None)?;
+    // It ends when the last window is closed.
+    let done = slint::run_event_loop().map_err(|e| e.to_string());
+    for (_, app) in OPEN.take() {
+        app.finish();
+        app.sender.take(); // Says goodbye. Threads carry on.
+    }
+    done
+}
+
+thread_local! {
+    /// The open windows, for the thread that draws.
+    static OPEN: RefCell<Vec<(Main, Rc<App>)>> = const { RefCell::new(vec![]) };
+    static LAST: Cell<u64> = const { Cell::new(0) };
+}
+
+fn windows() -> Vec<Rc<App>> {
+    OPEN.with_borrow(|all| all.iter().map(|(_, app)| Rc::clone(app)).collect())
+}
+
+fn window(id: u64) -> Option<Rc<App>> {
+    windows().into_iter().find(|a| a.id == id)
+}
+
+/// Opens the main window, or one for the only chat in `model`. Each has its own connection.
+fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     let window = Main::new().map_err(|e| format!("The window could not be opened: {e}"))?;
     let (news, incoming) = channel();
     let told = Arc::new(AtomicBool::new(false));
+    let id = LAST.get() + 1;
+    LAST.set(id);
     let app = Rc::new(App {
+        id,
         window: window.as_weak(),
-        model: RefCell::default(),
+        only,
+        closed: Cell::default(),
+        model: RefCell::new(model),
         prefs: RefCell::new(
             proven_link::home().map(|h| Prefs::load(&h).unwrap_or_default()).unwrap_or_default(),
         ),
@@ -149,38 +188,37 @@ fn run() -> Result<(), String> {
         follow: Cell::new(true),
         drawn: Cell::new(Instant::now()),
     });
+    window.set_solo(only.is_some());
     window.set_rows(ModelRc::from(app.rows.clone()));
     if !cfg!(windows) {
         window.global::<ui::Look>().set_mono("DejaVu Sans Mono".into());
     }
     app.model.borrow_mut().modes = app.prefs.borrow().modes.clone();
-    app.model.borrow_mut().new_chat(Instant::now());
+    if only.is_none() {
+        app.model.borrow_mut().new_chat(Instant::now());
+    }
     connect_presses(&window, &app);
     app.refresh();
-    window.invoke_focus_box();
-
-    HERE.with(|h| *h.borrow_mut() = Some(Rc::clone(&app)));
     let tell = move |n: News| {
         if news.send(n).is_err() {
             return false;
         }
-        told.swap(true, Ordering::AcqRel)
-            || slint::invoke_from_event_loop(|| HERE.with(|h| h.borrow().iter().for_each(App::hear))).is_ok()
+        told.swap(true, Ordering::AcqRel) || slint::invoke_from_event_loop(move || window_hears(id)).is_ok()
     };
     std::thread::Builder::new()
         .name("link".into())
         .spawn(move || listen(&tell))
         .map_err(|e| e.to_string())?;
-    let done = window.run().map_err(|e| e.to_string());
-    HERE.with(|h| h.borrow_mut().take());
-    app.finish();
-    app.sender.take(); // Says goodbye. Threads carry on.
-    done
+    window.show().map_err(|e| e.to_string())?;
+    window.invoke_focus_box();
+    OPEN.with_borrow_mut(|all| all.push((window, app)));
+    Ok(())
 }
 
-thread_local! {
-    /// The app, for the thread that draws.
-    static HERE: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+fn window_hears(id: u64) {
+    if let Some(app) = window(id) {
+        app.hear();
+    }
 }
 
 /// Keeps a connection to the background process, for as long as anyone wants to hear about it.
@@ -246,6 +284,19 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
             app.refresh();
         }
     }
+    let a = Rc::downgrade(app);
+    w.window().on_close_requested(move || {
+        if let Some(a) = a.upgrade() {
+            a.close();
+        }
+        CloseRequestResponse::HideWindow
+    });
+    let a = Rc::clone(app);
+    w.on_open_window(move |id| {
+        if let Ok(id) = id.parse() {
+            a.open_own(id);
+        }
+    });
     w.on_new_chat(on(app, |m| m.new_chat(Instant::now())));
     w.on_new_project(on(app, |m| m.new_project(Instant::now())));
     w.on_interrupt(on(app, Model::interrupt));
@@ -484,10 +535,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_open_tool(move |i| {
         let item = a.model.borrow().chat().and_then(|c| c.items.get(i as usize).cloned());
         if let Some(Item::Began { chat, .. }) = item {
-            if let Some(w) = a.window.upgrade() {
-                w.invoke_show_chat(format!("saved/{chat}").into());
-            }
-            return;
+            return a.go_to(chat);
         }
         let file = match item {
             Some(Item::Tool { change: Some(change), .. }) => Some(change.file),
@@ -639,10 +687,11 @@ impl App {
         let old = n.since.is_none_or(|t| t.elapsed() > Duration::from_secs(10));
         if !n.looking && (!known || old) {
             n.looking = true;
+            let id = self.id;
             std::thread::spawn(move || {
                 let all = files::names(Path::new(&folder));
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(app) = HERE.with(|h| h.borrow().clone()) else { return };
+                    let Some(app) = window(id) else { return };
                     {
                         let mut n = app.names.borrow_mut();
                         (n.folder, n.all, n.since, n.looking) = (folder, all, Some(Instant::now()), false);
@@ -723,7 +772,15 @@ impl App {
     fn prefer(self: &Rc<Self>, f: impl Fn(&mut Prefs)) {
         let home = proven_link::home().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound));
         match home.and_then(|h| Prefs::change(&h, &f)) {
-            Ok(p) => *self.prefs.borrow_mut() = p,
+            Ok(p) => {
+                // The other windows look the same.
+                for a in windows().into_iter().filter(|a| a.id != self.id && !a.closed.get()) {
+                    a.model.borrow_mut().modes.clone_from(&p.modes);
+                    a.prefs.borrow_mut().clone_from(&p);
+                    a.refresh();
+                }
+                *self.prefs.borrow_mut() = p;
+            }
             Err(e) => {
                 f(&mut self.prefs.borrow_mut());
                 self.model.borrow_mut().problem =
@@ -733,12 +790,85 @@ impl App {
         self.refresh();
     }
 
-    /// The window is gone. What the person confirmed is still carried out.
-    fn finish(&self) {
-        // Pictures that were pasted and never sent.
+    /// Opens this chat in a window of its own, or brings that window to the front.
+    fn open_own(self: &Rc<Self>, id: u64) {
+        let saved = self.model.borrow().chats.iter().find(|c| c.id == id).and_then(|c| c.saved);
+        let Some(saved) = saved else { return };
+        if let Some(a) = windows().into_iter().find(|a| a.only == Some(saved) && !a.closed.get()) {
+            return a.to_front();
+        }
+        let Some(model) = self.model.borrow().alone(id, Instant::now()) else { return };
+        if let Err(e) = open_window(model, Some(saved)) {
+            self.model.borrow_mut().problem = Some(e);
+            self.refresh();
+        }
+    }
+
+    /// Shows a saved chat: in this window if it has all chats, or else where that can be.
+    fn go_to(self: &Rc<Self>, saved: u64) {
+        let all = windows();
+        let mut open = all.iter().filter(|a| !a.closed.get());
+        let to = if self.only.is_none() { Some(self) } else { open.clone().find(|a| a.only.is_none()) };
+        if let Some(a) = to {
+            if a.id != self.id {
+                a.to_front();
+            }
+            if let Some(w) = a.window.upgrade() {
+                w.invoke_show_chat(format!("saved/{saved}").into());
+            }
+        } else if let Some(a) = open.find(|a| a.only == Some(saved)) {
+            a.to_front();
+        } else {
+            let id = self.model.borrow().chats.iter().find(|c| c.saved == Some(saved)).map(|c| c.id);
+            id.into_iter().for_each(|id| self.open_own(id));
+        }
+    }
+
+    fn to_front(&self) {
+        let Some(w) = self.window.upgrade() else { return };
+        w.window().with_winit_window(|w| {
+            w.set_minimized(false);
+            w.focus_window();
+        });
+    }
+
+    fn has_focus(&self) -> bool {
+        self.window.upgrade().and_then(|w| w.window().with_winit_window(|w| w.has_focus())) == Some(true)
+    }
+
+    /// The person closed the window. Others may still be open.
+    fn close(&self) {
+        self.closed.set(true);
+        self.forget_unsent();
+        self.model.borrow_mut().start_nothing();
+        self.post();
+        let id = self.id;
+        // Not while the window itself is telling about it.
+        Timer::single_shot(Duration::ZERO, move || window(id).iter().for_each(|a| a.leave()));
+    }
+
+    /// Lets go of a closed window, once nothing that the person confirmed is under way.
+    fn leave(&self) {
+        // The last one is left to `finish`, which waits.
+        let others = windows().iter().any(|a| !a.closed.get());
+        if others && !(self.sender.borrow().is_some() && self.model.borrow().busy_deleting()) {
+            self.sender.take();
+            let gone = OPEN.with_borrow_mut(|all| {
+                all.iter().position(|(_, a)| a.id == self.id).map(|at| all.remove(at))
+            });
+            drop(gone);
+        }
+    }
+
+    /// Deletes pictures that were pasted and never sent.
+    fn forget_unsent(&self) {
         let m = self.model.borrow();
         m.chats.iter().flat_map(Chat::unsent).chain(m.forgotten.clone()).for_each(|f| forget_picture(&f));
-        drop(m);
+    }
+
+    /// The windows are gone. What the person confirmed is still carried out.
+    fn finish(&self) {
+        self.forget_unsent();
         let mut until = Instant::now() + Duration::from_secs(10);
         self.post();
         while self.sender.borrow().is_some() && self.model.borrow().busy_deleting() {
@@ -789,6 +919,12 @@ impl App {
                 }
             }
         }
+        if self.closed.get() {
+            self.model.borrow_mut().start_nothing();
+            self.forget_notifications();
+            self.post();
+            return self.leave();
+        }
         self.post();
         // Words that come back must be in the box before the next key is typed into it.
         let waits = {
@@ -800,9 +936,9 @@ impl App {
             self.refresh();
         } else if !self.frame.running() {
             // Text can arrive much faster than anyone can read it.
-            let app = Rc::clone(self);
+            let app = Rc::downgrade(self);
             let wait = FRAME.saturating_sub(self.drawn.get().elapsed());
-            self.frame.start(slint::TimerMode::SingleShot, wait, move || app.refresh());
+            self.frame.start(slint::TimerMode::SingleShot, wait, move || refresh(&app));
         }
     }
 
@@ -821,6 +957,9 @@ impl App {
     }
 
     fn refresh(self: &Rc<Self>) {
+        if self.closed.get() {
+            return;
+        }
         self.post();
         let forgotten = std::mem::take(&mut self.model.borrow_mut().forgotten);
         forgotten.iter().for_each(|f| forget_picture(f));
@@ -901,6 +1040,15 @@ impl App {
         w.set_link(self.link.borrow().as_str().into());
         let notes_settle = self.show_notes(&w, &m);
         let Some(c) = m.chat() else { return };
+        if self.only.is_some() {
+            if c.fresh() {
+                // Its chat was deleted or archived, so there is nothing left to show.
+                let _ = w.hide();
+                drop((m, prefs));
+                return self.close();
+            }
+            w.set_window_title(c.title().into());
+        }
 
         w.set_heading(match m.notes.folder() {
             Some(f) => format!("Shared notes in {}", short_folder(f)).into(),
@@ -1040,9 +1188,9 @@ impl App {
                 || (c.look.is_some() && !may_trust)
                 || (!c.cards.is_empty() && !may))
         {
-            let app = Rc::clone(self);
+            let app = Rc::downgrade(self);
             self.settle
-                .start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || app.refresh());
+                .start(slint::TimerMode::SingleShot, Duration::from_millis(150), move || refresh(&app));
         }
         w.set_cards(c.cards.len() as i32);
         if let Some(card) = c.cards.first() {
@@ -1084,19 +1232,23 @@ impl App {
         if alerts.is_empty() || self.prefs.borrow().quiet {
             return;
         }
-        let ask = winit::window::UserAttentionType::Informational;
-        let elsewhere = w.window().with_winit_window(|w| {
-            let elsewhere = !w.has_focus();
-            if elsewhere {
-                w.request_user_attention(Some(ask));
-            }
-            elsewhere
-        });
-        if elsewhere != Some(true) {
+        let all = windows();
+        // The main window tells about every chat. Without it, each window tells about its own.
+        if self.only.is_some() && all.iter().any(|a| a.only.is_none() && !a.closed.get()) {
+            return;
+        }
+        // It sees that chat now, in the window for it or in the one with the list.
+        let seen: Vec<_> = all.iter().filter(|a| a.has_focus()).map(|a| a.only).collect();
+        if seen.contains(&None) {
             return;
         }
         let m = self.model.borrow();
         for c in &m.chats {
+            if c.saved.is_some_and(|s| seen.contains(&Some(s)))
+                || self.only.is_some_and(|o| c.saved != Some(o))
+            {
+                continue;
+            }
             // Only the newest about each chat.
             let Some((_, what)) = alerts.iter().rev().find(|(id, _)| *id == c.id) else { continue };
             let text = match what {
@@ -1104,11 +1256,13 @@ impl App {
                 Alert::Stopped => "Claude has stopped.",
                 Alert::NeedsYou => "Claude needs your answer.",
             };
-            let id = c.id;
+            let ask = winit::window::UserAttentionType::Informational;
+            w.window().with_winit_window(|w| w.request_user_attention(Some(ask)));
+            let (id, here) = (c.id, self.id);
             // Windows may not allow notifications. The sidebar says the same.
             let _ = notify::notify(&tag(id, c.saved), &c.title(), text, move || {
                 let _ = slint::invoke_from_event_loop(move || {
-                    HERE.with(|h| h.borrow().iter().for_each(|a| a.come_to(id)));
+                    window(here).iter().for_each(|a| a.come_to(id));
                 });
             });
         }
@@ -1116,12 +1270,16 @@ impl App {
 
     /// The person pressed a notification about this chat.
     fn come_to(self: &Rc<Self>, id: u64) {
-        let Some(w) = self.window.upgrade() else { return };
-        w.window().with_winit_window(|w| {
-            w.set_minimized(false);
-            w.focus_window();
-        });
-        if self.model.borrow().chats.iter().any(|c| c.id == id) {
+        let saved = match self.model.borrow().chats.iter().find(|c| c.id == id) {
+            Some(c) => c.saved,
+            None => return self.to_front(),
+        };
+        // It may have a window of its own.
+        if let Some(a) = windows().iter().find(|a| a.only.is_some() && a.only == saved && !a.closed.get()) {
+            return a.to_front();
+        }
+        self.to_front();
+        if let Some(w) = self.window.upgrade() {
             w.invoke_show_chat(id.to_string().into());
         }
     }
@@ -1174,9 +1332,10 @@ impl App {
     /// Goes to the end of the conversation. The list only learns how tall new rows are by drawing
     /// them, so this is done again a few times.
     fn to_end(self: &Rc<Self>) {
-        let app = Rc::clone(self);
+        let app = Rc::downgrade(self);
         let left = Cell::new(6);
         self.end.start(slint::TimerMode::Repeated, Duration::from_millis(25), move || {
+            let Some(app) = app.upgrade() else { return };
             left.set(left.get() - 1);
             if let Some(w) = app.window.upgrade() {
                 w.invoke_to_end();
@@ -1241,6 +1400,13 @@ impl App {
             changed = true;
         }
         changed
+    }
+}
+
+/// For timers, which must not keep a closed window.
+fn refresh(app: &std::rc::Weak<App>) {
+    if let Some(app) = app.upgrade() {
+        app.refresh();
     }
 }
 

@@ -2394,3 +2394,55 @@ fn projects_have_their_chats_below_them() {
     t.m.chats.iter_mut().find(|c| c.saved == Some(11)).unwrap().thread = Some(9);
     check(&t, &p, &[&["# Projects", "main", "- old", "other"], &rest]);
 }
+
+#[test]
+fn a_chat_has_a_window_of_its_own() {
+    let mut t = Test::running();
+    t.event(7, Event::Card(card(1)));
+    t.m.draft("not sent");
+    let id = t.m.selected.unwrap();
+    let mut own = t.m.alone(id, t.now).unwrap();
+    assert_eq!(own.chats.len(), 1);
+    assert_eq!(own.chat().unwrap().items, t.m.chat().unwrap().items);
+    assert_eq!(own.chat().unwrap().draft, "", "it stays where it was typed");
+    // It cannot allow anything before it is connected, and before the person could see the request there.
+    let later = t.now + SETTLE;
+    assert!(!own.may_allow(later));
+    own.connect(1);
+    assert!(!own.may_allow(t.now));
+    assert!(own.may_allow(later));
+    own.out.clear();
+    // Events come again after a connection was made. Those that are known count once.
+    own.receive(
+        Message::Event { number: t.event, thread: 7, event: Event::Text { text: "twice".into() } },
+        t.now,
+    );
+    assert_eq!(own.chat().unwrap().items, t.m.chat().unwrap().items);
+    own.receive(
+        Message::Event { number: t.event + 1, thread: 7, event: Event::Text { text: "new".into() } },
+        t.now,
+    );
+    assert!(matches!(own.chat().unwrap().items.last(), Some(Item::Reply { text, .. }) if text == "new"));
+    assert!(t.m.alone(99, t.now).is_none());
+}
+
+#[test]
+fn a_window_of_its_own_keeps_the_mode_and_closes_with_its_chat() {
+    let mut t = Test::running();
+    t.event(7, Event::Ended { code: Some(0) });
+    t.m.choose_mode(Mode::Plan);
+    t.m.out.clear();
+    let id = t.m.selected.unwrap();
+    let mut own = t.m.alone(id, t.now).unwrap();
+    assert_eq!(own.mode_of(own.chat().unwrap()), Mode::Plan);
+    own.connect(1);
+    own.out.clear();
+    own.uncovered(t.now);
+    own.ask_delete(t.now);
+    own.delete(t.now + SETTLE);
+    let (request, why) = own.out.remove(0);
+    assert_eq!(request, Request::DeleteChat { chat: 70 });
+    own.sent(1, why);
+    own.receive(Message::Answer { id: 1, result: Ok(Reply::Deleted { left: vec![] }) }, t.now);
+    assert!(own.chat().unwrap().fresh());
+}

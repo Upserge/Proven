@@ -1,0 +1,253 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Look, Press, Panel, Field, Icon, IconPress, LinePress, Drawn, Skeleton } from "parts.slint";
+
+export struct FileLine {
+    path: string,
+    name: string,
+    // The folder it is in, for one that was found by its name.
+    place: string,
+    depth: int,
+    folder: bool,
+    link: bool,
+    open: bool,
+    unsaved: bool,
+}
+
+// The file that is shown instead of the list. No path means none.
+export struct FileShown {
+    path: string,
+    name: string,
+    place: string,
+    loading: bool,
+    // Why it cannot be shown.
+    not: string,
+    is-picture: bool,
+    picture: image,
+    may-edit: bool,
+    // The number of each line, one below the other.
+    numbers: string,
+    warning: string,
+}
+
+export global FileAct {
+    callback toggle(string);
+    callback show(string);
+    callback back();
+    callback search(string);
+    callback typed(string);
+    callback save();
+    callback save-over();
+    callback discard();
+    callback add(string);
+}
+
+// The files in the folder of a chat, and one of them to read and edit.
+export component Files inherits Rectangle {
+    in property <[FileLine]> lines;
+    in property <FileShown> file;
+    in-out property <string> text;
+    // Nobody knows yet what is in the folder.
+    in property <bool> loading;
+    // Why there is nothing in the list.
+    in property <string> nothing;
+    // Which chat's folder this is.
+    in property <string> folder;
+    callback offer(FileLine, length, length);
+    // The path whose menu is open.
+    in property <string> offered;
+    property <bool> reading: file.path != "";
+
+    // The keyboard is here.
+    out property <bool> typing: find.focused || box.has-focus;
+
+    // What was typed in the other folder does not stay.
+    changed folder => { find.text = ""; }
+    public function to-top() { view.content-y = 0; view.content-x = 0; box.set-selection-offsets(0, 0); }
+
+    // Both stay, so that the list is where it was when the person comes back to it.
+    VerticalLayout {
+        visible: !reading;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        padding: 8px;
+        padding-top: 0px;
+        spacing: 6px;
+        find := Field {
+            height: 32px;
+            name: "Find a file";
+            edited(t) => { list.content-y = 0; FileAct.search(t); }
+            accepted(t) => { if (t != "" && lines.length > 0 && !lines[0].folder && !lines[0].link) { FileAct.show(lines[0].path); } }
+            escaped => { self.text = ""; FileAct.search(""); }
+        }
+        if loading: Skeleton { horizontal-stretch: 1; width: root.width - 16px; padding-left: 8px; }
+        if !loading && nothing != "": Text { text: nothing; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+        list := ListView {
+            visible: !loading;
+            vertical-stretch: 1;
+            min-height: 0px;
+            for f in lines: Rectangle {
+                height: f.place == "" ? 28px : 44px;
+                border-radius: 6px;
+                background: area.has-hover || more.over || offered == f.path ? Look.hover : transparent;
+                accessible-role: button;
+                accessible-label: (f.folder ? "Folder: " : "") + f.path + (f.unsaved ? ", not saved" : "");
+                accessible-enabled: !f.link;
+                accessible-expandable: f.folder;
+                accessible-expanded: f.open;
+                accessible-action-default => { press(); }
+                function press() { if (f.folder) { FileAct.toggle(f.path); } else if (!f.link) { FileAct.show(f.path); } }
+                area := TouchArea {
+                    clicked => { press(); }
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
+                            root.offer(f, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 6px + f.depth * 16px;
+                    padding-right: more.visible ? 34px : 8px;
+                    spacing: 6px;
+                    opacity: f.link ? 0.6 : 1;
+                    VerticalLayout {
+                        alignment: center;
+                        width: 14px;
+                        if f.folder: Icon { size: 14px; draws: f.open ? Drawn.down : Drawn.right; }
+                    }
+                    VerticalLayout { alignment: center; Icon { size: 16px; draws: f.folder ? Drawn.folder : Drawn.file; } }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { accessible-role: none; text: f.name; font-size: Look.main; color: Look.ink; overflow: elide; }
+                        if f.place != "": Text { accessible-role: none; text: f.place; font-size: Look.small; color: Look.faint; overflow: elide; }
+                    }
+                    if f.unsaved && !more.visible: Text { accessible-role: none; text: "Not saved"; font-size: Look.small; color: Look.accent; vertical-alignment: center; }
+                }
+                more := IconPress {
+                    x: parent.width - self.width - 2px;
+                    y: (parent.height - self.height) / 2;
+                    size: 26px;
+                    visible: area.has-hover || self.over || offered == f.path;
+                    name: "More for " + f.name;
+                    draws: Drawn.dots;
+                    clicked => { root.offer(f, self.absolute-position.x, self.absolute-position.y + 28px); }
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        visible: reading;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        padding: 8px;
+        padding-top: 0px;
+        spacing: 6px;
+        if reading: HorizontalLayout {
+            height: 32px;
+            spacing: 4px;
+            VerticalLayout { alignment: center; IconPress { name: "Back to the files"; draws: Drawn.left; clicked => { FileAct.back(); } } }
+            Text { text: file.name; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; }
+            Text { text: file.place; font-size: Look.small; color: Look.faint; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            if !file.may-edit && !file.loading && file.not == "" && !file.is-picture: Text { text: "Read only"; font-size: Look.small; color: Look.faint; vertical-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                dots := IconPress {
+                    name: "More for " + file.name;
+                    draws: Drawn.dots;
+                    clicked => { root.offer({ path: file.path, name: file.name }, self.absolute-position.x, self.absolute-position.y + 32px); }
+                }
+            }
+        }
+        if reading && file.warning != "": Rectangle {
+            background: Look.mine;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Text { text: file.warning; color: Look.ink; wrap: word-wrap; accessible-role: AccessibleRole.text; accessible-label: file.warning; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Press { text: "Save my version"; strong: true; clicked => { FileAct.save-over(); } }
+                    Press { text: "Discard my edits"; clicked => { FileAct.discard(); } }
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            preferred-height: 0px;
+            min-height: 0px;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: box.has-focus && file.may-edit ? Look.accent : Look.line;
+            background: Look.raised;
+            clip: true;
+            property <bool> words: reading && !file.loading && file.not == "" && !file.is-picture;
+            if reading && file.loading: Skeleton { x: 14px; y: 0px; width: parent.width - 28px; }
+            if reading && file.not != "": Text { width: parent.width - 28px; text: file.not; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+            if reading && file.is-picture: Image {
+                // Not larger than it is.
+                width: min(parent.width - 20px, self.source.width * 1px);
+                height: min(parent.height - 20px, self.source.height * 1px);
+                source: file.picture;
+                image-fit: contain;
+                accessible-role: image;
+                accessible-label: file.name;
+            }
+            numbers := Text {
+                visible: parent.words;
+                accessible-role: none;
+                x: 0;
+                y: view.content-y + 8px;
+                width: self.preferred-width + 24px;
+                text: file.numbers;
+                horizontal-alignment: right;
+                font-family: Look.mono;
+                font-size: Look.small;
+                color: Look.faint;
+                opacity: 0.8;
+            }
+            view := ScrollView {
+                visible: parent.words;
+                x: numbers.width + 10px;
+                y: 1px;
+                width: parent.width - self.x - 1px;
+                height: parent.height - 2px;
+                content-width: max(self.visible-width, box.preferred-width + 16px);
+                content-height: max(self.visible-height, box.preferred-height + 16px);
+                box := TextInput {
+                    x: 0;
+                    y: 7px;
+                    width: view.content-width;
+                    height: view.content-height - 7px;
+                    single-line: false;
+                    wrap: no-wrap;
+                    read-only: !file.may-edit;
+                    font-family: Look.mono;
+                    font-size: Look.small;
+                    color: Look.ink;
+                    selection-background-color: Look.accent.with-alpha(0.35);
+                    text <=> root.text;
+                    accessible-role: text-input;
+                    accessible-label: "Text of " + file.name;
+                    edited => { FileAct.typed(self.text); }
+                    changed has-focus => { if (!self.has-focus) { FileAct.save(); } }
+                    cursor-position-changed(c) => {
+                        if (c.y + view.content-y < 0) { view.content-y = -c.y; }
+                        if (c.y + 34px + view.content-y > view.visible-height) { view.content-y = view.visible-height - c.y - 34px; }
+                        if (c.x + view.content-x < 0) { view.content-x = min(0px, 20px - c.x); }
+                        if (c.x + 20px + view.content-x > view.visible-width) { view.content-x = view.visible-width - c.x - 20px; }
+                    }
+                    key-pressed(e) => {
+                        if (e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && (e.text == "s" || e.text == "S")) { FileAct.save(); return accept; }
+                        return reject;
+                    }
+                }
+            }
+        }
+    }
+}

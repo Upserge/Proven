@@ -44,6 +44,8 @@ Two chats fit next to each other: hold Alt and click the second one in the list.
 
 The page with changes lists what Claude's own editing tools changed in a chat. Where `claude` does not say which lines those were, as for its helper agents and notebooks, the page says so. What a command changed is not in it.
 
+The folder at the top right opens a panel with the files of the chat's folder. A file opens in it to be read or edited. What you type is saved by itself, but never over a change that Claude or another program made meanwhile: then you choose which version stays. The panel only shows the settings that decide what `claude` starts by itself, and does not follow links. Claude is not told what you look at there.
+
 Files that you add to a message are read by `claude` itself, wherever they are, because you named them. Pictures that you paste are kept in the app's own folder until you delete the chat.
 
 Main chats: a project can have a main chat, whose Claude can start other chats in the same folder and end them. It does so without asking you. What the other chats do is asked as usual, in each of them. A chat that was started this way gets the mode that you chose for the main chat, or the one that was chosen last for that chat if it is stricter, and cannot start chats itself. The same goes each time the main chat writes to it: if the main chat has the stricter mode, the other chat changes to it, until you choose again. It uses the model of the main chat. The last thing it says in each turn goes to its main chat, unless you were the one who stopped it.

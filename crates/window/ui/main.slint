@@ -4,7 +4,8 @@ import { Kind, Row } from "rows.slint";
 import { Pane, Act, ChatPane, PaneHead } from "pane.slint";
 import { Shared, SharedNotes } from "notes.slint";
 import { Changed, Changes, Line, Sign } from "changes.slint";
-export { Pane, Act, Look, Kind, Row, Shared, Choice, Used, Changed, Line, Sign }
+import { Files, FileLine, FileShown, FileAct } from "files.slint";
+export { FileLine, FileShown, FileAct, Pane, Act, Look, Kind, Row, Shared, Choice, Used, Changed, Line, Sign }
 
 // A line in the list of chats: a chat, or a heading above some.
 export struct Entry {
@@ -31,7 +32,7 @@ export component Main inherits Window {
     title: solo && window-title != "" ? window-title : "Proven";
     preferred-width: solo ? 760px : 1100px;
     preferred-height: 760px;
-    min-width: split ? side + 761px : 640px;
+    min-width: split ? side + 761px : docked ? side + 681px : 640px;
     min-height: 480px;
     background: Look.page;
     default-font-family: "Segoe UI";
@@ -70,6 +71,30 @@ export component Main inherits Window {
     in property <bool> active;
     in property <string> problem;
     in property <string> link;
+
+    // The panel on the right, about the chat that was used last: "files", or nothing.
+    out property <string> dock;
+    property <bool> docked: dock != "" && !covered;
+    property <length> dock-wanted: 400px;
+    // Without room for two chats and the panel, it stands where the other chat was. The one that was asked for
+    // last stays: the panel makes room for a second chat.
+    property <bool> crowded: split && docked && root.width - side - 761px < 300px;
+    property <length> dock-room: docked ? max(300px, min(dock-wanted, root.width - side - (split && !crowded ? 761px : 380px))) : 0px;
+    in property <[FileLine]> files;
+    in property <FileShown> file;
+    in property <string> files-folder;
+    in property <bool> files-loading;
+    in property <string> files-nothing;
+    in-out property <string> file-text;
+    in property <bool> may-reveal;
+    callback docks();
+    callback reveal(string);
+    property <FileLine> menu-file;
+    public function file-to-top() { files-panel.to-top(); }
+    function set-dock(d: string) { dock = d; root.docks(); to-box(); }
+    // The chats have moved.
+    changed docked => { root.uncovered(); }
+    changed crowded => { root.uncovered(); }
 
     // What the page of a new chat says.
     in-out property <string> greeting;
@@ -220,7 +245,7 @@ export component Main inherits Window {
     function to-box() { if (covered) { all-keys.focus(); } else if (at == 0) { left.to-box(); } else { right.to-box(); } }
     // The box comes and goes with what is shown.
     property <bool> boxed: !covered && !now.asking;
-    changed boxed => { if (!front && !renaming && !note-writing) { to-box(); } }
+    changed boxed => { if (!front && !renaming && !note-writing && !(docked && files-panel.typing)) { to-box(); } }
 
     changed at => { if (!front && !renaming && !note-writing) { to-box(); } }
     // The person went on in the other chat by pressing something there.
@@ -242,7 +267,7 @@ export component Main inherits Window {
         menu = m;
     }
     function open-chat(id: string) { renamed = ""; page = ""; root.pick(id); to-box(); }
-    function beside(id: string) { renamed = ""; page = ""; root.open-beside(id); to-box(); }
+    function beside(id: string) { renamed = ""; page = ""; root.open-beside(id); if (crowded) { dock = ""; root.docks(); } to-box(); }
     function leave() { renamed = ""; root.close-pane(); to-box(); }
     function begin(main: bool) {
         renamed = "";
@@ -257,7 +282,11 @@ export component Main inherits Window {
         if (c == "move") { menu = "move"; return; }
         from-menu = menu;
         close-menu();
-        if (from-menu == "folder") {
+        if (from-menu == "file") {
+            if (c == "add") { FileAct.add(menu-file.path); }
+            if (c == "copy") { copier.text = menu-file.path; copier.select-all(); copier.copy(); copier.text = ""; }
+            if (c == "reveal") { root.reveal(menu-file.path); }
+        } else if (from-menu == "folder") {
             if (c == "browse") { root.browse(); } else { root.set-folder(c); }
         } else if (from-menu == "model") {
             root.set-model(c);
@@ -322,6 +351,7 @@ export component Main inherits Window {
                 if (e.text == Key.Escape) { root.keep(); root.uncovered(); to-box(); return accept; }
                 return reject;
             }
+            if (docked && !front && !e.repeat && e.modifiers.control && !e.modifiers.alt && e.text == "\\") { set-dock(""); return accept; }
             if (split && !front && !covered && !e.repeat && e.modifiers.control && (e.modifiers.alt ? e.text == "w" || e.text == "W" : e.text == "\\")) { leave(); return accept; }
             if (!e.modifiers.control || e.modifiers.alt || e.repeat) { return reject; }
             // These are about the list of chats, or about all windows.
@@ -342,7 +372,7 @@ export component Main inherits Window {
             // Its own place and size, so that the window does not take its size from what is in it.
             x: 0;
             y: 0;
-            width: root.width;
+            width: root.width - dock-room;
             height: root.height;
             if !bare: Rectangle {
                 width: 264px;
@@ -495,7 +525,7 @@ export component Main inherits Window {
                         text: all-notes-waiting == 1 ? "1 note to approve" : all-notes-waiting + " notes to approve";
                         clicked => { renamed = ""; page = ""; root.open-waiting-notes(); }
                     }
-                    if !covered: PaneHead {
+                    if !covered && (!crowded || at == 0): PaneHead {
                         which: 0;
                         active: at == 0;
                         split: root.split;
@@ -510,9 +540,11 @@ export component Main inherits Window {
                         renamed => { root.renamed = ""; to-box(); }
                         close => { leave(); }
                     }
-                    if !covered && split: PaneHead {
+                    if !covered && split && (!crowded || at == 1): PaneHead {
                         // As wide as what is below it. The left one gets what the presses before it leave.
-                        width: room - left-room - 9px;
+                        property <length> below: room - left-room - 9px - (docked ? 0px : 38px);
+                        min-width: crowded ? 0px : below;
+                        max-width: crowded ? 100000px : below;
                         which: 1;
                         active: at == 1;
                         split: true;
@@ -527,6 +559,7 @@ export component Main inherits Window {
                         renamed => { root.renamed = ""; to-box(); }
                         close => { leave(); }
                     }
+                    if !covered && !docked: IconPress { name: "Files"; draws: Drawn.folder; clicked => { set-dock("files"); } }
                     if covered: HorizontalLayout { padding-left: 8px; Text { text: setting ? "Settings" : page == "changes" ? "Changes" : notes-heading; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; } }
                     if covered: Rectangle { horizontal-stretch: 1; min-width: 0px; }
                     if page != "" || (noting && !note-writing && note-removing.id == ""): IconPress {
@@ -622,7 +655,7 @@ export component Main inherits Window {
                                         { does: "Search chats", keys: "Ctrl+K" },
                                         { does: "Next or previous chat", keys: "Ctrl+Tab, Ctrl+Shift+Tab" },
                                         { does: "Open a chat in split view", keys: "Alt+click" },
-                                        { does: "Close a chat in split view", keys: "Ctrl+\\, Ctrl+Alt+W" },
+                                        { does: "Close the panel, or a chat in split view", keys: "Ctrl+\\" },
                                         { does: "Open a chat in a new window", keys: "Ctrl+click" },
                                         { does: "Send", keys: "Enter" },
                                         { does: "New line", keys: "Shift+Enter" },
@@ -690,8 +723,9 @@ export component Main inherits Window {
                     preferred-height: 0px;
                     max-height: covered ? 0px : 100000px;
                     left := ChatPane {
+                        visible: !crowded || at == 0;
                         x: 0;
-                        width: left-room;
+                        width: crowded ? room : left-room;
                         height: parent.height;
                         which: 0;
                         active: at == 0;
@@ -708,9 +742,9 @@ export component Main inherits Window {
                         open-menu(m, x, y, above) => { if (m == "usage") { root.look-at-usage(); } root.open-menu(m, x, y, above); }
                     }
                     right := ChatPane {
-                        visible: split && !covered;
-                        x: left.width + 1px;
-                        width: room - left-room - (split ? 1px : 0px);
+                        visible: split && !covered && (!crowded || at == 1);
+                        x: crowded ? 0px : left.width + 1px;
+                        width: crowded ? room : room - left-room - (split ? 1px : 0px);
                         height: parent.height;
                         which: 1;
                         active: at == 1;
@@ -726,7 +760,7 @@ export component Main inherits Window {
                         no-box => { all-keys.focus(); }
                         open-menu(m, x, y, above) => { if (m == "usage") { root.look-at-usage(); } root.open-menu(m, x, y, above); }
                     }
-                    if split: Rectangle {
+                    if split && !crowded: Rectangle {
                         x: left.width - 4px;
                         width: 9px;
                         Rectangle { width: 1px; background: Look.line; }
@@ -740,6 +774,44 @@ export component Main inherits Window {
             }
         }
 
+        // The panel. It is not made anew each time, so that the list stays where it was.
+        Rectangle {
+            visible: docked;
+            x: parent.width - self.width;
+            y: 0;
+            width: dock-room;
+            height: parent.height;
+            VerticalLayout {
+                HorizontalLayout {
+                    height: 46px;
+                    padding: 8px;
+                    padding-left: 16px;
+                    Text { text: "Files"; font-weight: 600; color: Look.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                    IconPress { name: "Close the panel"; draws: Drawn.close; clicked => { set-dock(""); } }
+                }
+                files-panel := Files {
+                    vertical-stretch: 1;
+                    lines: files;
+                    file: root.file;
+                    text <=> root.file-text;
+                    folder: files-folder;
+                    loading: files-loading;
+                    nothing: files-nothing;
+                    offered: menu == "file" ? menu-file.path : "";
+                    offer(f, x, y) => { menu-file = f; open-menu("file", x, y, false); }
+                }
+            }
+            Rectangle { x: 0; width: 1px; background: Look.line; }
+            TouchArea {
+                x: -4px;
+                width: 9px;
+                mouse-cursor: ew-resize;
+                moved => { dock-wanted = max(300px, dock-room - self.mouse-x + self.pressed-x); }
+            }
+        }
+        // Puts a path on the clipboard.
+        copier := TextInput { x: -10px; width: 1px; height: 1px; visible: false; accessible-role: none; }
+
         // A menu, and a sheet behind it that takes a press elsewhere, which only closes it.
         if menu != "": TouchArea {
             width: root.width;
@@ -747,7 +819,7 @@ export component Main inherits Window {
             clicked => { close-menu(); }
             pointer-event(e) => { if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) { close-menu(); } }
             Panel {
-                width: menu == "sort" || menu == "chat" || menu == "section" ? 210px : menu == "move" ? 260px : menu == "folder" || menu == "mode" ? 340px : 300px;
+                width: menu == "sort" || menu == "chat" || menu == "section" || menu == "file" ? 210px : menu == "move" ? 260px : menu == "folder" || menu == "mode" ? 340px : 300px;
                 height: inside.preferred-height;
                 x: max(8px, min(menu-x, root.width - self.width - 8px));
                 y: max(8px, min(menu-above ? menu-y - self.height : menu-y, root.height - self.height - 8px));
@@ -766,6 +838,14 @@ export component Main inherits Window {
                             : menu == "model" ? models
                             : menu == "mode" ? modes
                             : menu == "usage" ? []
+                            : menu == "file" ? (may-reveal ? [
+                                { id: "add", text: "Add to message", off: menu-file.folder || menu-file.link || now.asking },
+                                { id: "copy", text: "Copy path" },
+                                { id: "reveal", text: "Show in Explorer" },
+                            ] : [
+                                { id: "add", text: "Add to message", off: menu-file.folder || menu-file.link || now.asking },
+                                { id: "copy", text: "Copy path" },
+                            ])
                             : menu == "move" ? sections
                             : menu == "section" ? [{ id: "remove", text: "Remove section", hint: "Its chats stay" }]
                             : menu == "sort" ? [
@@ -912,6 +992,6 @@ export component Main inherits Window {
     property <string> above: (stopped ? "stopped" : "") + problem + link;
     changed above => { root.uncovered(); }
     property <length> side: bare ? 0px : 264px;
-    property <length> room: root.width - side;
+    property <length> room: root.width - side - dock-room;
     property <length> left-room: split ? max(380px, min(room - 381px, room * share)) : room;
 }

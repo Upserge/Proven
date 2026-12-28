@@ -6,6 +6,7 @@ mod ui {
     slint::include_modules!();
 }
 use proven_link::{open, Author, Effort, Message, Mode, Note, OpenError, Sender, Status, Team};
+use proven_window::browse::{self, Browse, Done, Job, Shown as Seen};
 use proven_window::changes::{self, Sign};
 use proven_window::files;
 use proven_window::greetings;
@@ -20,15 +21,15 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Model as _, ModelRc, SharedString, StyledText, Timer, VecModel,
 };
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender as Sending};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use ui::{Act, Changed, Choice, Entry, Kind, Main, Pane, Row, Shared, Used};
+use ui::{Act, Changed, Choice, Entry, FileAct, FileLine, FileShown, Kind, Main, Pane, Row, Shared, Used};
 
 /// The least time between two drawings while a reply arrives.
 const FRAME: Duration = Duration::from_millis(33);
@@ -111,6 +112,17 @@ struct Names {
     cursor: usize,
 }
 
+/// The files of the folders that the panel showed, and the thread that reads and writes them.
+#[derive(Default)]
+struct Files {
+    all: HashMap<String, Browse>,
+    /// The folder that is shown, and which text of which file is in the box.
+    folder: String,
+    given: Option<(String, u64)>,
+    lines: usize,
+    work: Option<(Sending<Job>, Receiver<Done>)>,
+}
+
 struct App {
     /// Tells the open windows apart.
     id: u64,
@@ -138,6 +150,13 @@ struct App {
     file: RefCell<String>,
     lines_of: RefCell<(u64, Option<changes::Changed>)>,
     drawn: Cell<Instant>,
+    files: RefCell<Files>,
+    /// Looks at the files again and again while they are shown.
+    watch: Timer,
+    /// Saves what was typed into a file, a moment after the last key.
+    keep: Timer,
+    /// The person was told that closing the window loses edits.
+    warned: Cell<bool>,
 }
 
 fn main() -> ExitCode {
@@ -204,6 +223,10 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         file: RefCell::default(),
         lines_of: RefCell::default(),
         drawn: Cell::new(Instant::now()),
+        files: RefCell::default(),
+        watch: Timer::default(),
+        keep: Timer::default(),
+        warned: Cell::default(),
     });
     window.set_solo(only.is_some());
     window.set_first_rows(ModelRc::from(app.places[0].rows.clone()));
@@ -217,6 +240,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         app.model.borrow_mut().new_chat(Instant::now());
     }
     connect_presses(&window, &app);
+    connect_files(&window, &app);
     app.refresh();
     let tell = move |n: News| {
         if news.send(n).is_err() {
@@ -335,6 +359,9 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     let a = Rc::downgrade(app);
     w.window().on_close_requested(move || {
         if let Some(a) = a.upgrade() {
+            if !a.save_files() {
+                return CloseRequestResponse::KeepWindowShown;
+            }
             a.close();
         }
         CloseRequestResponse::HideWindow
@@ -656,7 +683,285 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     });
 }
 
+/// The presses in the panel with files.
+fn connect_files(w: &Main, app: &Rc<App>) {
+    fn on(app: &Rc<App>, f: impl Fn(&mut Browse, &str) + 'static) -> impl Fn(SharedString) + 'static {
+        let app = Rc::clone(app);
+        move |s| app.on_files(|b| f(b, &s))
+    }
+    let act = w.global::<FileAct>();
+    act.on_toggle(on(app, Browse::toggle));
+    act.on_show(on(app, Browse::show));
+    act.on_search(on(app, Browse::search));
+    let f = on(app, |b, _| b.leave());
+    act.on_back(move || f(SharedString::new()));
+    let f = on(app, |b, _| b.save());
+    act.on_save(move || f(SharedString::new()));
+    let f = on(app, |b, _| b.save_over());
+    act.on_save_over(move || f(SharedString::new()));
+    let f = on(app, |b, _| b.discard());
+    act.on_discard(move || f(SharedString::new()));
+    let a = Rc::clone(app);
+    act.on_typed(move |t| {
+        a.warned.set(false);
+        a.on_files(|b| b.typed(&t));
+        let app = Rc::downgrade(&a);
+        a.keep.start(slint::TimerMode::SingleShot, Duration::from_millis(800), move || {
+            if let Some(a) = app.upgrade() {
+                a.on_files(Browse::save);
+            }
+        });
+    });
+    let a = Rc::clone(app);
+    act.on_add(move |path| {
+        let file = a.file_at(&path);
+        a.attach(vec![file]);
+    });
+    let a = Rc::clone(app);
+    w.on_docks(move || {
+        a.on_files(Browse::save);
+        a.refresh();
+    });
+    let a = Rc::clone(app);
+    w.on_reveal(move |path| a.reveal(&path));
+}
+
 impl App {
+    /// Does something with the files that are shown.
+    fn on_files(self: &Rc<Self>, f: impl FnOnce(&mut Browse)) {
+        {
+            let mut files = self.files.borrow_mut();
+            let folder = files.folder.clone();
+            if let Some(b) = files.all.get_mut(&folder) {
+                f(b);
+            }
+        }
+        self.work();
+        if let Some(w) = self.window.upgrade() {
+            self.show_files(&w);
+        }
+    }
+
+    /// Passes on what is to be done with the disk.
+    fn work(&self) {
+        let mut files = self.files.borrow_mut();
+        let jobs: Vec<_> = files.all.values_mut().flat_map(|b| std::mem::take(&mut b.out)).collect();
+        if jobs.is_empty() {
+            return;
+        }
+        let id = self.id;
+        let (send, _) = files.work.get_or_insert_with(|| {
+            let (send, jobs) = channel();
+            let (tell, done) = channel();
+            // It ends with the window.
+            std::thread::spawn(move || {
+                for job in jobs {
+                    if tell.send(browse::work(job)).is_err() {
+                        return;
+                    }
+                    let _ = slint::invoke_from_event_loop(move || {
+                        window(id).iter().for_each(|a| a.on_files(|_| {}));
+                    });
+                }
+            });
+            (send, done)
+        });
+        jobs.into_iter().for_each(|j| drop(send.send(j)));
+    }
+
+    /// Takes in what was done. With a time, waits that long for one more.
+    fn worked(&self, wait: Option<Duration>) -> bool {
+        let mut files = self.files.borrow_mut();
+        let Files { all, work: Some((_, done)), .. } = &mut *files else { return false };
+        let first = wait.and_then(|t| done.recv_timeout(t).ok());
+        let any = first.is_some();
+        for d in first.into_iter().chain(done.try_iter()) {
+            if let Some(b) = all.get_mut(d.folder()) {
+                b.done(d);
+            }
+        }
+        any
+    }
+
+    /// Before the window closes. Returns false if the person should know first that edits would be lost.
+    fn save_files(self: &Rc<Self>) -> bool {
+        let unsaved = self.unsaved_files();
+        if unsaved.is_empty() || self.warned.replace(true) {
+            return true;
+        }
+        self.model.borrow_mut().problem = Some(format!(
+            "Your edits are not saved in {}. Close the window again to lose them.",
+            unsaved.join(", ")
+        ));
+        self.refresh();
+        false
+    }
+
+    /// Saves what was typed and waits for it. Returns the names of files where that did not work.
+    fn unsaved_files(self: &Rc<Self>) -> Vec<String> {
+        self.keep.stop();
+        self.on_files(Browse::save);
+        let until = Instant::now() + Duration::from_secs(3);
+        while self.files.borrow().all.values().any(Browse::busy) {
+            if !self.worked(Some(until.saturating_duration_since(Instant::now()))) {
+                break;
+            }
+            self.work();
+        }
+        let files = self.files.borrow();
+        files.all.values().flat_map(Browse::unsaved).map(|f| short_folder(f).to_owned()).collect()
+    }
+
+    /// The window goes away by itself, so another one takes over what could not be saved.
+    fn leave_files(self: &Rc<Self>) {
+        let unsaved = self.unsaved_files();
+        let all = windows();
+        let others = || all.iter().filter(|a| a.id != self.id && !a.closed.get());
+        let Some(to) = others().find(|a| !a.solo).or(others().next()).filter(|_| !unsaved.is_empty()) else {
+            return;
+        };
+        let mut lost = vec![];
+        for (folder, b) in std::mem::take(&mut self.files.borrow_mut().all) {
+            let mut files = to.files.borrow_mut();
+            lost.extend(files.all.entry(folder.clone()).or_insert_with(|| Browse::new(&folder)).adopt(b));
+        }
+        let names = unsaved.join(", ");
+        let mut problem = format!("Your edits are not saved in {names}. Open it in the panel with files.");
+        if !lost.is_empty() {
+            let lost = lost.iter().map(|f| short_folder(f)).collect::<Vec<_>>().join(", ");
+            problem = format!("{problem}\nThis window had other edits in {lost}, so the ones from the window that closed are gone.");
+        }
+        to.model.borrow_mut().problem = Some(problem);
+        to.refresh();
+    }
+
+    fn file_at(&self, path: &str) -> PathBuf {
+        path.split('/').fold(PathBuf::from(&self.files.borrow().folder), |at, part| at.join(part))
+    }
+
+    #[cfg(windows)]
+    fn reveal(self: &Rc<Self>, path: &str) {
+        use std::os::windows::process::CommandExt;
+        let system = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
+        // It reads its own command line. A name cannot have a quotation mark.
+        let of = format!("/select,\"{}\"", self.file_at(path).display());
+        if let Err(e) = std::process::Command::new(system.join("explorer.exe")).raw_arg(of).spawn() {
+            self.model.borrow_mut().problem = Some(format!("Explorer could not be opened: {e}"));
+            self.refresh();
+        }
+    }
+    #[cfg(not(windows))]
+    fn reveal(&self, _: &str) {}
+
+    /// The panel with the files of the chat that the person used last.
+    fn show_files(self: &Rc<Self>, w: &Main) {
+        self.worked(None);
+        // Saving can go on with what was typed meanwhile.
+        self.work();
+        if w.get_dock() != "files" {
+            return self.watch.stop();
+        }
+        let folder = self.model.borrow().chat().map(|c| c.folder.trim().to_owned()).unwrap_or_default();
+        let mut files = self.files.borrow_mut();
+        let files = &mut *files;
+        let begins = !self.watch.running();
+        if files.folder != folder || begins {
+            if let Some(b) = files.all.get_mut(&files.folder).filter(|_| files.folder != folder) {
+                b.save();
+                b.search("");
+            }
+            files.folder.clone_from(&folder);
+            w.set_files_folder(folder.as_str().into());
+            if !folder.is_empty() {
+                files.all.entry(folder.clone()).or_insert_with(|| Browse::new(&folder)).look();
+            }
+            let app = Rc::downgrade(self);
+            self.watch.start(slint::TimerMode::Repeated, Duration::from_secs(2), move || {
+                if let Some(a) = app.upgrade() {
+                    a.on_files(Browse::look);
+                }
+            });
+            let app = Rc::downgrade(self);
+            // Not from in here, where the files are in use.
+            Timer::single_shot(Duration::ZERO, move || app.upgrade().iter().for_each(|a| a.work()));
+        }
+        let Some(b) = files.all.get(&folder) else {
+            same_or_set(&w.get_files(), vec![], |v| w.set_files(v));
+            w.set_file(FileShown::default());
+            files.given = None;
+            w.set_files_loading(false);
+            return w.set_files_nothing("Choose a folder for this chat first.".into());
+        };
+        let found = !b.words.trim().is_empty();
+        let lines: Vec<_> = b
+            .lines()
+            .into_iter()
+            .map(|l| FileLine {
+                place: if found {
+                    l.path.strip_suffix(&l.name).unwrap_or_default().trim_end_matches('/')
+                } else {
+                    ""
+                }
+                .into(),
+                depth: l.depth as i32,
+                folder: l.kind == browse::Kind::Folder,
+                link: l.kind == browse::Kind::Link,
+                open: l.open,
+                unsaved: l.unsaved,
+                path: l.path.into(),
+                name: l.name.into(),
+            })
+            .collect();
+        w.set_files_loading(b.state().is_none() || (b.searching() && lines.is_empty()));
+        w.set_files_nothing(match b.state() {
+            Some(Err(e)) => format!("This folder cannot be shown: {e}").into(),
+            _ if !lines.is_empty() => SharedString::new(),
+            _ if found => "No files found".into(),
+            _ => "This folder is empty".into(),
+        });
+        same_or_set(&w.get_files(), lines, |v| w.set_files(v));
+        let Some(f) = &b.file else {
+            files.given = None;
+            return w.set_file(FileShown::default());
+        };
+        let given = Some((format!("{folder}/{}", f.path), b.given));
+        let old = w.get_file();
+        let new = files.given != given;
+        let count = f.text.matches('\n').count() + 1;
+        let shown = FileShown {
+            path: f.path.as_str().into(),
+            name: f.name().into(),
+            place: f.path.strip_suffix(f.name()).unwrap_or_default().trim_end_matches('/').into(),
+            loading: f.shown == Seen::Loading,
+            not: if let Seen::Not(why) = &f.shown { why.as_str().into() } else { SharedString::new() },
+            is_picture: matches!(f.shown, Seen::Picture(..)),
+            picture: match &f.shown {
+                Seen::Picture(w, h, p) if new => {
+                    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(p, *w, *h))
+                }
+                _ => old.picture,
+            },
+            may_edit: f.may_edit,
+            numbers: if files.lines == count && !old.numbers.is_empty() {
+                old.numbers
+            } else {
+                (1..=count).map(|n| format!("{n}\n")).collect::<String>().into()
+            },
+            warning: f.warning().unwrap_or_default().into(),
+        };
+        files.lines = count;
+        if new {
+            // Another file begins at its top. The same one stays where it is.
+            let other = files.given.as_ref().map(|g| &g.0) != given.as_ref().map(|g| &g.0);
+            files.given = given;
+            w.set_file_text(f.text.as_str().into());
+            if other {
+                w.invoke_file_to_top();
+            }
+        }
+        w.set_file(shown);
+    }
+
     #[cfg(windows)]
     fn browse(self: &Rc<Self>) {
         let app = Rc::clone(self);
@@ -750,7 +1055,8 @@ impl App {
             n.looking = true;
             let id = self.id;
             std::thread::spawn(move || {
-                let all = files::names(Path::new(&folder));
+                let mut all = files::names(Path::new(&folder));
+                all.retain(|f| files::may_attach(f));
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(app) = window(id) else { return };
                     {
@@ -1133,7 +1439,9 @@ impl App {
                 // Its chat was deleted or archived, so there is nothing left to show.
                 let _ = w.hide();
                 drop((m, prefs));
-                return self.close();
+                // First, so that two windows that go away together do not hand it to each other for ever.
+                self.close();
+                return self.leave_files();
             }
             self.only.set(c.saved.or(self.only.get()));
             w.set_window_title(c.title().into());
@@ -1149,6 +1457,7 @@ impl App {
         );
         w.set_nothing_found(m.searched && m.found.is_empty());
         w.set_may_add(cfg!(windows));
+        w.set_may_reveal(cfg!(windows));
         let known = m.trusted.iter().take(8).map(|f| Choice {
             id: f.into(),
             text: short_folder(f).into(),
@@ -1265,6 +1574,7 @@ impl App {
         }
         drop(shown);
         drop((m, prefs));
+        self.show_files(&w);
         if names_gone {
             self.show_names(&w, vec![]);
         }

@@ -226,6 +226,11 @@ impl Memory {
         })
     }
 
+    /// Does this chat count as having read from outside? So does one that nothing is known about.
+    pub fn marked(&self, chat: u64) -> Result<bool> {
+        Ok(store::project_of(&self.db, chat)?.is_none_or(|(_, outside)| outside))
+    }
+
     /// A main chat has started this chat. Returns false if one of them was started by a chat before.
     pub fn started(&mut self, main: Chat, chat: Chat) -> Result<bool> {
         self.change(main.project, |c| {

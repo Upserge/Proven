@@ -85,20 +85,41 @@ pub struct Report {
     main: u64,
     from: Chat,
     title: String,
-    text: String,
+    /// One for each turn, the oldest first.
+    texts: Vec<String>,
+}
+
+impl Report {
+    /// Keeps the newest, up to the length of one message.
+    fn add(&mut self, newer: Vec<String>) {
+        self.texts.extend(newer);
+        let long = |all: &[String]| all.iter().map(|t| t.chars().count()).sum::<usize>() > LONGEST;
+        while self.texts.len() > 1 && long(&self.texts) {
+            self.texts.remove(0);
+        }
+    }
+
+    fn text(&self) -> String {
+        self.texts.join("\n\n(Then, in a later turn:)\n\n")
+    }
 }
 
 /// The other chat's words, which cannot end the block that they are in.
 fn letter(from: u64, title: &str, folder: Option<&str>, text: &str) -> String {
     let text = text.replace("</chat-message", "<\\/chat-message");
-    let title = Value::from(line(title)).to_string();
+    let title = quoted(title);
     let place = place(folder);
     format!("<chat-message>\nFrom chat {from}, {title}{place}:\n\n{text}\n</chat-message>")
 }
 
+/// A name as one line in quotes, which cannot end the block that it is in.
+fn quoted(name: &str) -> String {
+    Value::from(line(name)).to_string().replace('<', "\\u003c")
+}
+
 /// Names the folder of a chat, if it is another one.
 fn place(folder: Option<&str>) -> String {
-    folder.map(|f| format!(", in the project {}", Value::from(line(f)))).unwrap_or_default()
+    folder.map(|f| format!(", in the project {}", quoted(f))).unwrap_or_default()
 }
 
 fn number(input: &Value) -> Result<u64, String> {
@@ -181,7 +202,9 @@ impl All {
         let text = if text.trim().is_empty() { "(It said nothing at the end.)" } else { text };
         let text = short(text, LONGEST);
         let (folder, title) = (t.folder.clone(), t.title.clone());
-        self.reports.insert(chat, Report { folder: folder.clone(), main, from, title, text });
+        // An earlier one may still wait, and can say more about the task than this one.
+        let new = || Report { folder: folder.clone(), main, from, title, texts: vec![] };
+        self.reports.entry(chat).or_insert_with(new).add(vec![text]);
         if self.send_reports(&folder, notes) {
             return;
         }
@@ -289,6 +312,7 @@ impl Engine {
         let mut all = self.lock();
         let main = all.sender(thread)?;
         let running = all.open(chat).filter(|_| chat != main.chat);
+        let busy = all.threads.values().any(|t| t.chat == Some(chat));
         drop(all);
         let known = self.history.ask(move |h| Ok((h.chat(ChatId(chat))?.team, h.mode(ChatId(chat))?)));
         let (team, last) = known.map_err(|_| NOT_OPEN)?;
@@ -296,6 +320,9 @@ impl Engine {
         // Only its main chat can make a chat go on that has ended.
         if running.is_none() && !own {
             return Err(NOT_OPEN.into());
+        }
+        if running.is_none() && busy {
+            return Err("This chat takes no messages at the moment.".into());
         }
         let mut all = self.lock();
         let one = all.message(&main.folder)?;
@@ -355,23 +382,41 @@ impl Engine {
                     Team::Main => ", a main chat".into(),
                 };
                 let place = place((t.folder != me.folder).then_some(&t.folder));
-                Some((t.chat?, format!("{who}{place}: {}", now(t))))
+                let by = match t.team {
+                    Team::StartedBy(m) if m != me.chat => Some(m),
+                    _ => None,
+                };
+                Some((t.chat?, by, format!("{who}{place}: {}", now(t))))
             })
             .collect();
+        let busy: Vec<_> = all.threads.values().filter_map(|t| t.chat).collect();
         drop(all);
-        let lines = self.history.ask(move |h| {
-            let mut own = if me.team == Team::Main { h.started_by(ChatId(me.chat))? } else { vec![] };
-            own.retain(|c| !open.iter().any(|(chat, _)| *chat == c.id.0));
-            let one = |chat: u64, title: &str, rest: &str| {
-                format!("- Chat {chat}, {}{rest}", Value::from(line(title)))
-            };
-            let mut lines = vec![];
-            for (chat, rest) in open {
-                lines.push(one(chat, &h.chat(ChatId(chat))?.title, &rest));
+        let mine = me.chat;
+        let lead = me.team == Team::Main;
+        let (open, own) = self.history.ask(move |h| {
+            let mut named = vec![];
+            for (chat, by, rest) in open {
+                // Unlike the number of the chat, that of its first thread is known to the notes.
+                let writer = by.map(|m| h.threads(ChatId(m))).transpose()?;
+                named.push((chat, h.chat(ChatId(chat))?.title, writer.map(|w| w.map_or(0, |w| w.0)), rest));
             }
-            lines.extend(own.iter().map(|c| one(c.id.0, &c.title, ": has ended")));
-            Ok(lines)
+            let own = if lead { h.started_by(ChatId(mine))? } else { vec![] };
+            Ok((named, own))
         })?;
+        // A title that Claude wrote after it read the web would reach this chat without a mark.
+        let writers = open.iter().filter_map(|o| o.2).chain([me.member.id]).collect();
+        let marked = self.notes.marked(writers)?;
+        let hidden =
+            |by: Option<u64>| !marked.contains(&me.member.id) && by.is_some_and(|w| marked.contains(&w));
+        let mut lines = vec![];
+        for (chat, title, by, rest) in &open {
+            let title = if hidden(*by) { "(its title may be from the web)".into() } else { quoted(title) };
+            lines.push(format!("- Chat {chat}, {title}{rest}"));
+        }
+        for c in own.iter().filter(|c| !open.iter().any(|o| o.0 == c.id.0)) {
+            let now = if busy.contains(&c.id.0) { "takes no messages at the moment" } else { "has ended" };
+            lines.push(format!("- Chat {}, {}: {now}", c.id.0, quoted(&c.title)));
+        }
         if lines.is_empty() {
             return Ok("There are no other chats of a project.".into());
         }
@@ -431,12 +476,16 @@ impl Engine {
             all.emit(to, Event::Notice { text });
             return self.wake();
         };
-        let words = letter(chat, &r.title, None, &r.text);
+        let words = letter(chat, &r.title, None, &r.text());
         if self.give(&mut all, to, one, pass, &words, FROM_STARTED) {
-            all.emit(to, Event::Passed { from: chat, text: r.text });
+            all.emit(to, Event::Passed { from: chat, text: r.text() });
         } else {
-            // The main chat has just ended. A newer reply of the same chat counts more.
-            all.reports.entry(chat).or_insert(r);
+            // The main chat has just ended.
+            let mut r = r;
+            if let Some(newer) = all.reports.remove(&chat) {
+                r.add(newer.texts);
+            }
+            all.reports.insert(chat, r);
         }
         self.wake();
     }

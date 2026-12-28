@@ -1549,6 +1549,14 @@ fn chats_of_all_projects_write_to_each_other() {
     assert!(modes(&mut w).contains(&(far, Mode::Edits)));
     assert!(modes(&mut w).contains(&(b, Mode::Plan)));
 
+    // A title that was written after reading the web does not go round the mark.
+    let list = |w: &mut Window, t: u64| call(w, t, "list_chats", serde_json::json!({}));
+    assert!(!list(&mut w, far).contains("may be from the web"));
+    w.turn(main, "fetch");
+    let seen = list(&mut w, far);
+    assert_eq!(seen.matches(", (its title may be from the web), started by chat 1").count(), 2, "{seen}");
+    assert!(!list(&mut w, main).contains("may be from the web"), "its own");
+
     // The mark crosses to the other project, and stays there.
     w.turn(a, "fetch");
     call(&mut w, a, "message_chat", tell(far_chat, "news"));
@@ -1727,5 +1735,7 @@ fn a_main_chat_hears_later_what_it_missed_but_not_what_the_person_stopped() {
     w.turn(c, "older");
     w.turn(c, "newer");
     let again = w.try_start(&folder, Some(1)).unwrap();
-    assert_eq!(passed(&mut w, again), (chat, "echo newer".into()), "only the newest");
+    let (from, all) = passed(&mut w, again);
+    assert_eq!(from, chat);
+    assert!(all.starts_with("echo older\n") && all.ends_with("\necho newer"), "{all}");
 }

@@ -12,7 +12,7 @@ use proven_harness::protocol::is_ours;
 use proven_link::{Author, NoteStatus};
 use proven_memory::{Chat, Error, Fact, Memory, Saved, Status, Update};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Weak;
@@ -355,6 +355,19 @@ impl Notes {
     pub fn join(&self, main: Chat, chat: Chat) -> std::result::Result<(), String> {
         let joined = self.ask(move |h| h.memory.started(main, chat))?;
         joined.then_some(()).ok_or_else(|| "a chat that was started by another one cannot start more".into())
+    }
+
+    /// Which of these chats, by their numbers here, count as having read from outside?
+    pub fn marked(&self, chats: Vec<u64>) -> std::result::Result<HashSet<u64>, String> {
+        self.ask(move |h| {
+            let mut marked = HashSet::new();
+            for chat in chats {
+                if h.owed.get(&chat).is_some_and(|o| o.mark) || h.memory.marked(chat)? {
+                    marked.insert(chat);
+                }
+            }
+            Ok(marked)
+        })
     }
 
     /// One chat writes to another.

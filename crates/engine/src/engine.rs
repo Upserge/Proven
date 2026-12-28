@@ -40,9 +40,9 @@ pub struct Engine {
     pub notes: Notes,
     /// How `claude` saves and reads notes.
     tools: Arc<Tools>,
-    /// The same, and what the main chat of a project can do with others.
-    /// The same and more, for a chat that was started by another one and for a main chat.
+    /// The same, and how it reaches other chats, for a chat that was started by another one.
     team_tools: Arc<Tools>,
+    /// The same, and how it starts and ends others, for the main chat of a project.
     main_tools: Arc<Tools>,
 }
 

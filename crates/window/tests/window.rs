@@ -2561,6 +2561,21 @@ fn a_request_next_to_the_chat_in_use_waits_until_it_could_be_seen() {
 }
 
 #[test]
+fn a_chat_that_takes_the_place_of_another_has_only_just_come_up() {
+    let mut t = Test::running();
+    t.event(7, Event::Ended { code: Some(0) });
+    // This window missed the start of the same chat, and hears about its request first.
+    t.event(9, Event::Card(card(1)));
+    t.now += SETTLE;
+    let mut run = thread(vec![card(1)]);
+    (run.thread, run.chat) = (9, Some(70));
+    t.state(vec![run]);
+    assert!(!t.m.chat().unwrap().cards.is_empty());
+    assert!(!t.m.may_allow(t.now));
+    assert!(t.m.may_allow(t.now + SETTLE));
+}
+
+#[test]
 fn windows_tell_each_other() {
     let mut t = Test::running();
     t.event(7, Event::Mode { mode: Mode::Edits });

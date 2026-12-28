@@ -222,6 +222,10 @@ export component Main inherits Window {
     property <bool> boxed: !covered && !now.asking;
     changed boxed => { if (!front && !renaming && !note-writing) { to-box(); } }
 
+    changed at => { if (!front && !renaming && !note-writing) { to-box(); } }
+    // The person went on in the other chat by pressing something there.
+    public function turned() { renamed = ""; }
+
     function close-page() { page = ""; root.uncovered(); to-box(); }
     // Opens the chat first, because closing the search forgets what was found.
     function go(id: string) { open-chat(id); close-search(); }
@@ -498,7 +502,7 @@ export component Main inherits Window {
                         p: first;
                         connected: root.connected;
                         solo: root.solo;
-                        renaming: root.renaming && active;
+                        renaming: root.renaming && self.active;
                         offer(x, y) => { offer-shown(x, y); }
                         open-chat(id) => { root.open-chat(id); }
                         open-changes => { renamed = ""; root.open-changes(); }
@@ -515,7 +519,7 @@ export component Main inherits Window {
                         p: second;
                         connected: root.connected;
                         solo: root.solo;
-                        renaming: root.renaming && active;
+                        renaming: root.renaming && self.active;
                         offer(x, y) => { offer-shown(x, y); }
                         open-chat(id) => { root.open-chat(id); }
                         open-changes => { renamed = ""; root.open-changes(); }

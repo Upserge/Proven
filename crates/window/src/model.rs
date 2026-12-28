@@ -566,7 +566,10 @@ impl Model {
     }
 
     /// The chat with the first number is the one with the second number now.
-    fn became(&mut self, old: u64, new: u64) {
+    fn became(&mut self, old: u64, new: u64, now: Instant) {
+        if self.selected != Some(old) && self.beside != Some(old) {
+            return;
+        }
         for on in [&mut self.selected, &mut self.beside] {
             if *on == Some(old) {
                 *on = Some(new);
@@ -575,6 +578,7 @@ impl Model {
         if self.selected == self.beside {
             (self.beside, self.on_right) = (None, false);
         }
+        self.uncovered(now);
     }
 
     fn get(&mut self, id: u64) -> Option<&mut Chat> {
@@ -1446,7 +1450,7 @@ impl Model {
                 if let Some(c) = self.get(id) {
                     c.saved = chat.or(c.saved);
                 }
-                self.only(id);
+                self.only(id, now);
             }
             (Why::Chats(skip), Reply::Chats(chats)) => {
                 let more = chats.len() as u32 >= PAGE && skip + PAGE < LISTED;
@@ -1649,7 +1653,7 @@ impl Model {
         let early = self.chats.iter().position(|c| c.latest == Some(thread) && c.id != id);
         let early = early.map(|i| self.chats.remove(i));
         if let Some(e) = &early {
-            self.became(e.id, id);
+            self.became(e.id, id, now);
         }
         let Some(c) = self.get(id) else { return };
         c.starting = false;
@@ -1766,7 +1770,7 @@ impl Model {
                 (c.folder, c.team) = (folder, team);
                 c.is_in(mode);
                 c.saved = chat.or(c.saved);
-                self.only(id);
+                self.only(id, now);
                 self.name_started();
             }
             Event::Ready {} => {
@@ -1932,12 +1936,12 @@ impl Model {
     }
 
     /// One saved chat is shown once. It can be there twice when its start was missed.
-    fn only(&mut self, id: u64) {
+    fn only(&mut self, id: u64, now: Instant) {
         let Some(saved) = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved) else { return };
         let other = |c: &Chat| c.id != id && c.saved == Some(saved) && c.thread.is_none() && !c.starting;
         while let Some(at) = self.chats.iter().position(other) {
             let old = self.chats.remove(at);
-            self.became(old.id, id);
+            self.became(old.id, id, now);
             if let Some(c) = self.get(id) {
                 (c.loaded, c.holes) = (Loaded::No, true);
                 c.name = old.name;
@@ -2011,7 +2015,7 @@ impl Model {
             c.unconfirmed &= c.doing != c.effort;
             c.is_in(t.mode);
             c.saved = t.chat.or(c.saved);
-            self.only(id);
+            self.only(id, now);
             let Some(c) = self.get(id) else { continue };
             if c.cards.first() != t.cards.first() {
                 c.since = now;

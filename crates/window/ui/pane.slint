@@ -126,6 +126,9 @@ export component ChatPane inherits Rectangle {
     public function to-end() { list.content-y = min(0px, list.visible-height - list.content-height); }
     public function to-box() { if (covered || p.asking) { no-box(); } else { box.focus(); } }
     public function cursor-to(at: int) { box.focus(); box.set-selection-offsets(at, at); }
+    // The card is the one that was there when it was pressed, although "mine" can bring news.
+    function answer(card: string, allow: bool) { mine(); Act.answer(card, allow); }
+    function begin-plan(card: string, edits: bool) { mine(); Act.begin-plan(card, edits); }
     function mine() { if (!active) { Act.turn(which); } }
 
     function place(m: string, x: length, y: length, height: length) { mine(); open-menu(m, x, y + (start ? height + 4px : -6px), !start); }
@@ -281,10 +284,10 @@ export component ChatPane inherits Rectangle {
                         spacing: 8px;
                         alignment: LayoutAlignment.end;
                         if request.wanted > request.height: Unread { visible: !request.read; }
-                        Press { text: p.card-plan ? "Keep planning" : "Deny"; clicked => { mine(); Act.answer(p.card, false); to-box(); } }
-                        if p.card-plan: Press { text: "Begin, accept edits"; enabled: p.may-allow && request.read && !blocked && names.length == 0; clicked => { mine(); Act.begin-plan(p.card, true); to-box(); } }
-                        if p.card-plan: Press { text: "Begin, ask before edits"; strong: true; enabled: p.may-allow && request.read && !blocked && names.length == 0; clicked => { mine(); Act.begin-plan(p.card, false); to-box(); } }
-                        if !p.card-plan: Press { text: "Allow once"; strong: true; enabled: p.may-allow && request.read && !blocked && names.length == 0; clicked => { mine(); Act.answer(p.card, true); to-box(); } }
+                        Press { text: p.card-plan ? "Keep planning" : "Deny"; clicked => { answer(p.card, false); to-box(); } }
+                        if p.card-plan: Press { text: "Begin, accept edits"; enabled: p.may-allow && request.read && !blocked && names.length == 0; clicked => { begin-plan(p.card, true); to-box(); } }
+                        if p.card-plan: Press { text: "Begin, ask before edits"; strong: true; enabled: p.may-allow && request.read && !blocked && names.length == 0; clicked => { begin-plan(p.card, false); to-box(); } }
+                        if !p.card-plan: Press { text: "Allow once"; strong: true; enabled: p.may-allow && request.read && !blocked && names.length == 0; clicked => { answer(p.card, true); to-box(); } }
                     }
                 }
             }

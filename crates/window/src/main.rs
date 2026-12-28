@@ -310,6 +310,11 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     act.on_turn(move |which| {
         if which != a.at() {
             a.model.borrow_mut().turn();
+            a.names.borrow_mut().text.clear();
+            if let Some(w) = a.window.upgrade() {
+                w.invoke_turned();
+                a.show_names(&w, vec![]);
+            }
             a.refresh();
         }
     });
@@ -923,11 +928,12 @@ impl App {
     fn pass_on(&self, others: &[Rc<Self>]) {
         let tell = std::mem::take(&mut self.model.borrow_mut().tell);
         for t in tell {
-            // One window is enough for what can only be used once. The main one is the first, if it is there.
-            let once = matches!(t, Tell::Draft { .. } | Tell::Problem(_));
-            let main = others.iter().find(|a| !a.solo);
-            let to: Vec<_> = match main.or(others.first()) {
-                Some(one) if once => vec![one],
+            // What can only be used once goes to one window: the one for that chat, or the main one.
+            let own = |chat| others.iter().find(|a| a.only.get() == Some(chat));
+            let main = || others.iter().find(|a| !a.solo).or(others.first());
+            let to: Vec<_> = match t {
+                Tell::Draft { chat, .. } => own(chat).or_else(main).into_iter().collect(),
+                Tell::Problem(_) => main().into_iter().collect(),
                 _ => others.iter().collect(),
             };
             to.into_iter().for_each(|a| a.model.borrow_mut().told(t.clone(), Instant::now()));
@@ -1318,10 +1324,8 @@ impl App {
 
     /// The person pressed a notification about this chat.
     fn come_to(self: &Rc<Self>, id: u64) {
-        let saved = match self.model.borrow().chats.iter().find(|c| c.id == id) {
-            Some(c) => c.saved,
-            None => return self.to_front(),
-        };
+        let chat = self.model.borrow().chats.iter().find(|c| c.id == id).map(|c| c.saved);
+        let Some(saved) = chat else { return self.to_front() };
         // It may have a window of its own.
         if let Some(a) = windows().iter().find(|a| a.solo && a.only.get() == saved && !a.closed.get()) {
             return a.to_front();

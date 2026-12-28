@@ -138,6 +138,11 @@ impl Notes {
         self.page.as_ref()?.removing.as_ref()
     }
 
+    /// The person wrote something for any folder that is not saved yet.
+    pub fn unsaved(&self) -> bool {
+        self.writing.values().any(|w| !w.text.trim().is_empty())
+    }
+
     pub fn writing(&self) -> Option<&Writing> {
         self.writing.get(self.folder()?)
     }

@@ -128,6 +128,7 @@ begin
     Own := ExpandConstant('{localappdata}\Proven');
     if not UninstallSilent and DirExists(Own) then
       if MsgBox('Delete the chats, notes and settings that Proven saved too?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
-        DelTree(Own, True, True, True);
+        if not DelTree(Own, True, True, True) then
+          MsgBox('Some of it is still in use. Close every copy of Proven, then delete this folder yourself: ' + Own, mbError, MB_OK);
   end;
 end;

@@ -21,6 +21,8 @@ const INSTALLED: &str = "installed-version.txt";
 /// What a release has: this file, and the installer that it is about.
 const NEWS: &str = "update.json";
 const SETUP: &str = "Proven-Setup.exe";
+/// What Windows says about a file that someone else holds.
+const IN_USE: i32 = 32;
 /// The longest `update.json` and installer.
 const MOST_NEWS: u64 = 1 << 16;
 const MOST_SETUP: u64 = 256 << 20;
@@ -118,7 +120,11 @@ pub fn update(
 
     let setup = own.join(SETUP);
     let result = (|| {
-        let mut file = File::create(&setup).map_err(text)?;
+        let mut file = match File::create(&setup) {
+            // The installer still runs for a window that has closed meanwhile.
+            Err(e) if cfg!(windows) && e.raw_os_error() == Some(IN_USE) => return Ok(Outcome::Busy),
+            file => file.map_err(text)?,
+        };
         system.get(&format!("{from}{SETUP}"), news.size, &mut file)?;
         drop(file);
         // Kept open until the installer is done, so that nobody can put another one in its place.

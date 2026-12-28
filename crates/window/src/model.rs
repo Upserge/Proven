@@ -954,9 +954,11 @@ impl Model {
             && !self.chats.iter().any(|c| c.thread.is_some() || c.starting || c.doomed)
     }
 
-    /// A message was typed, or files were added, and not sent.
-    pub fn has_drafts(&self) -> bool {
-        self.chats.iter().any(|c| !(c.draft.is_empty() && c.files.is_empty()))
+    /// The person wrote something that Claude does not have yet: a message, its files, or a note.
+    pub fn has_unsent(&self) -> bool {
+        let written = |c: &Chat| !(c.draft.is_empty() && c.files.is_empty() && c.first.is_none());
+        let mut asked = self.waiting.values().chain(self.out.iter().map(|(_, w)| w));
+        self.chats.iter().any(written) || self.notes.unsaved() || asked.any(|w| matches!(w, Why::Say(..)))
     }
 
     /// The window is closing, so nothing new begins.

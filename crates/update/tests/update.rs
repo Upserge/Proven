@@ -164,6 +164,21 @@ fn only_renamed_programs_are_tidied_away() {
     assert!(there("proven-window.exe") && there("notes.txt") && !there("proven-window.exe.1.old"));
 }
 
+#[cfg(windows)]
+#[test]
+fn an_installer_that_still_runs_is_waited_for() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Fake::new("1.10.0");
+    let setup = f.root.join("own/Proven-Setup.exe");
+    std::fs::create_dir_all(f.root.join("own")).unwrap();
+    std::fs::write(&setup, SETUP).unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&setup).unwrap();
+    let r = update(&f, "https://here/", &f.programs(), &f.root.join("own"), &|_| {});
+    assert_eq!((r, f.ran.get()), (Ok(Outcome::Busy), 0));
+    drop(held);
+    assert_eq!(f.update(), Ok(Outcome::Installed(Version::read("1.10.0").unwrap())));
+}
+
 /// The real way to the web, with a small server on this computer.
 #[cfg(windows)]
 #[test]

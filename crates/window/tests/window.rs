@@ -2632,3 +2632,16 @@ fn a_closed_window_waits_until_the_message_is_sent() {
     assert!(!t.m.closing());
     assert_eq!(t.m.chat().unwrap().draft, "again");
 }
+
+#[test]
+fn what_was_written_and_not_sent_is_noticed_before_a_restart() {
+    let mut m = Model::default();
+    m.new_chat(Instant::now());
+    assert!(!m.has_unsent());
+    m.draft("half a message");
+    assert!(m.has_unsent());
+    m.draft("");
+    assert!(!m.has_unsent());
+    let id = m.selected.unwrap();
+    assert!(m.attach(id, vec!["/a/file.txt".into()]) && m.has_unsent());
+}

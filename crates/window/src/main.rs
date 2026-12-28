@@ -1379,15 +1379,17 @@ impl App {
 
     /// Before a restart. Returns false if the person should know first that something else would be lost.
     fn may_restart(self: &Rc<Self>) -> bool {
-        let typed = self.model.borrow().has_drafts();
+        let typed = self.model.borrow().has_unsent();
         let runs = self.terminals.borrow().all.values().any(|t| !t.of.ended());
         let what = match (typed, runs) {
             (false, false) => return true,
-            (true, false) => "deletes the message that you have not sent",
+            (true, false) => "deletes what you wrote and have not sent",
             (false, true) => "ends what runs in the terminal",
-            (true, true) => "deletes the message that you have not sent and ends what runs in the terminal",
+            (true, true) => "deletes what you wrote and have not sent, and ends what runs in the terminal",
         };
-        if self.told_restart.replace(true) {
+        // A press long after the question is not an answer to it. It may be about something else by then.
+        let asked = self.told_restart.replace(Some((Instant::now(), what)));
+        if asked.is_some_and(|(t, about)| about == what && t.elapsed() < Duration::from_secs(30)) {
             return true;
         }
         self.model.borrow_mut().problem =

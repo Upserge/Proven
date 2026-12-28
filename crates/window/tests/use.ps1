@@ -69,14 +69,14 @@ function Click($text) {
   Start-Sleep -Milliseconds 300
 }
 # Waits until the terminal shows this.
-function Says($text) {
+function Says($text, $field = 'Terminal') {
   foreach ($i in 1..60) {
-    $t = Everything | Where-Object { $_.Current.Name -eq 'Terminal' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit } | Select-Object -First 1
+    $t = Everything | Where-Object { $_.Current.Name -eq $field -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit } | Select-Object -First 1
     $said = if ($t) { $t.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }
     if ($said -like $text) { return }
     Start-Sleep -Milliseconds 250
   }
-  Shot 'missing'; throw "Line $($MyInvocation.ScriptLineNumber): the terminal does not show ${text}: $said"
+  Shot 'missing'; throw "Line $($MyInvocation.ScriptLineNumber): '$field' does not show ${text}: $said"
 }
 # Waits until the middle of the panel has this colour, or no longer has it.
 function Colour($hex, [bool]$there = $true) {
@@ -159,6 +159,8 @@ try {
   Keys '^+b'; Keys 'file:///C:/{ENTER}'; Find 'Only addresses that begin with*' | Out-Null
   Keys '^alocalhost:8123{ENTER}'; Colour '336699'; Shot '31-browser'
   Click 'Address'; Keys '^ahello{ENTER}'; Find 'Type an address*' | Out-Null; Colour '336699'; Keys '{ESC}'
+  # An address that was not finished makes way for that of the page when the person goes on.
+  Click 'Address'; Keys '^aother.example'; Click 'Load again'; Start-Sleep 1; Says 'http://localhost:8123*' 'Address'
   Click 'Files'; Colour '336699' $false
   Click 'Browser'; Colour '336699'
   Click 'Chat: *'; Colour '336699' $false; Shot '32-menu-over-page'; Keys '{ESC}'; Colour '336699'
@@ -316,6 +318,7 @@ try {
   if ((Kept) -ne 0) { throw 'The notification about the deleted chat is still there' }
   'The window works.'
 } finally {
+  if ($other -and -not $other.HasExited) { $other.Kill() }
   if ($server -and -not $server.HasExited) { $server.Kill() }
   if ($p -and -not $p.HasExited) { $p.Kill() }
   Get-Process proven-engine -ErrorAction Ignore | Where-Object Path -Like "$here*" | Stop-Process -Force

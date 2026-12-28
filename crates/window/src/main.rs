@@ -632,10 +632,10 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
             match e {
                 // A page keeps the keys until the window asks for them.
                 WindowEvent::MouseInput { .. } => {
-                    page.leave();
-                    if let Some(w) = a.window.upgrade() {
-                        w.set_web_keys(false);
-                    }
+                    a.take_keys();
+                }
+                WindowEvent::Touch(t) if t.phase == winit::event::TouchPhase::Started => {
+                    a.take_keys();
                 }
                 WindowEvent::Moved(_) => page.moved(),
                 // The person comes back from another program to where they were.
@@ -987,14 +987,26 @@ impl App {
     #[cfg(not(windows))]
     fn place_web(&self) {}
 
+    /// The keys are for the window from now on. Says whether the page had them.
+    #[cfg(windows)]
+    fn take_keys(&self) -> bool {
+        let page = self.web.page.borrow();
+        let had = page.as_ref().is_some_and(proven_browser::Page::has_keys);
+        page.iter().for_each(proven_browser::Page::leave);
+        if let Some(w) = self.window.upgrade() {
+            w.set_web_keys(false);
+        }
+        had
+    }
+    #[cfg(not(windows))]
+    fn take_keys(&self) -> bool {
+        false
+    }
+
     #[cfg(windows)]
     fn web_told(self: &Rc<Self>, told: &proven_browser::Told) {
         use proven_browser::Told;
         let Some(w) = self.window.upgrade() else { return };
-        let leave = || {
-            self.web.page.borrow().iter().for_each(proven_browser::Page::leave);
-            w.set_web_keys(false);
-        };
         match told {
             Told::Now(now) => {
                 // Not while the person types another one.
@@ -1006,14 +1018,17 @@ impl App {
                     }
                     self.web.asked.borrow_mut().clone_from(&now.address);
                 }
+                // What was refused before is over.
+                if now.loading && !self.web.now.borrow().loading && !w.get_web_typing() {
+                    w.set_web_wrong("".into());
+                }
                 w.set_web_back(now.back);
                 w.set_web_forward(now.forward);
                 w.set_web_loading(now.loading);
                 self.web.now.replace(now.clone());
             }
             Told::Failed(why) => {
-                if self.web.page.borrow().as_ref().is_some_and(proven_browser::Page::has_keys) {
-                    leave();
+                if self.take_keys() {
                     // A page can end just when the person types something into it.
                     w.invoke_to_nowhere();
                 }
@@ -1032,15 +1047,15 @@ impl App {
                 w.set_web_keys(page.as_ref().is_some_and(proven_browser::Page::has_keys));
             }
             Told::Close => {
-                leave();
+                self.take_keys();
                 w.invoke_toggle_dock("web".into());
             }
             Told::Terminal => {
-                leave();
+                self.take_keys();
                 w.invoke_toggle_dock("terminal".into());
             }
             Told::Leave => {
-                leave();
+                self.take_keys();
                 w.invoke_to_address();
             }
         }
@@ -1463,6 +1478,7 @@ impl App {
             }
         }
         self.refresh();
+        self.take_keys();
         if let Some(w) = self.window.upgrade() {
             w.invoke_focus_box();
         }
@@ -1630,6 +1646,7 @@ impl App {
             if a.id != self.id {
                 a.to_front();
             }
+            a.take_keys();
             if let Some(w) = a.window.upgrade() {
                 w.invoke_show_chat(format!("saved/{saved}").into());
             }
@@ -1650,6 +1667,14 @@ impl App {
         // Until now it can have been behind another window, so a press may be meant for that one.
         self.model.borrow_mut().uncovered(Instant::now());
         self.refresh();
+    }
+
+    /// The same, to answer something in the chat. What is typed next is not for a page beside it.
+    fn to_box(self: &Rc<Self>) {
+        self.to_front();
+        if let Some(w) = self.window.upgrade().filter(|_| self.take_keys()) {
+            w.invoke_focus_box();
+        }
     }
 
     fn has_focus(&self) -> bool {
@@ -2086,7 +2111,7 @@ impl App {
                     let own = || windows().into_iter().find(|a| a.solo && a.only.get() == saved);
                     match window(here).filter(|a| !a.closed.get()) {
                         Some(a) => a.come_to(id),
-                        None => own().filter(|a| !a.closed.get()).iter().for_each(App::to_front),
+                        None => own().filter(|a| !a.closed.get()).iter().for_each(App::to_box),
                     }
                 });
             });
@@ -2096,12 +2121,13 @@ impl App {
     /// The person pressed a notification about this chat.
     fn come_to(self: &Rc<Self>, id: u64) {
         let chat = self.model.borrow().chats.iter().find(|c| c.id == id).map(|c| c.saved);
-        let Some(saved) = chat else { return self.to_front() };
+        let Some(saved) = chat else { return self.to_box() };
         // It may have a window of its own.
         if let Some(a) = windows().iter().find(|a| a.solo && a.only.get() == saved && !a.closed.get()) {
-            return a.to_front();
+            return a.to_box();
         }
         self.to_front();
+        self.take_keys();
         if let Some(w) = self.window.upgrade() {
             w.invoke_show_chat(id.to_string().into());
         }

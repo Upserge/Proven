@@ -73,8 +73,17 @@ pub trait System {
     fn run(&self, setup: &Path, programs: &Path) -> Result<(), String>;
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Installed(Version),
+    /// There is nothing newer.
+    Newest,
+    /// Another window is at it. Look again soon.
+    Busy,
+}
+
 /// Installs the newest release from the address `from` if it is newer than what is in the folder `programs`.
-/// Returns its version, or `None` if there was nothing to do. `found` is told before the download.
+/// `found` is told before the download.
 /// `own` is a folder for its files, where only one update runs at a time.
 pub fn update(
     system: &dyn System,
@@ -82,16 +91,15 @@ pub fn update(
     programs: &Path,
     own: &Path,
     found: &dyn Fn(Version),
-) -> Result<Option<Version>, String> {
-    let Some(have) = installed(programs) else { return Ok(None) };
+) -> Result<Outcome, String> {
+    let Some(have) = installed(programs) else { return Ok(Outcome::Newest) };
     let text = |e: io::Error| e.to_string();
     std::fs::create_dir_all(own).map_err(text)?;
     let lock =
         OpenOptions::new().write(true).create(true).truncate(false).open(own.join("lock")).map_err(text)?;
     match lock.try_lock() {
         Ok(()) => {}
-        // Another window is at it.
-        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::WouldBlock) => return Ok(Outcome::Busy),
         Err(TryLockError::Error(e)) => return Err(text(e)),
     }
 
@@ -101,7 +109,7 @@ pub fn update(
         serde_json::from_slice(&news).map_err(|_| "The answer about the newest version makes no sense.")?;
     let version = Version::read(&news.version).ok_or("The newest version has no proper number.")?;
     if version <= have {
-        return Ok(None);
+        return Ok(Outcome::Newest);
     }
     if news.size > MOST_SETUP {
         return Err("The installer is too large.".into());
@@ -121,7 +129,7 @@ pub fn update(
         system.run(&setup, programs)?;
         drop(checked);
         if installed(programs) == Some(version) {
-            Ok(Some(version))
+            Ok(Outcome::Installed(version))
         } else {
             Err("The installer ended without installing it.".into())
         }

@@ -39,8 +39,9 @@ pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::S
     let look = move || {
         // After the window has opened, and then once a day.
         let mut wait = Duration::from_secs(3);
+        let mut now = false;
         loop {
-            let now = match asked.recv_timeout(wait) {
+            now |= match asked.recv_timeout(wait) {
                 Ok(()) => true,
                 Err(RecvTimeoutError::Timeout) => false,
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -62,9 +63,16 @@ pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::S
                 tell(match (proven_update::installed(&programs), result) {
                     // Also when another window did it, or when a look for an even newer one failed.
                     (Some(v), _) if replaced(&programs) => Stage::Ready(v.to_string()),
+                    // It still says that it is looking.
+                    (_, Ok(proven_update::Outcome::Busy)) => {
+                        wait = Duration::from_secs(5);
+                        now = true;
+                        continue;
+                    }
                     (_, Ok(_)) => Stage::Newest,
                     (_, Err(why)) => Stage::Failed(why),
                 });
+                now = false;
             }
         }
     };

@@ -63,7 +63,7 @@ pub fn serve(home: &Path, idle: Duration, windows: Option<PathBuf>) -> io::Resul
         if all.quitting {
             // What the chats said last is still written down.
             let until = Instant::now() + ENDING;
-            while !all.threads.is_empty() && Instant::now() < until {
+            while (!all.threads.is_empty() || all.slow > 0) && Instant::now() < until {
                 all = engine.wait_for(all, Duration::from_millis(50));
             }
             // Let the answer reach the window.
@@ -159,10 +159,19 @@ impl Window {
             let (id, result) = match serde_json::from_slice::<Ask>(line) {
                 Ok(Ask { request: Request::Bye {}, .. }) => return Ok(()),
                 Ok(ask) if slow(&ask.request) => {
+                    let mut all = self.engine.lock();
+                    if all.quitting {
+                        drop(all);
+                        self.answer(ask.id, Err("The background process is ending. Try again.".into()))?;
+                        continue;
+                    }
                     if self.slow.fetch_add(1, Ordering::Relaxed) < SLOW {
+                        all.slow += 1;
+                        drop(all);
                         let me = Arc::clone(self);
                         std::thread::Builder::new().name("slow-request".into()).spawn(move || {
                             let result = me.engine.request(ask.request);
+                            me.engine.lock().slow -= 1;
                             me.slow.fetch_sub(1, Ordering::Relaxed);
                             if me.answer(ask.id, result).is_err() {
                                 me.conn.hang_up();
@@ -170,6 +179,7 @@ impl Window {
                         })?;
                         continue;
                     }
+                    drop(all);
                     self.slow.fetch_sub(1, Ordering::Relaxed);
                     (ask.id, Err("Still busy with earlier requests. Try again.".into()))
                 }

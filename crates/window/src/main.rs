@@ -69,7 +69,8 @@ const MODES: [(Mode, &str, &str, &str); 3] = [
 ];
 
 enum News {
-    Connected(Sender, u32),
+    /// Also whether the background process is from before an update.
+    Connected(Sender, u32, bool),
     /// Why, and whether chats still run in the background process of another version.
     Lost(String, bool),
     Message(Message),
@@ -169,6 +170,9 @@ struct App {
     closed: Cell<bool>,
     /// Chats still run in the background process of another version.
     older: Cell<bool>,
+    /// The background process is from before an update, and was asked to leave.
+    old: Cell<bool>,
+    leaving: Cell<bool>,
     /// Why there was no connection, as the person was told last.
     lost: RefCell<String>,
     model: RefCell<Model>,
@@ -195,6 +199,8 @@ struct App {
     keep: Timer,
     /// The person was told that closing the window loses edits.
     warned: Cell<bool>,
+    /// The same about a restart.
+    told_restart: Cell<bool>,
     terminals: RefCell<Terminals>,
     /// Draws the terminal, not more often than anyone can see.
     paint: Timer,
@@ -239,14 +245,15 @@ fn run() -> Result<(), String> {
     open_window(Model::default(), None)?;
     // It ends when the last window is closed.
     let done = slint::run_event_loop().map_err(|e| e.to_string());
-    for (_, app) in OPEN.take() {
-        app.finish();
-        let sender = app.sender.take();
-        if let Some(s) = sender.filter(|_| AGAIN.get()) {
-            // Refused while chats run. Then the new window goes on with this one, if it can.
-            let _ = s.send(Request::Quit {});
-        } // Dropping it says goodbye. Threads carry on.
+    let all = OPEN.take();
+    all.iter().for_each(|(_, app)| app.finish());
+    let senders: Vec<_> = all.iter().filter_map(|(_, app)| app.sender.take()).collect();
+    if let Some(s) = senders.first().filter(|_| AGAIN.get()) {
+        // Refused while chats run. Then the new window goes on with this one, if it can.
+        let _ = s.send(Request::Quit {});
     }
+    drop(senders); // Says goodbye. Threads carry on.
+    drop(all);
     if AGAIN.get() {
         let new = update_loop::programs().map(|p| p.join("proven-window.exe")).unwrap_or_default();
         std::process::Command::new(new).spawn().map_err(|e| format!("The new version did not open: {e}"))?;
@@ -286,6 +293,8 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         only: Cell::new(only),
         closed: Cell::default(),
         older: Cell::default(),
+        old: Cell::default(),
+        leaving: Cell::default(),
         lost: RefCell::default(),
         model: RefCell::new(model),
         prefs: RefCell::new(
@@ -307,6 +316,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         watch: Timer::default(),
         keep: Timer::default(),
         warned: Cell::default(),
+        told_restart: Cell::default(),
         terminals: RefCell::default(),
         paint: Timer::default(),
         web: Web::default(),
@@ -351,8 +361,11 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
 /// Closes every window, and opens the new version when they are gone.
 fn restart() {
     let open: Vec<_> = windows().into_iter().filter(|a| !a.closed.get()).collect();
-    if !open.iter().all(App::save_files) {
-        return;
+    for a in &open {
+        // The person has to see what it says, and then presses again.
+        if !a.save_files() || !a.may_restart() {
+            return a.to_front();
+        }
     }
     AGAIN.set(true);
     for a in open {
@@ -385,25 +398,18 @@ fn listen(tell: &dyn Fn(News) -> bool) {
         let problem = match connect() {
             Ok((sender, mut receiver)) => {
                 pause = Duration::from_millis(200);
-                let asks = sender.clone();
-                if !tell(News::Connected(sender, receiver.process)) {
-                    return;
-                }
                 let app = proven_update::Version::read(&receiver.app);
                 let old = app.is_none_or(|v| v < proven_update::Version::running());
-                let mut leaving = false;
+                if !tell(News::Connected(sender, receiver.process, old)) {
+                    return;
+                }
                 loop {
                     match receiver.receive() {
                         Ok(Some(m)) => {
-                            // From before an update, and its last chat has ended. The next one is the new one.
-                            if old && matches!(&m, Message::State(s) if s.threads.is_empty()) {
-                                leaving = asks.send(Request::Quit {}).is_ok();
-                            }
                             if !tell(News::Message(m)) {
                                 return;
                             }
                         }
-                        Ok(None) | Err(_) if leaving => break String::new(),
                         Ok(None) => break "The background process has ended. Connecting again.".into(),
                         Err(e) => break format!("The background process cannot be understood: {e}"),
                     }
@@ -441,9 +447,7 @@ fn connect() -> Result<(Sender, proven_link::Receiver), (String, bool)> {
             .map_err(|_| ("A newer version is installed. Restart Proven to go on.".into(), false));
     }
     open(&home, &engine).map_err(|e| match e {
-        OpenError::OtherVersion(_) => {
-            ("Chats are still running in the version from before the update. End them to go on. They stay saved.".into(), true)
-        }
+        OpenError::OtherVersion(_) => (String::new(), true),
         OpenError::Failed(e) => (format!("The background process could not be started: {e}"), false),
     })
 }
@@ -676,9 +680,6 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     w.on_restart(|| Timer::single_shot(Duration::ZERO, restart));
     let a = Rc::clone(app);
     w.on_end_older(move || {
-        a.model.borrow_mut().problem = Some("Ending the chats".into());
-        a.lost.borrow_mut().clear();
-        a.older.set(false);
         ENDING.store(true, Ordering::Release);
         // The windows connect by themselves afterwards. If the chats have not ended, they say so again.
         let end = || {
@@ -1376,6 +1377,25 @@ impl App {
         false
     }
 
+    /// Before a restart. Returns false if the person should know first that something else would be lost.
+    fn may_restart(self: &Rc<Self>) -> bool {
+        let typed = self.model.borrow().has_drafts();
+        let runs = self.terminals.borrow().all.values().any(|t| !t.of.ended());
+        let what = match (typed, runs) {
+            (false, false) => return true,
+            (true, false) => "deletes the message that you have not sent",
+            (false, true) => "ends what runs in the terminal",
+            (true, true) => "deletes the message that you have not sent and ends what runs in the terminal",
+        };
+        if self.told_restart.replace(true) {
+            return true;
+        }
+        self.model.borrow_mut().problem =
+            Some(format!("A restart {what}. Press \"Restart to update\" again to go on."));
+        self.refresh();
+        false
+    }
+
     /// Saves what was typed and waits for it. Returns the names of files where that did not work.
     fn unsaved_files(self: &Rc<Self>) -> Vec<String> {
         self.keep.stop();
@@ -1891,8 +1911,10 @@ impl App {
             let mut m = self.model.borrow_mut();
             for n in self.news.try_iter() {
                 match n {
-                    News::Connected(s, process) => {
+                    News::Connected(s, process, old) => {
                         self.older.set(false);
+                        self.old.set(old);
+                        self.leaving.set(false);
                         self.lost.borrow_mut().clear();
                         *self.sender.borrow_mut() = Some(s);
                         m.connect(process);
@@ -1902,13 +1924,21 @@ impl App {
                         self.sender.take();
                         self.older.set(older);
                         m.disconnect();
+                        if older || self.leaving.replace(false) {
+                            continue;
+                        }
                         // Not again and again, after the person has closed it.
                         if *self.lost.borrow() != why {
                             m.problem = Some(why.clone());
                             *self.lost.borrow_mut() = why;
                         }
                     }
-                    News::Message(message) => m.receive(message, now),
+                    News::Message(message) => {
+                        if matches!(message, Message::State(_)) {
+                            self.leaving.set(false);
+                        }
+                        m.receive(message, now);
+                    }
                 }
             }
         }
@@ -1918,6 +1948,12 @@ impl App {
             return self.leave();
         }
         self.post();
+        // The last chat from before an update has ended, so the new background process can take over. If a
+        // chat started meanwhile, the answer is no, and the next state asks again.
+        if self.old.get() && !self.leaving.get() && self.model.borrow().at_rest() {
+            let asked = self.sender.borrow().as_ref().is_some_and(|s| s.send(Request::Quit {}).is_ok());
+            self.leaving.set(asked);
+        }
         // Words that come back must be in the box before the next key is typed into it.
         let waits = {
             let m = self.model.borrow();
@@ -2026,6 +2062,7 @@ impl App {
         w.set_quiet(prefs.quiet);
         w.set_manual_updates(prefs.manual_updates);
         w.set_older(self.older.get());
+        w.set_ending(ENDING.load(Ordering::Relaxed));
         UPDATE.with_borrow(|(stage, ask)| {
             w.set_updates(ask.is_some());
             w.set_update_says(stage.says().into());

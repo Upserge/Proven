@@ -74,6 +74,8 @@ pub struct All {
     /// Goes up when something changed that no event tells.
     pub version: u64,
     pub windows: usize,
+    /// Requests under way that wait for a disk.
+    pub slow: usize,
     pub quitting: bool,
 }
 
@@ -382,6 +384,7 @@ impl Engine {
             log: Log::new(LOG),
             version: 0,
             windows: 0,
+            slow: 0,
             quitting: false,
         };
         let (all, changed) = (Mutex::new(all), Condvar::new());
@@ -608,11 +611,13 @@ impl Engine {
             Request::RemoveNote { folder, note, status } => self.notes.remove(folder, note, status).and(done),
             Request::Quit {} => {
                 let mut all = self.lock();
-                if all.threads.is_empty() {
+                if !all.threads.is_empty() {
+                    Err("Threads are still running.".into())
+                } else if all.slow > 0 {
+                    Err("Still busy with earlier requests.".into())
+                } else {
                     all.quitting = true;
                     done
-                } else {
-                    Err("Threads are still running.".into())
                 }
             }
             Request::MakeWay {} => {

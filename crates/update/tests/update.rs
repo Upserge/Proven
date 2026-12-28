@@ -1,6 +1,6 @@
 //! Every way an update can go, with a stand-in for the web and the installer.
 #![allow(clippy::unwrap_used)]
-use proven_update::{installed, tidy, update, System, Version};
+use proven_update::{installed, tidy, update, Outcome, System, Version};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -62,10 +62,10 @@ impl Fake {
     fn programs(&self) -> PathBuf {
         self.root.join("programs")
     }
-    fn update(&self) -> Result<Option<String>, String> {
+    fn update(&self) -> Result<Outcome, String> {
         let r = update(self, "https://here/", &self.programs(), &self.root.join("own"), &|_| {});
         assert!(!self.root.join("own/Proven-Setup.exe").exists(), "the download is not kept");
-        r.map(|v| v.map(|v| v.to_string()))
+        r
     }
 }
 
@@ -90,8 +90,8 @@ fn versions_are_three_numbers_in_order() {
 #[test]
 fn a_newer_version_is_installed_once() {
     let f = Fake::new("1.10.0");
-    assert_eq!(f.update(), Ok(Some("1.10.0".into())));
-    assert_eq!(f.update(), Ok(None));
+    assert_eq!(f.update(), Ok(Outcome::Installed(Version::read("1.10.0").unwrap())));
+    assert_eq!(f.update(), Ok(Outcome::Newest));
     assert_eq!((f.ran.get(), installed(&f.programs())), (1, Version::read("1.10.0")));
 }
 
@@ -99,7 +99,7 @@ fn a_newer_version_is_installed_once() {
 fn the_same_or_an_older_version_is_left_alone() {
     for newest in ["1.9.0", "1.8.99", "0.10.0"] {
         let f = Fake::new(newest);
-        assert_eq!((f.update(), f.ran.get()), (Ok(None), 0), "{newest}");
+        assert_eq!((f.update(), f.ran.get()), (Ok(Outcome::Newest), 0), "{newest}");
     }
 }
 
@@ -107,7 +107,7 @@ fn the_same_or_an_older_version_is_left_alone() {
 fn a_copy_that_was_not_installed_is_left_alone() {
     let f = Fake::new("1.10.0");
     std::fs::remove_file(f.programs().join("installed-version.txt")).unwrap();
-    assert_eq!((f.update(), f.ran.get()), (Ok(None), 0));
+    assert_eq!((f.update(), f.ran.get()), (Ok(Outcome::Newest), 0));
 }
 
 #[test]
@@ -148,9 +148,9 @@ fn one_update_at_a_time() {
     std::fs::create_dir_all(f.root.join("own")).unwrap();
     let lock = std::fs::File::create(f.root.join("own/lock")).unwrap();
     lock.lock().unwrap();
-    assert_eq!((f.update(), f.ran.get()), (Ok(None), 0));
+    assert_eq!((f.update(), f.ran.get()), (Ok(Outcome::Busy), 0));
     drop(lock);
-    assert_eq!(f.update(), Ok(Some("1.10.0".into())));
+    assert_eq!(f.update(), Ok(Outcome::Installed(Version::read("1.10.0").unwrap())));
 }
 
 #[test]

@@ -73,8 +73,9 @@ export component Main inherits Window {
     // Some chat runs, so there is something to stop.
     in property <bool> active;
     in property <string> problem;
-    // The problem is that chats still run in the background process from before an update.
+    // There is no connection, because chats still run in the background process from before an update.
     in property <bool> older;
+    in property <bool> ending;
     callback end-older();
     // This copy was installed, so it can be updated.
     in property <bool> updates;
@@ -632,6 +633,7 @@ export component Main inherits Window {
                     { text: root.stopped ? "Everything is stopped. No chat can start until you press Resume." : "", close: false, open: false },
                     { text: root.problem, close: true, open: false },
                     { text: root.link == "" ? "" : "Open this address in your browser?  " + root.link, close: true, open: true },
+                    { text: root.older ? "Chats from before the update are still running. End them to go on. They stay saved." : "", close: false, open: false },
                 ]: Rectangle {
                     height: bar.text == "" ? 0px : inner.preferred-height;
                     visible: bar.text != "";
@@ -642,7 +644,7 @@ export component Main inherits Window {
                         spacing: 10px;
                         Text { text: bar.text; color: Look.ink; font-size: Look.main; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; accessible-label: bar.text; }
                         if i == 0: Press { text: "Resume"; strong: true; enabled: may-resume; clicked => { root.resume(); } }
-                        if i == 1 && older: Press { text: "End chats"; strong: true; clicked => { root.end-older(); } }
+                        if i == 3: Press { text: "End chats"; strong: true; enabled: !ending; clicked => { root.end-older(); } }
                         if bar.open: Press { text: "Open link"; clicked => { root.follow-link(); } }
                         if bar.close: Press { text: "Close"; quiet: true; clicked => { if (i == 1) { root.close-problem(); } else { root.close-link(); } } }
                     }
@@ -1116,7 +1118,7 @@ export component Main inherits Window {
         }
     }
     // What comes above the page moves it down. What is pressed there has to stand still a moment first.
-    property <string> above: (stopped ? "stopped" : "") + problem + link;
+    property <string> above: (stopped ? "stopped" : "") + problem + link + (older ? "older" : "");
     changed above => { root.uncovered(); }
     property <length> side: bare ? 0px : 264px;
     property <length> room: root.width - side - dock-room;

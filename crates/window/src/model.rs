@@ -946,6 +946,19 @@ impl Model {
         self.chats.iter().any(|c| c.doomed)
     }
 
+    /// No chat runs, and nothing that was asked for is under way.
+    pub fn at_rest(&self) -> bool {
+        self.connected
+            && self.waiting.is_empty()
+            && self.out.is_empty()
+            && !self.chats.iter().any(|c| c.thread.is_some() || c.starting || c.doomed)
+    }
+
+    /// A message was typed, or files were added, and not sent.
+    pub fn has_drafts(&self) -> bool {
+        self.chats.iter().any(|c| !(c.draft.is_empty() && c.files.is_empty()))
+    }
+
     /// The window is closing, so nothing new begins.
     pub fn start_nothing(&mut self) {
         self.out.retain(|(_, why)| !matches!(why, Why::Start(_)));

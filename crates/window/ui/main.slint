@@ -1,9 +1,10 @@
 import { ListView, ScrollView, AboutSlint } from "std-widgets.slint";
-import { Look, Press, Words, Panel, Reader, Unread, Field, Icon, IconPress, LinePress, ThemePress, Choice, Choices, Switch, Drawn, Ring, Bar, Used } from "parts.slint";
-import { Kind, Row, RowView } from "rows.slint";
+import { Look, Press, Panel, Field, Icon, IconPress, LinePress, ThemePress, Choice, Choices, Switch, Drawn, Bar, Used } from "parts.slint";
+import { Kind, Row } from "rows.slint";
+import { Pane, Act, ChatPane, PaneHead } from "pane.slint";
 import { Shared, SharedNotes } from "notes.slint";
 import { Changed, Changes, Line, Sign } from "changes.slint";
-export { Look, Kind, Row, Shared, Choice, Used, Changed, Line, Sign }
+export { Pane, Act, Look, Kind, Row, Shared, Choice, Used, Changed, Line, Sign }
 
 // A line in the list of chats: a chat, or a heading above some.
 export struct Entry {
@@ -30,7 +31,7 @@ export component Main inherits Window {
     title: solo && window-title != "" ? window-title : "Proven";
     preferred-width: solo ? 760px : 1100px;
     preferred-height: 760px;
-    min-width: 640px;
+    min-width: split ? side + 761px : 640px;
     min-height: 480px;
     background: Look.page;
     default-font-family: "Segoe UI";
@@ -39,15 +40,30 @@ export component Main inherits Window {
     // The window is for one chat, whose title it has. The list of chats is in the main window.
     in property <bool> solo;
     in property <string> window-title;
+    // There is no main window.
+    in property <bool> orphan;
+    callback show-all();
     callback open-window(string);
     // Which key was held when a chat in the list was pressed.
     property <bool> held-control;
+    property <bool> held-alt;
     in property <[Entry]> chats;
-    in property <[Row]> rows;
-    in property <string> heading;
-    in property <string> status;
-    in property <bool> working;
-    in property <bool> running;
+    // One or two chats. The left one is always there.
+    in property <Pane> first;
+    in property <Pane> second;
+    in property <[Row]> first-rows;
+    in property <[Row]> second-rows;
+    in-out property <string> first-draft;
+    in-out property <string> second-draft;
+    in property <bool> split;
+    // Which of them the person used last, and what is about that chat.
+    in property <int> at;
+    property <Pane> now: at == 0 ? first : second;
+    callback open-beside(string);
+    // Closes the chat that was used last.
+    callback close-pane();
+    // How much of the room the left one has.
+    property <float> share: 0.5;
     in property <bool> connected;
     in property <bool> stopped;
     // Some chat runs, so there is something to stop.
@@ -55,68 +71,21 @@ export component Main inherits Window {
     in property <string> problem;
     in property <string> link;
 
-    // The chat has not begun, so its folder can be chosen.
-    in property <bool> choosing;
-    // It is the main chat of a project, and what that means in its mode.
-    in property <bool> project;
-    in property <string> project-hint;
-    // The chat that started this one, or nothing.
-    in property <string> main-chat;
-    in property <string> main-title;
-    in property <string> folder;
-    in property <string> folder-name;
     in property <[Choice]> folders;
-    // Files that go with the next message.
-    in property <[string]> files;
     in property <bool> may-add;
-    // Files that fit what follows the last "@". They can hide a part of a request.
     in property <[string]> names;
-    property <int> name: 0;
-    changed names => { name = 0; }
-    in property <string> model-name;
     in property <[Choice]> models;
-    in property <bool> may-model;
-    in property <bool> may-effort;
-    // How full the conversation is, and how much of the plan is used. Empty if nobody knows.
-    in property <[Used]> usage;
-    callback look-at-usage();
-    in property <string> mode-name;
     in property <[Choice]> modes;
-    in property <bool> may-mode;
-
-    in property <bool> asking;
-    in property <string> ask-folder;
-    in property <string> ask-program;
-    // Which question this is.
-    in property <string> ask;
-    in property <string> findings;
-    in property <int> findings-count;
-
-    in property <int> cards;
-    in property <string> card;
-    in property <string> card-tool;
-    in property <string> card-details;
-    // It is a plan that Claude wants to begin with.
-    in property <bool> card-plan;
-    in property <bool> may-allow;
-    in property <bool> may-trust;
+    callback look-at-usage();
     in property <bool> may-resume;
-    // The chat is in the history. Deleting it is asked about first.
-    in property <bool> saved;
-    in property <bool> pinned;
-    in property <bool> archived;
     in property <int> deleting-count;
     in property <string> deleting-what;
     in property <int> deleting-kept;
-    in property <bool> can-delete;
     in property <bool> deleting;
     in property <bool> may-delete;
-    // Which chat this is, and which one is being renamed.
-    in property <string> chat;
+    // Which chat is being renamed.
     property <string> renamed;
-    property <bool> renaming: renamed == chat && chat != "";
-
-    in-out property <string> draft;
+    property <bool> renaming: renamed == now.chat && now.chat != "";
 
     // The window's own choices.
     in property <bool> by-folder;
@@ -160,10 +129,7 @@ export component Main inherits Window {
     // "settings", "shortcuts", "about", or nothing.
     out property <string> page;
     property <bool> setting: page != "" && page != "changes";
-    // What Claude changed in the files of this chat.
     in property <[Changed]> changed-files;
-    in property <string> changed-lines;
-    in property <bool> earlier;
     in property <int> file-shown;
     in property <[Line]> file-lines;
     callback show-file(int);
@@ -183,13 +149,12 @@ export component Main inherits Window {
     public function show-chat(id: string) { close-menu(); if (searching) { close-search(); } root.pick-none(); open-chat(id); }
     // Something is in front of the window, so nothing behind it can be pressed.
     // The second answer of the question has the keyboard.
-    property <bool> second;
+    property <bool> agreeing;
     property <bool> front: menu != "" || searching || deleting;
 
     // The page with shared notes.
     in property <bool> noting;
-    in property <bool> has-notes;
-    in property <int> chat-notes-waiting;
+    in property <string> notes-heading;
     in property <int> all-notes-waiting;
     in property <bool> notes-loaded;
     in property <bool> notes-failing;
@@ -219,7 +184,6 @@ export component Main inherits Window {
     callback save-note();
     // Something else is where the chat would be.
     property <bool> covered: page != "" || noting;
-    property <bool> start: choosing && !asking && !covered;
 
     callback new-chat();
     callback new-project();
@@ -227,7 +191,6 @@ export component Main inherits Window {
     // The next or the previous chat.
     callback step(int);
     callback search(string);
-    callback rename(string);
     callback pin(string, bool);
     callback ask-delete();
     callback keep();
@@ -240,46 +203,21 @@ export component Main inherits Window {
     callback set-appearance(int);
     callback set-theme(int);
     callback browse();
-    callback add-files();
-    callback remove-file(int);
-    // Takes files or a picture from the clipboard. False if it has only text.
-    callback paste() -> bool;
-    callback at-cursor(string, int);
-    callback pick-name(int);
-    public function cursor-to(at: int) { box.focus(); box.set-selection-offsets(at, at); }
-    callback send(string) -> bool;
-    callback typed(string);
-    callback interrupt();
     callback stop-everything();
     callback resume();
     // Something in front of the chat is gone.
     callback uncovered();
-    callback trust();
-    callback do-not-trust();
-    callback answer(string, bool);
-    // Whether files may be changed without asking.
-    callback begin-plan(string, bool);
-    callback open-tool(int);
-    callback ask-link(string);
     callback follow-link();
-    // The person moved the conversation.
-    callback scrolled();
-    // The conversation has more or less room now.
-    callback resized();
     callback close-problem();
     callback close-link();
 
-    // Is the end of the conversation in view? Asked before new rows arrive.
-    public pure function at-end() -> bool {
-        return list.content-height <= list.visible-height
-            || list.content-y <= list.visible-height - list.content-height + 20px;
-    }
-    public function to-end() { list.content-y = min(0px, list.visible-height - list.content-height); }
+    public function cursor-to(offset: int) { if (at == 0) { left.cursor-to(offset); } else { right.cursor-to(offset); } }
+    public function to-end(which: int) { if (which == 0) { left.to-end(); } else { right.to-end(); } }
     public function focus-box() { to-box(); }
     // To the message box, or if it is not there, to the window, which still takes shortcuts.
-    function to-box() { if (covered || asking) { all-keys.focus(); } else { box.focus(); } }
+    function to-box() { if (covered) { all-keys.focus(); } else if (at == 0) { left.to-box(); } else { right.to-box(); } }
     // The box comes and goes with what is shown.
-    property <bool> boxed: !covered && !asking;
+    property <bool> boxed: !covered && !now.asking;
     changed boxed => { if (!front && !renaming && !note-writing) { to-box(); } }
 
     function close-page() { page = ""; root.uncovered(); to-box(); }
@@ -297,11 +235,9 @@ export component Main inherits Window {
         menu-above = above;
         menu = m;
     }
-    function open-folders() { open-menu("folder", folder-press.absolute-position.x, folder-press.absolute-position.y + (start ? folder-press.height + 4px : -6px), !start); }
-    function open-usage() { root.look-at-usage(); open-menu("usage", usage-press.absolute-position.x + usage-press.width - 300px, usage-press.absolute-position.y + (start ? usage-press.height + 4px : -6px), !start); }
-    function open-models() { if (may-model || may-effort) { open-menu("model", model-press.absolute-position.x + model-press.width - 300px, model-press.absolute-position.y + (start ? model-press.height + 4px : -6px), !start); } }
-    function open-modes() { if (may-mode) { open-menu("mode", mode-press.absolute-position.x, mode-press.absolute-position.y + (start ? mode-press.height + 4px : -6px), !start); } }
     function open-chat(id: string) { renamed = ""; page = ""; root.pick(id); to-box(); }
+    function beside(id: string) { renamed = ""; page = ""; root.open-beside(id); to-box(); }
+    function leave() { renamed = ""; root.close-pane(); to-box(); }
     function begin(main: bool) {
         renamed = "";
         page = "";
@@ -329,6 +265,10 @@ export component Main inherits Window {
             root.pin(menu-chat, !menu-pinned);
         } else if (c == "window") {
             root.open-window(menu-chat);
+        } else if (c == "all") {
+            root.show-all();
+        } else if (c == "beside") {
+            beside(menu-chat);
         } else if (from-menu == "move") {
             root.put(menu-chat, c);
         } else if (from-menu == "section") {
@@ -341,23 +281,22 @@ export component Main inherits Window {
             root.archive(menu-chat, !menu-archived);
         } else if (from-menu == "chat") {
             // The rest is done where the person can see which chat it is.
-            if (menu-chat != chat || covered) { open-chat(menu-chat); }
-            if (c == "rename") { renamed = chat; }
+            if (menu-chat != now.chat || covered) { open-chat(menu-chat); }
+            if (c == "rename") { renamed = now.chat; }
             if (c == "notes") { root.open-notes(); }
             if (c == "delete") { root.ask-delete(); }
         }
     }
     property <string> from-menu;
-    // There is something to send.
-    property <bool> something: box.text != "" || files.length > 0;
-    function say() {
-        if (choosing && folder == "") { open-folders(); return; }
-        if (root.send(box.text)) { root.draft = ""; }
-        to-box();
+    // The menu about a chat that is shown, not about the picked ones.
+    function offer-shown(x: length, y: length) {
+        root.pick-none();
+        menu-chat = now.chat;
+        menu-saved = now.saved;
+        menu-pinned = now.pinned;
+        menu-archived = now.archived;
+        open-menu("chat", x, y, false);
     }
-
-    // Puts words on the clipboard.
-    copier := TextInput { x: -10px; width: 1px; height: 1px; visible: false; accessible-role: none; }
 
     all-keys := FocusScope {
         // A press beside everything leaves the cursor where it is.
@@ -368,7 +307,7 @@ export component Main inherits Window {
         capture-key-pressed(e) => {
             if (front && !e.modifiers.control && (e.text == Key.Tab || e.text == Key.Backtab)) {
                 // Not to what is behind.
-                if (deleting) { second = !second; } else if (menu == "folder" || menu == "move" || menu == "section") { menu-field = !menu-field; }
+                if (deleting) { agreeing = !agreeing; } else if (menu == "folder" || menu == "move" || menu == "section") { menu-field = !menu-field; }
                 return accept;
             }
             if (page != "" && !front && e.text == Key.Escape) { close-page(); return accept; }
@@ -377,6 +316,7 @@ export component Main inherits Window {
                 if (e.text == Key.Escape) { root.keep(); root.uncovered(); to-box(); return accept; }
                 return reject;
             }
+            if (split && !front && !covered && !e.repeat && e.modifiers.control && (e.modifiers.alt ? e.text == "w" || e.text == "W" : e.text == "\\")) { leave(); return accept; }
             if (!e.modifiers.control || e.modifiers.alt || e.repeat) { return reject; }
             // These are about the list of chats, or about all windows.
             if (solo && (e.text == "n" || e.text == "k" || e.text == "/" || e.text == "," || e.text == Key.Tab || e.text == Key.Backtab)) { return accept; }
@@ -387,8 +327,8 @@ export component Main inherits Window {
             if (front) { return reject; }
             if (e.text == "o") { root.set-view(mod(view + 1, 3)); return accept; }
             if (e.text == Key.Tab || e.text == Key.Backtab) { page = ""; renamed = ""; root.step(e.modifiers.shift || e.text == Key.Backtab ? -1 : 1); to-box(); return accept; }
-            if (e.modifiers.shift && (e.text == "I" || e.text == "i" || e.text == "E" || e.text == "e") && !covered && !asking) { open-models(); return accept; }
-            if (e.modifiers.shift && (e.text == "M" || e.text == "m") && !covered && !asking) { open-modes(); return accept; }
+            if (e.modifiers.shift && (e.text == "I" || e.text == "i" || e.text == "E" || e.text == "e") && !covered && !now.asking) { if (at == 0) { left.open-models(); } else { right.open-models(); } return accept; }
+            if (e.modifiers.shift && (e.text == "M" || e.text == "m") && !covered && !now.asking) { if (at == 0) { left.open-modes(); } else { right.open-modes(); } return accept; }
             return reject;
         }
 
@@ -411,8 +351,8 @@ export component Main inherits Window {
                         IconPress { name: "Hide sidebar"; draws: Drawn.side; clicked => { root.set-narrow(true); if (!renaming && !note-writing) { to-box(); } } }
                     }
                     Rectangle { height: 4px; }
-                    LinePress { text: "New chat"; draws: Drawn.plus; hint: "Ctrl+N"; on: choosing && !project && !covered; clicked => { begin(false); } }
-                    LinePress { text: "New project"; draws: Drawn.project; on: choosing && project && !covered; clicked => { begin(true); } }
+                    LinePress { text: "New chat"; draws: Drawn.plus; hint: "Ctrl+N"; on: now.choosing && !now.project && !covered; clicked => { begin(false); } }
+                    LinePress { text: "New project"; draws: Drawn.project; on: now.choosing && now.project && !covered; clicked => { begin(true); } }
                     ListView {
                         vertical-stretch: 1;
                         for c[i] in chats: Rectangle {
@@ -426,11 +366,12 @@ export component Main inherits Window {
                                 accessible-label: c.title + ", " + c.folder + (c.nested ? ", started by Claude" : "") + (c.status == "" ? "" : ", " + c.status);
                                 accessible-checkable: picking;
                                 accessible-checked: c.picked;
-                                accessible-action-default => { held-control = false; press(); }
+                                accessible-action-default => { held-control = false; held-alt = false; press(); }
                             }
                             function press() {
                                 if (picking) { root.toggle-pick(c.id); }
                                 else if (held-control && c.saved) { root.open-window(c.id); }
+                                else if (held-alt) { beside(c.id); }
                                 else { open-chat(c.id); }
                             }
                             function offer-section(x: length, y: length) {
@@ -442,13 +383,13 @@ export component Main inherits Window {
                                 menu-saved = c.saved;
                                 menu-pinned = c.pinned;
                                 menu-archived = c.archived;
-                                open-menu("chat", x, y, y > root.height - 260px);
+                                open-menu("chat", x, y, y > root.height - 290px);
                             }
                             t := TouchArea {
                                 enabled: !c.heading || c.own;
                                 clicked => { if (!c.heading) { press(); } }
                                 pointer-event(e) => {
-                                    if (e.kind == PointerEventKind.down) { held-control = e.modifiers.control; }
+                                    if (e.kind == PointerEventKind.down) { held-control = e.modifiers.control; held-alt = e.modifiers.alt; }
                                     if (picking || e.button != PointerEventButton.right || e.kind != PointerEventKind.up) { return; }
                                     if (c.heading) {
                                         offer-section(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
@@ -539,7 +480,7 @@ export component Main inherits Window {
                     if narrow && !solo: IconPress { name: "Show sidebar"; draws: Drawn.side; clicked => { root.set-narrow(false); if (!renaming && !note-writing) { to-box(); } } }
                     if narrow && !solo: IconPress { name: "New chat"; draws: Drawn.plus; clicked => { begin(false); } }
                     if narrow && !solo: IconPress { name: "New project"; draws: Drawn.project; clicked => { begin(true); } }
-                    if narrow && !solo && active && !stopped: LinePress { height: 30px; max-width: self.preferred-width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
+                    if ((narrow && !solo) || (solo && orphan)) && active && !stopped: LinePress { height: 30px; max-width: self.preferred-width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
                     if narrow && !solo && all-notes-waiting > 0 && !noting: LinePress {
                         height: 30px;
                         max-width: self.preferred-width;
@@ -548,62 +489,40 @@ export component Main inherits Window {
                         text: all-notes-waiting == 1 ? "1 note to approve" : all-notes-waiting + " notes to approve";
                         clicked => { renamed = ""; page = ""; root.open-waiting-notes(); }
                     }
-                    if renaming && saved && !covered: Field {
-                        height: 30px;
-                        width: min(420px, root.width * 0.4);
-                        name: "New name";
-                        text: heading;
-                        init => { self.start(); }
-                        accepted(t) => { root.rename(t); renamed = ""; to-box(); }
-                        escaped => { renamed = ""; to-box(); }
+                    if !covered: PaneHead {
+                        which: 0;
+                        active: at == 0;
+                        split: root.split;
+                        p: first;
+                        connected: root.connected;
+                        solo: root.solo;
+                        renaming: root.renaming && active;
+                        offer(x, y) => { offer-shown(x, y); }
+                        open-chat(id) => { root.open-chat(id); }
+                        open-changes => { renamed = ""; root.open-changes(); }
+                        open-notes => { renamed = ""; root.open-notes(); }
+                        renamed => { root.renamed = ""; to-box(); }
+                        close => { leave(); }
                     }
-                    if !covered && !(renaming && saved): title := LinePress {
-                        max-width: self.preferred-width;
-                        visible: !start;
-                        height: 30px;
-                        text: heading;
-                        name: "Chat: " + heading;
-                        opens: !asking;
-                        enabled: !asking;
-                        opacity: 1;
-                        clicked => {
-                            // This menu is about this chat, not about the picked ones.
-                            root.pick-none();
-                            menu-chat = chat;
-                            menu-saved = saved;
-                            menu-pinned = pinned;
-                            menu-archived = archived;
-                            open-menu("chat", self.absolute-position.x, self.absolute-position.y + 34px, false);
-                        }
+                    if !covered && split: PaneHead {
+                        // As wide as what is below it. The left one gets what the presses before it leave.
+                        width: room - left-room - 9px;
+                        which: 1;
+                        active: at == 1;
+                        split: true;
+                        p: second;
+                        connected: root.connected;
+                        solo: root.solo;
+                        renaming: root.renaming && active;
+                        offer(x, y) => { offer-shown(x, y); }
+                        open-chat(id) => { root.open-chat(id); }
+                        open-changes => { renamed = ""; root.open-changes(); }
+                        open-notes => { renamed = ""; root.open-notes(); }
+                        renamed => { root.renamed = ""; to-box(); }
+                        close => { leave(); }
                     }
-                    if main-chat != "" && !solo && !asking && !covered: LinePress {
-                        height: 30px;
-                        max-width: min(self.preferred-width, 240px);
-                        draws: Drawn.project;
-                        text: main-title;
-                        name: "Go to the main chat: " + main-title;
-                        clicked => { open-chat(main-chat); }
-                    }
-                    if covered: HorizontalLayout { padding-left: 8px; Text { text: setting ? "Settings" : page == "changes" ? "Changes" : heading; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; } }
-                    Rectangle { horizontal-stretch: 1; min-width: 0px; }
-                    Text { text: (covered && page != "changes") || (talking && working && connected) ? "" : status; color: Look.faint; font-size: Look.small; vertical-alignment: center; }
-                    if (changed-files.length > 0 || earlier) && !asking && !covered: LinePress {
-                        height: 30px;
-                        width: self.preferred-width;
-                        draws: Drawn.file;
-                        text: earlier ? "Changes" : changed-lines;
-                        name: earlier ? "Changes" : "Changes: " + changed-lines;
-                        clicked => { renamed = ""; root.open-changes(); }
-                    }
-                    if has-notes && !asking && !covered: LinePress {
-                        height: 30px;
-                        max-width: self.preferred-width;
-                        draws: Drawn.note;
-                        alert: chat-notes-waiting > 0;
-                        text: chat-notes-waiting > 0 ? "Notes (" + chat-notes-waiting + " to approve)" : "Notes";
-                        enabled: connected;
-                        clicked => { renamed = ""; root.open-notes(); }
-                    }
+                    if covered: HorizontalLayout { padding-left: 8px; Text { text: setting ? "Settings" : page == "changes" ? "Changes" : notes-heading; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; } }
+                    if covered: Rectangle { horizontal-stretch: 1; min-width: 0px; }
                     if page != "" || (noting && !note-writing && note-removing.id == ""): IconPress {
                         name: "Close";
                         draws: Drawn.close;
@@ -633,8 +552,8 @@ export component Main inherits Window {
                     file: file-shown;
                     lines: file-lines;
                     show-file(i) => { root.show-file(i); to-box(); }
-                    earlier: earlier;
-                    show-earlier => { root.open-tool(0); to-box(); }
+                    earlier: now.earlier;
+                    show-earlier => { Act.open-tool(0); to-box(); }
                 }
                 if setting: Rectangle {
                     vertical-stretch: 1;
@@ -696,6 +615,8 @@ export component Main inherits Window {
                                         { does: "New chat", keys: "Ctrl+N" },
                                         { does: "Search chats", keys: "Ctrl+K" },
                                         { does: "Next or previous chat", keys: "Ctrl+Tab, Ctrl+Shift+Tab" },
+                                        { does: "Open a chat in split view", keys: "Alt+click" },
+                                        { does: "Close a chat in split view", keys: "Ctrl+\\, Ctrl+Alt+W" },
                                         { does: "Open a chat in a new window", keys: "Ctrl+click" },
                                         { does: "Send", keys: "Enter" },
                                         { does: "New line", keys: "Shift+Enter" },
@@ -757,300 +678,55 @@ export component Main inherits Window {
                     cancel => { root.cancel-note(); }
                     save => { root.save-note(); }
                 }
-                if !covered && asking: Rectangle {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        x: (parent.width - self.width) / 2;
-                        y: 0;
-                        width: min(740px, parent.width);
+                Rectangle {
+                    visible: !covered;
+                    vertical-stretch: covered ? 0 : 1;
+                    preferred-height: 0px;
+                    max-height: covered ? 0px : 100000px;
+                    left := ChatPane {
+                        x: 0;
+                        width: left-room;
                         height: parent.height;
-                        padding: 24px;
-                        spacing: 12px;
-                        Text { text: "Do you trust this folder?"; font-size: Look.title; font-weight: 600; color: Look.ink; }
-                        Text { text: ask-folder; font-family: Look.mono; color: Look.ink; wrap: char-wrap; }
-                        Text { text: "Claude program: " + ask-program; font-size: Look.small; color: Look.faint; wrap: char-wrap; }
-                        Text {
-                            text: findings-count == 0
-                                ? "This folder's own settings do not start anything. Claude will still ask before it uses most tools here."
-                                : "If you trust it, its settings and files will do the following (" + findings-count + " in all):";
-                            color: Look.ink;
-                            wrap: word-wrap;
-                        }
-                        all := Reader {
-                            vertical-stretch: 1;
-                            min-height: findings-count == 0 ? 24px : 80px;
-                            max-height: max(24px, self.wanted);
-                            background: findings-count == 0 ? transparent : Look.code;
-                            name: "What this folder does";
-                            of: ask;
-                            text: findings;
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Unread { visible: !all.read; }
-                            Press { text: "Do not trust"; clicked => { root.do-not-trust(); to-box(); } }
-                            Press { text: "Trust and start"; strong: true; enabled: may-trust && all.read && !front; clicked => { root.trust(); to-box(); } }
-                        }
-                        Rectangle { vertical-stretch: 0.01; }
+                        which: 0;
+                        active: at == 0;
+                        p: first;
+                        rows: first-rows;
+                        draft <=> first-draft;
+                        covered: root.covered;
+                        blocked: front;
+                        connected: root.connected;
+                        may-add: root.may-add;
+                        names: at == 0 ? root.names : [];
+                        no-box => { all-keys.focus(); }
+                        open-menu(m, x, y, above) => { if (m == "usage") { root.look-at-usage(); } root.open-menu(m, x, y, above); }
                     }
-                }
-                Rectangle {
-                    visible: start;
-                    vertical-stretch: start ? 1 : 0;
-                    preferred-height: 0px;
-                    max-height: start ? 100000px : 0px;
-                    if start: VerticalLayout {
-                        x: (parent.width - self.width) / 2;
-                        y: parent.height - self.height - 8px;
-                        width: wide;
-                        height: self.preferred-height;
-                        spacing: 8px;
-                        Text {
-                            text: project ? "New project" : "New chat";
-                            font-size: Look.title;
-                            font-weight: 600;
-                            color: Look.ink;
-                            wrap: word-wrap;
-                            horizontal-alignment: center;
-                        }
-                        if project: Text { text: project-hint; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+                    right := ChatPane {
+                        visible: split && !covered;
+                        x: left.width + 1px;
+                        width: room - left-room - (split ? 1px : 0px);
+                        height: parent.height;
+                        which: 1;
+                        active: at == 1;
+                        p: second;
+                        rows: second-rows;
+                        draft <=> second-draft;
+                        covered: root.covered;
+                        blocked: front;
+                        connected: root.connected;
+                        may-add: root.may-add;
+                        names: at == 1 ? root.names : [];
+                        no-box => { all-keys.focus(); }
+                        open-menu(m, x, y, above) => { if (m == "usage") { root.look-at-usage(); } root.open-menu(m, x, y, above); }
                     }
-                }
-                Rectangle {
-                    visible: !covered && !choosing && !asking;
-                    vertical-stretch: self.visible ? 1 : 0;
-                    min-height: self.visible && cards == 0 ? 50px : 0px;
-                    preferred-height: 0px;
-                    max-height: self.visible ? 100000px : 0px;
-                    list := ListView {
-                        width: 100%;
-                        height: 100%;
-                        scrolled => { root.scrolled(); }
-                        changed visible-height => { root.resized(); }
-                        for r in rows: RowView {
-                            part: r;
-                            open-tool(i) => { root.open-tool(i); }
-                            open-link(l) => { root.ask-link(l); }
-                            copy(t) => { copier.text = t; copier.select-all(); copier.copy(); copier.text = ""; }
+                    if split: Rectangle {
+                        x: left.width - 4px;
+                        width: 9px;
+                        Rectangle { width: 1px; background: Look.line; }
+                        // Moves the line between them.
+                        edge := TouchArea {
+                            mouse-cursor: ew-resize;
+                            moved => { share = max(0.1, min(0.9, (left.width + self.mouse-x - self.pressed-x) / room)); }
                         }
-                    }
-                    if talking && !at-end(): Rectangle {
-                        x: (parent.width - self.width) / 2;
-                        y: parent.height - self.height - 8px;
-                        width: 34px;
-                        height: 34px;
-                        border-radius: 17px;
-                        background: Look.raised;
-                        border-width: 1px;
-                        border-color: Look.line;
-                        IconPress { x: 2px; y: 2px; name: "Go to the end"; draws: Drawn.bottom; clicked => { root.to-end(); root.scrolled(); } }
-                    }
-                }
-                // It keeps its place, so that the conversation does not move when Claude begins or is done.
-                if talking && cards == 0: HorizontalLayout {
-                    padding-left: max(20px, (root.width - side - 740px) / 2);
-                    padding-top: 6px;
-                    height: 28px;
-                    spacing: 8px;
-                    VerticalLayout {
-                        alignment: center;
-                        if working: Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Look.accent; opacity: 0.65 + 0.35 * sin(animation-tick() / 1.4s * 360deg); }
-                    }
-                    if working: Text { text: "Working"; color: Look.faint; font-size: Look.main; vertical-alignment: center; }
-                }
-                HorizontalLayout {
-                    visible: cards > 0 && !covered;
-                    height: self.visible ? min(self.preferred-height, root.height * 0.7) : 0px;
-                    alignment: center;
-                    Panel {
-                        width: wide;
-                        border-color: Look.accent;
-                        VerticalLayout {
-                            padding: 14px;
-                            spacing: 10px;
-                            Text { text: (card-plan ? "Begin with this plan?" : "Allow Claude to use " + card-tool + "?") + (cards > 1 ? "  (1 of " + cards + ")" : ""); font-weight: 600; color: Look.ink; wrap: char-wrap; }
-                            request := Reader {
-                                height: min(self.wanted, root.height * 0.3);
-                                name: card-plan ? "The plan" : "What Claude asks for";
-                                prose: card-plan;
-                                of: card;
-                                text: card-details;
-                            }
-                            // On a narrow window they go below each other, so that each can be read.
-                            FlexboxLayout {
-                                spacing: 8px;
-                                alignment: LayoutAlignment.end;
-                                Unread { visible: !request.read; }
-                                Press { text: card-plan ? "Keep planning" : "Deny"; clicked => { root.answer(card, false); to-box(); } }
-                                if card-plan: Press { text: "Begin, accept edits"; enabled: may-allow && request.read && !front && names.length == 0; clicked => { root.begin-plan(card, true); to-box(); } }
-                                if card-plan: Press { text: "Begin, ask before edits"; strong: true; enabled: may-allow && request.read && !front && names.length == 0; clicked => { root.begin-plan(card, false); to-box(); } }
-                                if !card-plan: Press { text: "Allow once"; strong: true; enabled: may-allow && request.read && !front && names.length == 0; clicked => { root.answer(card, true); to-box(); } }
-                            }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    visible: !asking && !covered;
-                    height: self.visible ? self.preferred-height : 0px;
-                    padding-top: 10px;
-                    alignment: center;
-                    box-panel := Panel {
-                        width: wide;
-                        border-radius: 16px;
-                        height: max(start ? 96px : 58px, min(220px, box.preferred-height + 28px)) + (files.length > 0 ? 38px : 0px);
-                        if files.length > 0: Flickable {
-                            x: 11px;
-                            y: 9px;
-                            width: parent.width - 22px;
-                            height: 30px;
-                            content-width: max(self.width, chips.preferred-width);
-                            content-height: self.height;
-                            chips := HorizontalLayout {
-                                spacing: 6px;
-                                alignment: LayoutAlignment.start;
-                                for f[i] in files: Rectangle {
-                                    background: Look.code;
-                                    border-radius: 8px;
-                                    accessible-role: groupbox;
-                                    accessible-label: "File: " + f;
-                                    HorizontalLayout {
-                                        padding-left: 7px;
-                                        padding-right: 2px;
-                                        spacing: 5px;
-                                        VerticalLayout { alignment: center; Icon { size: 16px; draws: Drawn.file; } }
-                                        Text { max-width: 220px; text: f; font-size: Look.main; color: Look.ink; vertical-alignment: center; overflow: elide; }
-                                        VerticalLayout { alignment: center; IconPress { size: 24px; name: "Remove " + f; draws: Drawn.close; clicked => { root.remove-file(i); to-box(); } } }
-                                    }
-                                }
-                            }
-                        }
-                        border-color: box.has-focus ? Look.accent : Look.line;
-                        HorizontalLayout {
-                            padding: 11px;
-                            padding-top: files.length > 0 ? 49px : 11px;
-                            padding-left: 16px;
-                            spacing: 8px;
-                            scroll := Flickable {
-                                horizontal-stretch: 1;
-                                content-width: self.width;
-                                content-height: max(self.height, box.preferred-height);
-                                interactive: false;
-                                if box.text == "": Text { text: running || !choosing ? "Reply to Claude" : project ? "Describe the project" : "Describe a task or ask a question"; color: Look.faint; font-size: Look.main; y: 7px; x: 0px; }
-                                box := TextInput {
-                                    y: 7px;
-                                    width: parent.width;
-                                    height: max(self.preferred-height, scroll.height - 7px);
-                                    single-line: false;
-                                    wrap: word-wrap;
-                                    font-size: Look.main;
-                                    color: Look.ink;
-                                    selection-background-color: Look.accent.with-alpha(0.35);
-                                    text <=> root.draft;
-                                    accessible-role: text-input;
-                                    accessible-label: "Message";
-                                    edited => { root.typed(self.text); root.at-cursor(self.text, self.cursor-position-byte-offset); }
-                                    changed cursor-position-byte-offset => { root.at-cursor(self.text, self.cursor-position-byte-offset); }
-                                    changed has-focus => { root.at-cursor(self.has-focus ? self.text : "", self.has-focus ? self.cursor-position-byte-offset : 0); }
-                                    cursor-position-changed(c) => {
-                                        if (c.y + scroll.content-y < 0) { scroll.content-y = -c.y; }
-                                        if (c.y + 30px + scroll.content-y > scroll.height) { scroll.content-y = scroll.height - c.y - 30px; }
-                                    }
-                                    key-pressed(e) => {
-                                        if (names.length > 0 && !e.modifiers.control) {
-                                            if (e.text == Key.DownArrow) { name = mod(name + 1, names.length); return accept; }
-                                            if (e.text == Key.UpArrow) { name = mod(name - 1 + names.length, names.length); return accept; }
-                                            if (e.text == Key.Escape) { root.at-cursor("", 0); return accept; }
-                                            if ((e.text == Key.Return && !e.modifiers.shift) || e.text == Key.Tab) { if (!e.repeat) { root.pick-name(name); } return accept; }
-                                        }
-                                        if (e.modifiers.control && !e.modifiers.alt && !e.repeat && (e.text == "v" || e.text == "V") && root.paste()) { return accept; }
-                                        if (e.text == Key.Return && !e.modifiers.shift) {
-                                            if (!e.repeat && something) { say(); }
-                                            return accept;
-                                        }
-                                        if (e.text == Key.Escape && root.working) { root.interrupt(); return accept; }
-                                        return reject;
-                                    }
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: end;
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    if working: IconPress { size: 34px; name: "Stop"; draws: Drawn.stop; filled: true; strong: !something; clicked => { root.interrupt(); } }
-                                    if !working || something: IconPress { size: 34px; name: "Send"; draws: Drawn.up; strong: true; enabled: connected && something; clicked => { say(); } }
-                                }
-                            }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    visible: !asking && !covered;
-                    height: self.visible ? 42px : 0px;
-                    padding-top: 4px;
-                    padding-bottom: 8px;
-                    alignment: center;
-                    HorizontalLayout {
-                        width: wide;
-                        spacing: 2px;
-                        if may-add: VerticalLayout { alignment: center; IconPress { name: "Add files"; draws: Drawn.plus; clicked => { root.add-files(); } } }
-                        folder-press := LinePress {
-                            max-width: min(self.preferred-width, 260px);
-                            height: 30px;
-                            draws: Drawn.folder;
-                            text: folder == "" ? "Choose a folder" : folder-name;
-                            name: "Folder: " + folder;
-                            opens: true;
-                            enabled: choosing;
-                            clicked => { open-folders(); }
-                        }
-                        // What Claude may do stays readable in a narrow window.
-                        mode-press := LinePress { height: 30px; min-width: self.preferred-width; max-width: self.preferred-width; draws: Drawn.hand; text: mode-name; name: "Permission mode: " + mode-name; opens: true; enabled: may-mode; clicked => { open-modes(); } }
-                        Rectangle { horizontal-stretch: 1; }
-                        model-press := LinePress { height: 30px; max-width: self.preferred-width; text: model-name; name: "Model: " + model-name; opens: true; enabled: may-model || may-effort; clicked => { open-models(); } }
-                        usage-press := Rectangle {
-                            width: self.visible || talking ? 30px : 0px;
-                            visible: usage.length > 0;
-                            VerticalLayout {
-                                alignment: center;
-                                around := IconPress {
-                                    name: usage.length > 0 ? usage[0].name + ": " + usage[0].text : "";
-                                    enabled: usage-press.visible;
-                                    clicked => { open-usage(); }
-                                    Ring { x: 7px; y: 7px; part: usage.length > 0 ? usage[0].part : 0; ink: self.part > 0.85 ? Look.accent : Look.faint; }
-                                }
-                            }
-                        }
-                    }
-                }
-                Rectangle { visible: start; vertical-stretch: start ? 1.3 : 0; preferred-height: 0px; max-height: start ? 100000px : 0px; }
-            }
-        }
-
-        // Files to choose from while a name is typed after "@".
-        if names.length > 0 && !front && !covered && !asking: Panel {
-            x: box-panel.absolute-position.x;
-            y: start ? box-panel.absolute-position.y + box-panel.height + 4px : box-panel.absolute-position.y - self.height - 4px;
-            width: min(box-panel.width, 460px);
-            height: found-names.preferred-height;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000030;
-            drop-shadow-offset-y: 4px;
-            found-names := VerticalLayout {
-                padding: 5px;
-                for n[i] in names: Rectangle {
-                    height: 30px;
-                    border-radius: 6px;
-                    background: i == name || pick.has-hover ? Look.hover : transparent;
-                    accessible-role: button;
-                    accessible-label: n;
-                    accessible-action-default => { root.pick-name(i); }
-                    pick := TouchArea { clicked => { root.pick-name(i); } }
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 7px;
-                        VerticalLayout { alignment: center; Icon { size: 16px; draws: Drawn.file; } }
-                        Text { accessible-role: none; text: n; font-size: Look.main; color: Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                     }
                 }
             }
@@ -1090,19 +766,21 @@ export component Main inherits Window {
                                 { id: "archived", text: "Show archived chats", on: show-archived },
                                 { id: "some", text: "Select chats" },
                             ] : solo ? [
+                                { id: "all", text: "Show all chats" },
                                 { id: "pin", text: menu-pinned ? "Unpin" : "Pin" },
                                 { id: "rename", text: "Rename", off: !connected },
-                                { id: "archive", text: "Archive", off: !connected || !can-delete },
+                                { id: "archive", text: menu-archived ? "Unarchive" : "Archive", off: !connected || (!menu-archived && !now.can-delete) },
                                 { id: "notes", text: "Shared notes", off: !connected },
-                                { id: "delete", text: "Delete", off: !connected || !can-delete },
+                                { id: "delete", text: "Delete", off: !connected || !now.can-delete },
                             ] : [
-                                { id: "window", text: "Open in new window", off: !menu-saved },
+                                { id: "beside", text: "Open in split view", off: menu-chat == first.chat || (split && menu-chat == second.chat) },
+                            { id: "window", text: "Open in new window", off: !menu-saved },
                                 { id: "pin", text: menu-pinned ? "Unpin" : "Pin", off: !menu-saved },
                                 { id: "rename", text: "Rename", off: !menu-saved || !connected },
                                 { id: "move", text: "Move to section", off: !menu-saved },
-                                { id: "archive", text: menu-archived ? "Unarchive" : "Archive", off: !menu-saved || !connected || (!menu-archived && menu-chat == chat && !can-delete) },
+                                { id: "archive", text: menu-archived ? "Unarchive" : "Archive", off: !menu-saved || !connected || (!menu-archived && menu-chat == now.chat && !now.can-delete) },
                                 { id: "notes", text: "Shared notes", off: !connected },
-                                { id: "delete", text: "Delete", off: !menu-saved || !connected || (menu-chat == chat && !can-delete) },
+                                { id: "delete", text: "Delete", off: !menu-saved || !connected || (menu-chat == now.chat && !now.can-delete) },
                             ];
                         chosen(c) => { root.chosen(c); }
                         escaped => { close-menu(); }
@@ -1129,9 +807,9 @@ export component Main inherits Window {
                         padding: 8px;
                         padding-top: 0px;
                         spacing: 14px;
-                        for u in usage: Bar { of: u; }
+                        for u in now.usage: Bar { of: u; }
                     }
-                    if menu == "model" && running && may-model: Text { text: "Claude restarts in this chat when you change the model."; font-size: Look.small; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+                    if menu == "model" && now.running && now.may-model: Text { text: "Claude restarts in this chat when you change the model."; font-size: Look.small; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
                 }
             }
         }
@@ -1197,9 +875,9 @@ export component Main inherits Window {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 // The keyboard is here now, and not in the box behind.
-                property <bool> on-second: second;
-                changed on-second => { if (second) { yes.take-keys(); } else { no.take-keys(); } }
-                init => { second = false; no.take-keys(); }
+                property <bool> on-second: agreeing;
+                changed on-second => { if (agreeing) { yes.take-keys(); } else { no.take-keys(); } }
+                init => { agreeing = false; no.take-keys(); }
                 ask-again := VerticalLayout {
                     padding: 20px;
                     spacing: 12px;
@@ -1226,6 +904,6 @@ export component Main inherits Window {
     property <string> above: (stopped ? "stopped" : "") + problem + link;
     changed above => { root.uncovered(); }
     property <length> side: bare ? 0px : 264px;
-    property <length> wide: min(740px, root.width - side - 40px);
-    property <bool> talking: !covered && !choosing && !asking;
+    property <length> room: root.width - side;
+    property <length> left-room: split ? max(380px, min(room - 381px, room * share)) : room;
 }

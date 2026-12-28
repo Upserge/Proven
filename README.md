@@ -40,7 +40,7 @@ A ring next to the model shows how full the conversation is and how much of your
 
 Ctrl+O shows more or less of the steps Claude takes. What needs your answer is always shown, and so is a step that failed or was refused, unless the chat history does not say so. Chats can be put in sections of your own, archived, or deleted several at a time after one question. When Claude is done or needs you while you are in another window, Windows shows a notification with the title of the chat. The settings turn that off.
 
-A chat can have a window of its own: hold Ctrl and click it in the list, or choose it in its menu.
+Two chats fit next to each other: hold Alt and click the second one in the list. With Ctrl, the chat gets a window of its own. The menu of each chat has both.
 
 The page with changes lists what Claude's own editing tools changed in a chat. Where `claude` does not say which lines those were, as for its helper agents and notebooks, the page says so. What a command changed is not in it.
 

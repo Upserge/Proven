@@ -296,10 +296,41 @@ pub enum Alert {
     NeedsYou,
 }
 
+/// What the background process does not tell the other windows of this app, about a chat by its number in the
+/// history.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tell {
+    /// What a chat that does not run goes on with.
+    Chosen {
+        chat: u64,
+        mode: Mode,
+        model: Option<String>,
+        effort: Option<Effort>,
+    },
+    Named {
+        chat: u64,
+        title: String,
+    },
+    Deleted {
+        chat: u64,
+    },
+    /// Typed but not sent in a window that is closed.
+    Draft {
+        chat: u64,
+        text: String,
+        files: Vec<String>,
+    },
+    Problem(String),
+}
+
 #[derive(Debug, Default)]
 pub struct Model {
     pub chats: Vec<Chat>,
+    /// The chat that the person used last, which is what the next press is about.
     pub selected: Option<u64>,
+    /// The one next to it, if two are shown, and whether `selected` is on the right.
+    pub beside: Option<u64>,
+    pub on_right: bool,
     pub trusted: Vec<String>,
     /// The model for new chats.
     pub model: Option<String>,
@@ -335,6 +366,8 @@ pub struct Model {
     pub picked: Option<BTreeSet<u64>>,
     /// What happened in which chat, to be shown outside the window.
     pub alerts: Vec<(u64, Alert)>,
+    /// To be passed on to the other windows.
+    pub tell: Vec<Tell>,
     /// Chats that were deleted, with their numbers here and in the history. Nothing outside the window may
     /// show them any more.
     pub deleted: Vec<(u64, Option<u64>)>,
@@ -464,6 +497,86 @@ impl Model {
         self.chats.iter().find(|c| Some(c.id) == self.selected)
     }
 
+    /// The chats on the screen, from left to right.
+    pub fn shown(&self) -> Vec<&Chat> {
+        let mut ids = vec![self.selected, self.beside];
+        if self.on_right {
+            ids.reverse();
+        }
+        ids.into_iter().filter_map(|id| self.chats.iter().find(|c| Some(c.id) == id)).collect()
+    }
+
+    /// The person goes on in the other chat on the screen. Both stay where they are, so nothing there has
+    /// only just come up.
+    pub fn turn(&mut self) {
+        if let Some(other) = self.beside {
+            self.beside = self.selected.replace(other);
+            self.on_right = !self.on_right;
+        }
+    }
+
+    /// Shows this chat where the selected one is, or goes to it if it is next to that one.
+    fn show(&mut self, id: u64) {
+        if self.beside == Some(id) {
+            self.turn();
+        } else {
+            self.selected = Some(id);
+        }
+    }
+
+    /// Shows this chat next to the selected one, on the right or in place of the one that is there.
+    pub fn open_beside(&mut self, id: u64, now: Instant) {
+        if !self.chats.iter().any(|c| c.id == id) {
+            return;
+        }
+        if self.selected != Some(id) && self.beside != Some(id) {
+            self.on_right &= self.beside.is_some();
+            self.beside = Some(id);
+            self.turn();
+        }
+        self.select(id, now);
+    }
+
+    /// Takes the selected chat off the screen, if there is another one.
+    pub fn close_pane(&mut self, now: Instant) {
+        if let Some(other) = self.beside.take() {
+            self.on_right = false;
+            self.select(other, now);
+        }
+    }
+
+    /// These chats are gone or put away, so only another one can stay on the screen.
+    fn leave(&mut self, gone: impl Fn(&Chat) -> bool, now: Instant) {
+        let gone =
+            |id: Option<u64>| id.is_some_and(|id| self.chats.iter().find(|c| c.id == id).is_none_or(&gone));
+        let (selected, beside) = (gone(self.selected), gone(self.beside));
+        if beside {
+            (self.beside, self.on_right) = (None, false);
+        }
+        if selected {
+            if self.beside.is_some() {
+                self.close_pane(now);
+            } else {
+                self.new_chat(now);
+            }
+        } else if beside {
+            // The other one has more room now.
+            self.uncovered(now);
+        }
+    }
+
+    /// The chat with the first number is the one with the second number now.
+    fn became(&mut self, old: u64, new: u64) {
+        for on in [&mut self.selected, &mut self.beside] {
+            if *on == Some(old) {
+                *on = Some(new);
+            }
+        }
+        if self.selected == self.beside {
+            (self.beside, self.on_right) = (None, false);
+        }
+    }
+
     fn get(&mut self, id: u64) -> Option<&mut Chat> {
         let c = self.chats.iter_mut().find(|c| c.id == id)?;
         c.version += 1;
@@ -555,7 +668,8 @@ impl Model {
                 id
             }
         };
-        self.selected = Some(id);
+        self.show(id);
+        self.uncovered(now);
     }
 
     /// Goes to the chat that many places further in this list, and around at its ends.
@@ -571,17 +685,24 @@ impl Model {
     }
 
     pub fn select(&mut self, id: u64, now: Instant) {
-        self.selected = Some(id);
+        self.show(id);
         self.notes.close();
         self.deleting = None;
         self.uncovered(now);
         self.load();
     }
 
-    /// Asks for what is in the selected chat, if that is not here yet. It replaces what is here, so this
+    /// Asks for what is in the chats on the screen, if that is not here yet. It replaces what is here, so this
     /// waits until Claude does nothing in it.
     fn load(&mut self) {
-        let Some(c) = self.selected.filter(|_| self.connected).and_then(|id| self.get(id)) else { return };
+        for id in [self.selected, self.beside].into_iter().flatten() {
+            self.load_one(id);
+        }
+    }
+
+    fn load_one(&mut self, id: u64) {
+        let connected = self.connected;
+        let Some(c) = self.get(id).filter(|_| connected) else { return };
         let quiet = !c.starting
             && !c.doomed
             && (c.thread.is_none() || (c.status == Status::Idle && c.cards.is_empty()));
@@ -630,6 +751,74 @@ impl Model {
             next: self.next,
             ..Self::default()
         })
+    }
+
+    /// Another window says what the person did there.
+    pub fn told(&mut self, t: Tell, now: Instant) {
+        let chat = match &t {
+            Tell::Problem(p) => return self.problem = Some(p.clone()),
+            Tell::Chosen { chat, .. }
+            | Tell::Named { chat, .. }
+            | Tell::Deleted { chat }
+            | Tell::Draft { chat, .. } => *chat,
+        };
+        let Some(id) = self.chats.iter().find(|c| c.saved == Some(chat)).map(|c| c.id) else { return };
+        let Some(c) = self.get(id) else { return };
+        match t {
+            Tell::Chosen { mode, model, effort, .. } if c.thread.is_none() && !c.starting => {
+                (c.mode, c.wanted, c.model, c.effort) = (Some(mode), None, model, effort);
+            }
+            Tell::Named { title, .. } => c.name = title,
+            // One that is starting finds out by itself.
+            Tell::Deleted { .. } if !c.starting => {
+                c.stopped();
+                let before = self.tell.len();
+                self.vanished(id, now);
+                // The other window knows.
+                self.tell.truncate(before);
+            }
+            Tell::Draft { text, files, .. } => {
+                let parts = [c.draft.as_str(), &text].into_iter().filter(|p| !p.is_empty());
+                c.draft = parts.collect::<Vec<_>>().join("\n");
+                c.files.retain(|f| !files.contains(f));
+                c.files.extend(files);
+                c.given_back += 1;
+            }
+            _ => {}
+        }
+    }
+
+    /// Tells the other windows what this chat goes on with, if it does not run.
+    fn chosen(&mut self, id: u64) {
+        let Some(c) = self.chats.iter().find(|c| c.id == id && c.thread.is_none()) else { return };
+        if let Some(chat) = c.saved {
+            let (mode, model, effort) = (self.mode_of(c), c.model.clone(), c.effort);
+            self.tell.push(Tell::Chosen { chat, mode, model, effort });
+        }
+    }
+
+    /// The window is closed, and others are open. Is something under way that the person sent or confirmed?
+    pub fn closing(&mut self) -> bool {
+        // Nobody can answer this here any more.
+        let asked: Vec<_> = self.chats.iter().filter(|c| c.look.is_some()).map(|c| c.id).collect();
+        asked.into_iter().for_each(|id| self.give_back(id));
+        let mut waiting = self.waiting.values().chain(self.out.iter().map(|(_, w)| w));
+        self.connected
+            && (self.busy_deleting()
+                || self.chats.iter().any(|c| c.starting)
+                || waiting.any(|w| matches!(w, Why::Say(..))))
+    }
+
+    /// The window is closed and done. What is not sent goes to another one.
+    pub fn leave_drafts(&mut self) {
+        for c in &mut self.chats {
+            let Some(chat) = c.saved.filter(|_| !(c.draft.is_empty() && c.files.is_empty())) else {
+                continue;
+            };
+            let (text, files) = (std::mem::take(&mut c.draft), std::mem::take(&mut c.files));
+            self.tell.push(Tell::Draft { chat, text, files });
+        }
+        self.tell.extend(self.problem.take().filter(|_| self.connected).map(Tell::Problem));
     }
 
     /// Adds a saved chat, below those that are here. Returns the window's number for it.
@@ -738,9 +927,7 @@ impl Model {
             }
             saved.extend(c.saved);
         }
-        if self.chat().is_some_and(|c| c.saved.is_some_and(|s| saved.contains(&s))) {
-            self.new_chat(now);
-        }
+        self.leave(|c| c.saved.is_some_and(|s| saved.contains(&s)), now);
         self.picked = None;
         self.stay(ids.len().saturating_sub(saved.len()));
         saved
@@ -827,11 +1014,13 @@ impl Model {
         }
     }
 
-    /// The selected chat was not on the screen until now. What it asks has only just come up, however
-    /// long it waited.
+    /// What is on the screen was not there until now, or was in another place. What it asks has only just
+    /// come up, however long it waited.
     pub fn uncovered(&mut self, now: Instant) {
-        if let Some(c) = self.selected.and_then(|id| self.get(id)) {
-            (c.since, c.seen) = (now, now);
+        for id in [self.selected, self.beside].into_iter().flatten() {
+            if let Some(c) = self.get(id) {
+                (c.since, c.seen) = (now, now);
+            }
         }
         self.notes.uncovered(now);
         if let Some((_, since)) = &mut self.deleting {
@@ -876,10 +1065,12 @@ impl Model {
     /// Can the model of the selected chat be chosen now? One that runs has to end first, so Claude may not
     /// be busy in it, and it must be saved to go on.
     pub fn may_choose_model(&self) -> bool {
-        self.chat().is_some_and(|c| {
-            let idle = c.saved.is_some() && c.status == Status::Idle && c.cards.is_empty() && self.connected;
-            !c.starting && !c.doomed && (c.thread.is_none() || idle)
-        })
+        self.chat().is_some_and(|c| self.may_choose_model_of(c))
+    }
+
+    pub fn may_choose_model_of(&self, c: &Chat) -> bool {
+        let idle = c.saved.is_some() && c.status == Status::Idle && c.cards.is_empty() && self.connected;
+        !c.starting && !c.doomed && (c.thread.is_none() || idle)
     }
 
     /// Chooses the model of the selected chat.
@@ -903,7 +1094,7 @@ impl Model {
                 self.out.push((Request::End { thread }, Why::Restart(id)));
             }
             None if c.fresh() => self.model = model,
-            None => {}
+            None => self.chosen(id),
         }
     }
 
@@ -914,7 +1105,7 @@ impl Model {
 
     /// Can that be chosen now? It counts from the next message, so also while Claude is busy.
     pub fn may_choose_effort(&self) -> bool {
-        self.connected && self.chat().is_some_and(|c| !c.starting && !c.restarting && !c.doomed)
+        self.may_choose_mode()
     }
 
     /// `None` leaves it to Claude, which only a chat that does not run can go back to.
@@ -934,6 +1125,8 @@ impl Model {
         if let Some(c) = self.selected.and_then(|id| self.get(id)) {
             c.effort = effort;
             c.unconfirmed = c.thread.is_some();
+            let id = c.id;
+            self.chosen(id);
         }
     }
 
@@ -947,7 +1140,12 @@ impl Model {
 
     /// Can the mode of the selected chat be chosen now? Also while Claude is busy in it.
     pub fn may_choose_mode(&self) -> bool {
-        self.connected && self.chat().is_some_and(|c| !c.starting && !c.restarting && !c.doomed)
+        self.chat().is_some_and(|c| self.may_choose_mode_of(c))
+    }
+
+    /// The same goes for the effort.
+    pub fn may_choose_mode_of(&self, c: &Chat) -> bool {
+        self.connected && !c.starting && !c.restarting && !c.doomed
     }
 
     /// Chooses the mode of the selected chat. What is shown changes once Claude says that it is in it.
@@ -962,10 +1160,12 @@ impl Model {
             self.out.push((Request::SetMode { thread, mode }, Why::Other));
         } else {
             (c.mode, c.wanted, c.picked_mode) = (Some(mode), None, true);
+            let id = c.id;
             // Its main chat can start it again without this window.
             if let Some(chat) = c.saved {
                 self.out.push((Request::KeepMode { chat, mode }, Why::Other));
             }
+            self.chosen(id);
         }
         self.keep_mode(folder, mode);
     }
@@ -1033,8 +1233,11 @@ impl Model {
 
     /// Has the question about trust been on the screen long enough to be meant?
     pub fn may_trust(&self, now: Instant) -> bool {
-        self.connected
-            && self.chat().is_some_and(|c| c.look.is_some() && now.duration_since(c.seen) >= SETTLE)
+        self.chat().is_some_and(|c| self.may_trust_in(c, now))
+    }
+
+    pub fn may_trust_in(&self, c: &Chat, now: Instant) -> bool {
+        self.connected && c.look.is_some() && now.duration_since(c.seen) >= SETTLE
     }
 
     /// The person agrees to exactly what `look` showed them.
@@ -1076,13 +1279,15 @@ impl Model {
 
     /// The card that is shown, if it may be answered with "Allow" now.
     pub fn may_allow(&self, now: Instant) -> bool {
+        self.chat().is_some_and(|c| self.may_allow_in(c, now))
+    }
+
+    pub fn may_allow_in(&self, c: &Chat, now: Instant) -> bool {
+        let answered = |w: &Why| *w == Why::Answer(c.id);
         self.connected
-            && self.chat().is_some_and(|c| !c.cards.is_empty() && now.duration_since(c.since) >= SETTLE)
-            && !self
-                .waiting
-                .values()
-                .chain(self.out.iter().map(|(_, w)| w))
-                .any(|w| Some(w) == self.selected.map(Why::Answer).as_ref())
+            && !c.cards.is_empty()
+            && now.duration_since(c.since) >= SETTLE
+            && !self.waiting.values().chain(self.out.iter().map(|(_, w)| w)).any(answered)
     }
 
     /// The person answered this card, which must be the one that is shown. Every thread counts its cards
@@ -1274,7 +1479,9 @@ impl Model {
             }
             (Why::Rename(id, title), _) => {
                 if let Some(c) = self.get(id) {
-                    c.name = title;
+                    c.name.clone_from(&title);
+                    let chat = c.saved;
+                    self.tell.extend(chat.map(|chat| Tell::Named { chat, title }));
                 }
                 self.look_for();
             }
@@ -1301,14 +1508,12 @@ impl Model {
         let saved = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved);
         self.found.retain(|f| Some(f.chat.chat) != saved);
         self.deleted.push((id, saved));
+        self.tell.extend(saved.map(|chat| Tell::Deleted { chat }));
         if let Some(at) = self.chats.iter().position(|c| c.id == id) {
             let c = self.chats.remove(at);
             self.forgotten.extend(c.unsent());
         }
-        if self.selected == Some(id) {
-            self.selected = None;
-            self.new_chat(now);
-        }
+        self.leave(|_| false, now);
     }
 
     /// The same, found out by asking for what is in it.
@@ -1324,6 +1529,12 @@ impl Model {
             }
             return;
         }
+        self.vanished(id, now);
+    }
+
+    /// The chat is not in the history any more. It goes, unless something is typed there.
+    fn vanished(&mut self, id: u64, now: Instant) {
+        let Some(c) = self.get(id) else { return };
         c.items.retain(|i| !is_ours(i));
         if c.items.is_empty() && c.draft.is_empty() && c.files.is_empty() {
             return self.remove(id, now);
@@ -1437,8 +1648,8 @@ impl Model {
         // Its first events can arrive before the answer that says whose it is, and so can its end.
         let early = self.chats.iter().position(|c| c.latest == Some(thread) && c.id != id);
         let early = early.map(|i| self.chats.remove(i));
-        if early.as_ref().is_some_and(|e| self.selected == Some(e.id)) {
-            self.selected = Some(id);
+        if let Some(e) = &early {
+            self.became(e.id, id);
         }
         let Some(c) = self.get(id) else { return };
         c.starting = false;
@@ -1726,9 +1937,7 @@ impl Model {
         let other = |c: &Chat| c.id != id && c.saved == Some(saved) && c.thread.is_none() && !c.starting;
         while let Some(at) = self.chats.iter().position(other) {
             let old = self.chats.remove(at);
-            if self.selected == Some(old.id) {
-                self.selected = Some(id);
-            }
+            self.became(old.id, id);
             if let Some(c) = self.get(id) {
                 (c.loaded, c.holes) = (Loaded::No, true);
                 c.name = old.name;

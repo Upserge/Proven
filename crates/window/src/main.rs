@@ -8,6 +8,7 @@ mod ui {
 use proven_link::{open, Author, Effort, Message, Mode, Note, OpenError, Sender, Status, Team};
 use proven_window::changes::{self, Sign};
 use proven_window::files;
+use proven_window::greetings;
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{short_folder, summary, Alert, Chat, Item, Model, USUAL};
@@ -153,6 +154,7 @@ fn run() -> Result<(), String> {
     if !cfg!(windows) {
         window.global::<ui::Look>().set_mono("DejaVu Sans Mono".into());
     }
+    window.set_greeting(greetings::next("").into());
     app.model.borrow_mut().modes = app.prefs.borrow().modes.clone();
     app.model.borrow_mut().new_chat(Instant::now());
     connect_presses(&window, &app);
@@ -246,7 +248,14 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
             app.refresh();
         }
     }
-    w.on_new_chat(on(app, |m| m.new_chat(Instant::now())));
+    let begin = on(app, |m| m.new_chat(Instant::now()));
+    let greeted = w.as_weak();
+    w.on_new_chat(move || {
+        if let Some(w) = greeted.upgrade() {
+            w.set_greeting(greetings::next(&w.get_greeting()).into());
+        }
+        begin();
+    });
     w.on_new_project(on(app, |m| m.new_project(Instant::now())));
     w.on_interrupt(on(app, Model::interrupt));
     w.on_stop_everything(on(app, Model::stop_everything));

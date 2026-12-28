@@ -1,5 +1,5 @@
-# Installs, updates and uninstalls the way a person would. $Before has a window that looks for releases at
-# http://127.0.0.1:8124/, where this offers the programs in $Programs as a newer version.
+# Installs, updates and uninstalls the way a person would. $Before has version 0.0.1, which looks for releases at
+# http://127.0.0.1:8124/, where this offers the programs in $Programs.
 param([string]$Before, [string]$Programs = 'target/release')
 $ErrorActionPreference = 'Stop'
 $folder = "$env:LOCALAPPDATA\Programs\Proven"
@@ -9,8 +9,9 @@ if (Test-Path $folder) { throw 'Proven is installed here. This test would remove
 $work = Join-Path ($env:RUNNER_TEMP ?? $env:TEMP) 'proven-installer-test'
 Remove-Item -Recurse -Force $work -ErrorAction Ignore
 $env:PROVEN_HOME = "$work\home"
-& $PSScriptRoot/installer.ps1 -Programs $Before -Out "$work/first" -Version 0.1.0 | Out-Null
-& $PSScriptRoot/installer.ps1 -Programs $Programs -Out "$work/next" -Version 99.0.0 | Out-Null
+& $PSScriptRoot/installer.ps1 -Programs $Before -Out "$work/first" -Version 0.0.1 | Out-Null
+& $PSScriptRoot/installer.ps1 -Programs $Programs -Out "$work/next" | Out-Null
+$version = (Get-Content "$work/next/update.json" -Raw | ConvertFrom-Json).version
 $here = $folder
 . $PSScriptRoot/../crates/window/tests/hands.ps1
 
@@ -24,7 +25,7 @@ function Running($name) { @(Get-Process $name -ErrorAction Ignore | Where-Object
 try {
   if (Setup "$work\first\Proven-Setup.exe" 'install') { throw 'It was not installed' }
   if (-not (Test-Path $link)) { throw 'It is not in the Start menu' }
-  if ((Get-ItemProperty $entry).DisplayVersion -ne '0.1.0') { throw 'Windows does not list it' }
+  if ((Get-ItemProperty $entry).DisplayVersion -ne '0.0.1') { throw 'Windows does not list it' }
 
   # A download that is not the announced one changes nothing, and the window says so.
   $damaged = New-Item -ItemType Directory "$work\web"
@@ -35,15 +36,15 @@ try {
   foreach ($i in 1..60) { try { Invoke-WebRequest http://127.0.0.1:8124/update.json -UseBasicParsing | Out-Null; break } catch { Start-Sleep -Milliseconds 250 } }
   Open-Window
   Click 'Settings'; Find 'The update did not work. The download is damaged*' | Out-Null; Shot '40-update-failed'
-  if ((Get-Content "$folder\installed-version.txt") -ne '0.1.0') { throw 'A damaged update was installed' }
+  if ((Get-Content "$folder\installed-version.txt") -ne '0.0.1') { throw 'A damaged update was installed' }
 
   # The right one is installed while the window and the background process run.
   Copy-Item "$work\next\Proven-Setup.exe" $damaged -Force
   $engine = (Running 'proven-engine').Id
   Click 'Look for updates'
-  Find 'Restart to use version 99.0.0' | Out-Null; Shot '41-update-ready'
+  Find "Restart to use version $version" | Out-Null; Shot '41-update-ready'
   if ($p.HasExited -or -not (Get-Process -Id $engine -ErrorAction Ignore)) { throw 'The update ended something' }
-  if ((Get-ItemProperty $entry).DisplayVersion -ne '99.0.0') { throw 'Windows does not list the new version' }
+  if ((Get-ItemProperty $entry).DisplayVersion -ne $version) { throw 'Windows does not list the new version' }
   if (-not (Same "$folder\proven-window.exe" "$Programs\proven-window.exe")) { throw 'The window was not replaced' }
   Click 'Restart to update'
   if (-not $p.WaitForExit(15000)) { throw 'The earlier window is still open' }
@@ -51,7 +52,9 @@ try {
   if ($new.Count -ne 1) { throw 'The new window did not open' }
   $p = $new[0]; $h = $p.MainWindowHandle
   $root = [System.Windows.Automation.AutomationElement]::FromHandle($h)
-  Find 'Message' | Out-Null; Start-Sleep 5; Shot '42-updated'
+  Find 'Message' | Out-Null
+  foreach ($i in 1..60) { if (-not (Test-Path "$folder\*.old")) { break }; Start-Sleep -Milliseconds 250 }
+  Shot '42-updated'
   if (Get-Process -Id $engine -ErrorAction Ignore) { throw 'The earlier background process still runs' }
   if ((Running 'proven-engine').Count -ne 1) { throw 'There is no new background process' }
   if (Test-Path "$folder\*.old") { throw 'The earlier programs are still there' }

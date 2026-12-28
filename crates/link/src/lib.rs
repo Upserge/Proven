@@ -22,6 +22,12 @@ use std::path::PathBuf;
 /// version, so that after an update a newer window can ask an older background process to make way.
 pub const VERSION: u32 = 8;
 
+/// The version of the app that this program is part of. Another one is set only to test updates.
+pub const APP: &str = match option_env!("PROVEN_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// The folder in `home` for pictures that the person pasted. A message names each one as `@"path"`, and
 /// deleting its chat deletes it.
 pub const PICTURES: &str = "pictures";
@@ -374,6 +380,9 @@ pub enum Message {
     /// Always the first.
     Welcome {
         version: u32,
+        /// The version of the app, such as `1.2.3`.
+        #[serde(default)]
+        app: String,
     },
     Answer {
         id: u64,

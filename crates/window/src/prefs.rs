@@ -104,6 +104,14 @@ impl Prefs {
         }
     }
 
+    /// Does the person let the app update itself? No, if what they chose cannot be read.
+    pub fn may_update(home: &Path) -> bool {
+        match std::fs::read(home.join(FILE)) {
+            Ok(file) => serde_json::from_slice::<Self>(&file).is_ok_and(|p| !p.manual_updates),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        }
+    }
+
     /// Makes one change to what is kept now, which another window may have changed too.
     pub fn change(home: &Path, f: impl FnOnce(&mut Self)) -> io::Result<Self> {
         let mut prefs = Self::load(home)?;

@@ -86,6 +86,8 @@ pub struct Receiver {
     lines: Lines<Conn>,
     /// The background process's own process number.
     pub process: u32,
+    /// The version of the app that it is part of.
+    pub app: String,
 }
 
 impl Receiver {
@@ -185,10 +187,11 @@ pub fn connect(home: &Path) -> io::Result<(Sender, Receiver, u32)> {
     let mut hello = serde_json::to_vec(&Hello { version: VERSION })?;
     hello.push(b'\n');
     (&conn).write_all(&hello)?;
-    let mut receiver = Receiver { lines: Lines::new(conn.clone(), MOST), process };
-    let Some(Message::Welcome { version }) = receiver.receive()? else {
+    let mut receiver = Receiver { lines: Lines::new(conn.clone(), MOST), process, app: String::new() };
+    let Some(Message::Welcome { version, app }) = receiver.receive()? else {
         return Err(io::Error::other("the background process refused this window"));
     };
+    receiver.app = app;
     let out = Out { conn, turn: Mutex::new(()), next: AtomicU64::new(1) };
     Ok((Sender(Arc::new(out)), receiver, version))
 }

@@ -3480,6 +3480,7 @@ dependencies = [
 name = "proven-update"
 version = "0.1.0"
 dependencies = [
+ "proven-link",
  "serde",
  "serde_json",
  "sha2",

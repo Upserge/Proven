@@ -100,6 +100,7 @@ jobs:
       - name: Build a window to update from
         env:
           PROVEN_UPDATES_FROM: http://127.0.0.1:8124/
+          PROVEN_VERSION: 0.0.1
         run: |
           cargo build --locked --release --workspace --bins --examples
           mkdir "$RUNNER_TEMP/before"

@@ -41,7 +41,7 @@ impl Version {
 
     /// Of this program.
     pub fn running() -> Self {
-        Self::read(env!("CARGO_PKG_VERSION")).unwrap_or(Self([0; 3]))
+        Self::read(proven_link::APP).unwrap_or(Self([0; 3]))
     }
 }
 

@@ -1,8 +1,14 @@
 //! Looks for a newer version now and then, and installs it while the window is used. Nothing happens in a copy
 //! that was not installed.
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
 
 pub use proven_window::updates::Stage;
+
+/// The person turned automatic updates off in this window. Counts even if that could not be saved.
+pub static MANUAL: AtomicBool = AtomicBool::new(false);
 
 /// Where releases are. Set while building, for the test of the installer only.
 #[cfg(windows)]
@@ -31,7 +37,6 @@ pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::S
     proven_update::installed(&programs)?;
     let (ask, asked) = channel();
     let look = move || {
-        proven_update::tidy(&programs);
         // After the window has opened, and then once a day.
         let mut wait = Duration::from_secs(3);
         loop {
@@ -40,9 +45,11 @@ pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::S
                 Err(RecvTimeoutError::Timeout) => false,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
+            // What was renamed may only have ended by now.
+            proven_update::tidy(&programs);
             wait = Duration::from_secs(24 * 60 * 60);
             let Some(home) = home() else { continue };
-            if now || !Prefs::load(&home).unwrap_or_default().manual_updates {
+            if now || (!MANUAL.load(Ordering::Relaxed) && Prefs::may_update(&home)) {
                 tell(Stage::Looking);
                 let found = |v: proven_update::Version| tell(Stage::Installing(v.to_string()));
                 let result = proven_update::update(

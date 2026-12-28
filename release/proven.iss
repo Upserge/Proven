@@ -35,13 +35,13 @@ SolidCompression=yes
 OutputBaseFilename=Proven-Setup
 
 [Files]
-Source: "{#Programs}\proven-window.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#Programs}\proven-engine.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Next to the ones that may run. They take their place at the very end, so that an installer that is cut off
+; leaves the earlier programs as they were.
+Source: "{#Programs}\proven-window.exe"; DestDir: "{app}"; DestName: "proven-window.exe.new"; Flags: ignoreversion
+Source: "{#Programs}\proven-engine.exe"; DestDir: "{app}"; DestName: "proven-engine.exe.new"; Flags: ignoreversion
 Source: "{#Programs}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\THIRD-PARTY-LICENCES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Programs}\RUST-LICENCES.html"; DestDir: "{app}"; Flags: ignoreversion
-; Last. The app takes it as the sign that everything else is there.
-Source: "{#Programs}\installed-version.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Proven"; Filename: "{app}\proven-window.exe"
@@ -54,64 +54,57 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Proven"; Flags: dontcreatek
 Filename: "{app}\proven-window.exe"; Description: "Open Proven"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
+Type: files; Name: "{app}\proven-window.exe"
+Type: files; Name: "{app}\proven-engine.exe"
+Type: files; Name: "{app}\installed-version.txt"
 Type: files; Name: "{app}\*.old"
 
 [Code]
-var
-  { The new name of each program that was there, or nothing. }
-  OldWindow, OldEngine: String;
-  Installed: Boolean;
-
 { Windows lets a program that runs be renamed, but not replaced. It has to stay in its folder, because the app
-  only trusts programs from there. }
-function MakeWay(const Name: String; var Old: String): Boolean;
+  only trusts programs from there. Old is its new name, or nothing if there was none. }
+function Swap(const Name: String; var Old: String): Boolean;
 var
   I: Integer;
+  Free: Boolean;
 begin
-  Result := not FileExists(Name);
+  Old := '';
+  Free := not FileExists(Name);
   for I := 1 to 50 do
-    if not Result then
+    if not Free then
     begin
       Old := Name + '.' + IntToStr(I) + '.old';
       if not FileExists(Old) or DeleteFile(Old) then
-        Result := RenameFile(Name, Old);
+        Free := RenameFile(Name, Old);
     end;
-  if not Result then
-    Old := '';
-end;
-
-procedure PutBack(const Name, Old: String);
-begin
-  if Old <> '' then
-  begin
-    DeleteFile(Name);
+  Result := Free and RenameFile(Name + '.new', Name);
+  if Free and not Result and (Old <> '') then
     RenameFile(Old, Name);
-  end;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function SwapBoth(): Boolean;
+var
+  Window, Engine, OldWindow, OldEngine: String;
 begin
-  if not MakeWay(ExpandConstant('{app}\proven-window.exe'), OldWindow)
-    or not MakeWay(ExpandConstant('{app}\proven-engine.exe'), OldEngine) then
-    Result := 'The programs in ' + ExpandConstant('{app}') + ' cannot be replaced.';
+  Window := ExpandConstant('{app}\proven-window.exe');
+  Engine := ExpandConstant('{app}\proven-engine.exe');
+  Result := Swap(Engine, OldEngine);
+  if Result and not Swap(Window, OldWindow) then
+  begin
+    Result := False;
+    { The two belong together. }
+    if RenameFile(Engine, Engine + '.new') and (OldEngine <> '') then
+      RenameFile(OldEngine, Engine);
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
-    Installed := True;
-end;
-
-{ After a failure the earlier version is there again. }
-procedure DeinitializeSetup();
-begin
-  if not Installed then
-  begin
-    if OldWindow <> '' then
-      PutBack(ExpandConstant('{app}\proven-window.exe'), OldWindow);
-    if OldEngine <> '' then
-      PutBack(ExpandConstant('{app}\proven-engine.exe'), OldEngine);
-  end;
+    { The number is last. The app takes it as the sign that these programs are there. }
+    if not SwapBoth()
+      or not SaveStringToFile(ExpandConstant('{app}\installed-version.txt'), '{#Version}', False) then
+      SuppressibleMsgBox('The programs in ' + ExpandConstant('{app}') + ' could not be replaced. The earlier version is still there.',
+        mbCriticalError, MB_OK, IDOK);
 end;
 
 function InitializeUninstall(): Boolean;

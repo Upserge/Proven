@@ -8,7 +8,6 @@ if (-not $Version) {
   $Version = ((cargo metadata --no-deps --locked --format-version 1 --manifest-path "$root/Cargo.toml" | ConvertFrom-Json).packages | Where-Object name -eq 'proven-window').version
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Not a version: '$Version'" }
-$Version | Set-Content "$Programs/installed-version.txt"
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$Version" "/DPrograms=$Programs" "/O$Out" "$PSScriptRoot/proven.iss"
 if ($LASTEXITCODE) { throw 'The installer was not built' }
 $setup = Get-Item "$Out/Proven-Setup.exe"

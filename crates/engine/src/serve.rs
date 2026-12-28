@@ -1,7 +1,7 @@
 //! Windows: letting them in, answering them, and sending each one what it has not seen.
 use crate::engine::Engine;
 use crate::files::{private_file, private_folder};
-use proven_link::{Ask, Conn, Hello, Lines, Listener, Message, Reply, Request, VERSION};
+use proven_link::{Ask, Conn, Hello, Lines, Listener, Message, Reply, Request, APP, VERSION};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::fs::{OpenOptions, TryLockError};
@@ -124,7 +124,7 @@ impl Window {
         let mut lines = Lines::new(self.conn.clone(), MOST);
         let Some(hello) = lines.read()? else { return Ok(()) };
         let hello: Hello = serde_json::from_slice(hello)?;
-        self.send(&json(&Message::Welcome { version: VERSION })?)?;
+        self.send(&json(&Message::Welcome { version: VERSION, app: APP.into() })?)?;
         if hello.version != VERSION {
             // All a window of another version can do is ask this process to make way for its own.
             let Some(line) = lines.read()? else { return Ok(()) };

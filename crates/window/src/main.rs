@@ -169,6 +169,8 @@ struct App {
     closed: Cell<bool>,
     /// Chats still run in the background process of another version.
     older: Cell<bool>,
+    /// Why there was no connection, as the person was told last.
+    lost: RefCell<String>,
     model: RefCell<Model>,
     prefs: RefCell<Prefs>,
     sender: RefCell<Option<Sender>>,
@@ -284,6 +286,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         only: Cell::new(only),
         closed: Cell::default(),
         older: Cell::default(),
+        lost: RefCell::default(),
         model: RefCell::new(model),
         prefs: RefCell::new(
             proven_link::home().map(|h| Prefs::load(&h).unwrap_or_default()).unwrap_or_default(),
@@ -324,7 +327,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     connect_files(&window, &app);
     connect_terminal(&window, &app);
     window.set_has_web(cfg!(windows));
-    window.set_version(env!("CARGO_PKG_VERSION").into());
+    window.set_version(proven_link::APP.into());
     connect_web(&window, &app);
     app.refresh();
     let tell = move |n: News| {
@@ -367,24 +370,40 @@ fn window_hears(id: u64) {
     }
 }
 
+/// The chats in the background process of another version are being ended.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
 /// Keeps a connection to the background process, for as long as anyone wants to hear about it.
 fn listen(tell: &dyn Fn(News) -> bool) {
     let mut pause = Duration::from_millis(200);
     loop {
+        // Until they have ended, there is nothing to connect to.
+        while ENDING.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let mut older = false;
         let problem = match connect() {
             Ok((sender, mut receiver)) => {
                 pause = Duration::from_millis(200);
+                let asks = sender.clone();
                 if !tell(News::Connected(sender, receiver.process)) {
                     return;
                 }
+                let app = proven_update::Version::read(&receiver.app);
+                let old = app.is_none_or(|v| v < proven_update::Version::running());
+                let mut leaving = false;
                 loop {
                     match receiver.receive() {
                         Ok(Some(m)) => {
+                            // From before an update, and its last chat has ended. The next one is the new one.
+                            if old && matches!(&m, Message::State(s) if s.threads.is_empty()) {
+                                leaving = asks.send(Request::Quit {}).is_ok();
+                            }
                             if !tell(News::Message(m)) {
                                 return;
                             }
                         }
+                        Ok(None) | Err(_) if leaving => break String::new(),
                         Ok(None) => break "The background process has ended. Connecting again.".into(),
                         Err(e) => break format!("The background process cannot be understood: {e}"),
                     }
@@ -642,7 +661,10 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     let a = Rc::clone(app);
     w.on_set_quiet(move |yes| a.prefer(|p| p.quiet = yes));
     let a = Rc::clone(app);
-    w.on_set_manual_updates(move |yes| a.prefer(|p| p.manual_updates = yes));
+    w.on_set_manual_updates(move |yes| {
+        update_loop::MANUAL.store(yes, Ordering::Relaxed);
+        a.prefer(|p| p.manual_updates = yes);
+    });
     w.on_look_for_updates(|| {
         UPDATE.with_borrow(|(_, ask)| {
             if let Some(ask) = ask {
@@ -652,12 +674,22 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     });
     // Later, because it closes the window that this comes from.
     w.on_restart(|| Timer::single_shot(Duration::ZERO, restart));
-    w.on_end_older(on(app, |m| {
-        m.problem = Some("Ending the chats".into());
-        // The window connects by itself once they have ended. If they do not, it says so again.
-        let end = || engine().map(|(home, engine)| make_way(&home, &engine));
-        let _ = std::thread::Builder::new().name("end-older".into()).spawn(end);
-    }));
+    let a = Rc::clone(app);
+    w.on_end_older(move || {
+        a.model.borrow_mut().problem = Some("Ending the chats".into());
+        a.lost.borrow_mut().clear();
+        a.older.set(false);
+        ENDING.store(true, Ordering::Release);
+        // The windows connect by themselves afterwards. If the chats have not ended, they say so again.
+        let end = || {
+            let _ = engine().map(|(home, engine)| make_way(&home, &engine));
+            ENDING.store(false, Ordering::Release);
+        };
+        if std::thread::Builder::new().name("end-older".into()).spawn(end).is_err() {
+            ENDING.store(false, Ordering::Release);
+        }
+        a.refresh();
+    });
     let a = Rc::clone(app);
     w.on_set_view(move |i| {
         if let Some(view) = View::ALL.get(i as usize) {
@@ -1861,6 +1893,7 @@ impl App {
                 match n {
                     News::Connected(s, process) => {
                         self.older.set(false);
+                        self.lost.borrow_mut().clear();
                         *self.sender.borrow_mut() = Some(s);
                         m.connect(process);
                         m.problem = None;
@@ -1869,7 +1902,11 @@ impl App {
                         self.sender.take();
                         self.older.set(older);
                         m.disconnect();
-                        m.problem = Some(why);
+                        // Not again and again, after the person has closed it.
+                        if *self.lost.borrow() != why {
+                            m.problem = Some(why.clone());
+                            *self.lost.borrow_mut() = why;
+                        }
                     }
                     News::Message(message) => m.receive(message, now),
                 }

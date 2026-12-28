@@ -84,7 +84,7 @@ fn versions_are_three_numbers_in_order() {
     {
         assert_eq!(v(wrong), None, "{wrong}");
     }
-    assert_eq!(Version::running().to_string(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(Version::running().to_string(), proven_link::APP);
 }
 
 #[test]

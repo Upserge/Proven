@@ -1825,6 +1825,7 @@ fn choices_about_the_window_are_kept() {
     let both = Prefs::change(&home, |k| k.pin(2, true)).unwrap();
     assert_eq!((both.pins.as_slice(), both.theme), ([4, 2].as_slice(), Theme::Slate));
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "nothing else is left there");
+    assert!(!Prefs::may_update(&home));
     // A file from another version, or a broken one, is no reason not to open.
     std::fs::write(home.join("window.json"), r#"{"pins":[1],"new":3}"#).unwrap();
     assert_eq!(load().pins, [1]);

@@ -71,7 +71,7 @@ function Keys($text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-S
 
 try {
   Open-Window
-  Click 'Folder: *'; Click 'Type or paste a folder*'; Keys "$project{ENTER}"
+  Click 'Folder: *'; Click 'Folder path'; Keys "$project{ENTER}"
   Click 'Message'; Keys 'Why does export fail?'; Shot '1-new'
   Keys '{ENTER}'
   Find '*echo from the project*' | Out-Null; Shot '2-trust'
@@ -147,11 +147,11 @@ try {
   # Another model, a pinned chat, the dark look and the shortcuts. The window remembers its look.
   Keys '^+i'; Click 'Haiku'
   Find 'Model: Haiku*' | Out-Null
-  Keys '^+e'; Click 'High'; Find 'Model: Haiku * High' | Out-Null
+  Keys '^+e'; Click 'High'; Find 'Model: Haiku, High' | Out-Null
   Click 'Conversation: *'; Find 'Weekly limit: 12% used*' | Out-Null; Shot '20-usage'; Keys '{ESC}'
   Click 'Chat: *'; Click 'Pin'
   Find 'Pinned' | Out-Null; Shot '14-pinned'
-  Click 'Settings'; Click 'Dark'; Click 'Theme: Forest'; Shot '15-dark'; Click 'Keyboard shortcuts'
+  Click 'Settings'; Click 'Appearance: Dark'; Click 'Theme: Forest'; Shot '15-dark'; Click 'Keyboard shortcuts'
   Keys '^n'; Find 'Model: Default model' | Out-Null; Shot '16-dark-new'
   $kept = Get-Content "$here\home\window.json" -Raw | ConvertFrom-Json
   if ($kept.look -ne 'dark' -or $kept.theme -ne 'forest') { throw 'The look is not kept' }
@@ -186,7 +186,7 @@ try {
   Click 'A better name, project*'; Find '1 chat' | Out-Null; Shot '24-select'
   Click 'Cancel'
   Click 'A better name, project*'
-  Click 'Chat: *'; Click 'Take out of the archive'
+  Click 'Chat: *'; Click 'Unarchive'
 
   # Claude is done while another window is in front.
   Click 'Message'; Keys 'long{ENTER}'

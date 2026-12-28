@@ -23,7 +23,7 @@ The program is not signed yet, so Windows may warn you. If Smart App Control blo
 
 | Do this | You should see |
 | --- | --- |
-| Press **Choose a folder** under the message box, then **Open folder…**, and choose `proven-test` in your home folder. Type `Create hello.txt containing the word hi` and press Enter | A question whether you trust the folder |
+| Press **Choose a folder** under the message box, then **Open folder**, and choose `proven-test` in your home folder. Type `Create hello.txt containing the word hi` and press Enter | A question whether you trust the folder |
 | Press **Trust and start** | A card showing the file and its text |
 | Press **Deny** | Claude says it could not. No file in the folder |
 | Ask again, then press **Allow once** | `hello.txt` appears in the folder |

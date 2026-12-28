@@ -27,7 +27,6 @@ export component Changes inherits Rectangle {
     // Not all of the chat is here.
     in property <bool> earlier;
     callback show-earlier();
-    callback close();
     vertical-stretch: 1;
     min-height: 200px;
     changed file => { view.content-y = 0; }
@@ -42,7 +41,7 @@ export component Changes inherits Rectangle {
         VerticalLayout {
             width: min(230px, root.width * 0.35);
             spacing: 6px;
-            Text { text: files.length == 1 ? "1 file" : files.length + " files"; font-size: 12px; color: Look.faint; }
+            Text { text: files.length == 1 ? "1 file" : files.length + " files"; font-size: Look.small; color: Look.faint; }
             ListView {
                 vertical-stretch: 1;
                 for f[i] in files: Rectangle {
@@ -61,26 +60,20 @@ export component Changes inherits Rectangle {
                         spacing: 2px;
                         HorizontalLayout {
                             spacing: 6px;
-                            Text { accessible-role: none; text: f.name; font-size: 13px; color: Look.ink; overflow: elide; horizontal-stretch: 1; }
-                            Text { accessible-role: none; text: f.added + " " + f.removed; font-size: 12px; color: Look.faint; vertical-alignment: center; }
+                            Text { accessible-role: none; text: f.name; font-size: Look.main; color: Look.ink; overflow: elide; horizontal-stretch: 1; }
+                            Text { accessible-role: none; text: f.added + " " + f.removed; font-size: Look.small; color: Look.faint; vertical-alignment: center; }
                         }
-                        if f.place != "": Text { accessible-role: none; text: f.place; font-size: 11px; color: Look.faint; overflow: elide; }
+                        if f.place != "": Text { accessible-role: none; text: f.place; font-size: Look.small; color: Look.faint; overflow: elide; }
                     }
                 }
             }
-            if earlier: Text { text: "There may be more from before what is shown of this chat."; font-size: 11px; color: Look.faint; wrap: word-wrap; }
-            if earlier: Press { text: "Look further back"; clicked => { root.show-earlier(); } }
-            Text { text: "What commands changed is not listed."; font-size: 11px; color: Look.faint; wrap: word-wrap; }
+            if earlier: Press { text: "Load earlier changes"; clicked => { root.show-earlier(); } }
+            Text { text: "What commands changed is not listed."; font-size: Look.small; color: Look.faint; wrap: word-wrap; }
         }
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: 6px;
-            HorizontalLayout {
-                spacing: 8px;
-                height: 28px;
-                Text { text: file < files.length ? files[file].name : ""; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-                Press { text: "Close"; clicked => { root.close(); } }
-            }
+            Text { text: file < files.length ? files[file].name : ""; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; }
             Rectangle {
                 vertical-stretch: 1;
                 border-radius: 10px;
@@ -98,9 +91,9 @@ export component Changes inherits Rectangle {
                         background: l.sign == Sign.added ? Look.added : l.sign == Sign.removed ? Look.removed : l.sign == Sign.about ? Look.code : transparent;
                         accessible-role: text;
                         accessible-label: (l.sign == Sign.added ? "New " + l.new + ": " : l.sign == Sign.removed ? "Gone " + l.old + ": " : l.sign == Sign.same ? l.new + ": " : "") + l.text;
-                        if l.sign != Sign.about: Text { accessible-role: none; x: 0px; y: 2px; width: 40px; text: l.old; horizontal-alignment: right; font-family: Look.mono; font-size: 12px; color: Look.faint; }
-                        if l.sign != Sign.about: Text { accessible-role: none; x: 42px; y: 2px; width: 40px; text: l.new; horizontal-alignment: right; font-family: Look.mono; font-size: 12px; color: Look.faint; }
-                        if l.sign == Sign.added || l.sign == Sign.removed: Text { accessible-role: none; x: 90px; y: 2px; text: l.sign == Sign.added ? "+" : "\u{2212}"; font-family: Look.mono; font-size: 12px; color: Look.ink; }
+                        if l.sign != Sign.about: Text { accessible-role: none; x: 0px; y: 2px; width: 40px; text: l.old; horizontal-alignment: right; font-family: Look.mono; font-size: Look.small; color: Look.faint; }
+                        if l.sign != Sign.about: Text { accessible-role: none; x: 42px; y: 2px; width: 40px; text: l.new; horizontal-alignment: right; font-family: Look.mono; font-size: Look.small; color: Look.faint; }
+                        if l.sign == Sign.added || l.sign == Sign.removed: Text { accessible-role: none; x: 90px; y: 2px; text: l.sign == Sign.added ? "+" : "\u{2212}"; font-family: Look.mono; font-size: Look.small; color: Look.ink; }
                         words := Text {
                             accessible-role: none;
                             x: l.sign == Sign.about ? 12px : 104px;
@@ -109,7 +102,7 @@ export component Changes inherits Rectangle {
                             text: l.text;
                             wrap: l.sign == Sign.about ? no-wrap : char-wrap;
                             font-family: l.sign == Sign.about ? "" : Look.mono;
-                            font-size: 12px;
+                            font-size: Look.small;
                             color: l.sign == Sign.about ? Look.faint : Look.ink;
                         }
                     }

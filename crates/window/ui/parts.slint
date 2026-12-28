@@ -41,6 +41,10 @@ export global Look {
     out property <color> added: dark ? #1d3b28 : #dcf2df;
     out property <color> removed: dark ? #4a2629 : #fbe2e0;
     in property <string> mono: "Consolas";
+    // The only sizes of text: titles, what is read, and what goes with it.
+    out property <length> title: 22px;
+    out property <length> main: 14px;
+    out property <length> small: 12px;
 }
 
 // Small line drawings, made for this app.
@@ -54,6 +58,7 @@ export global Drawn {
     out property <string> folder: "M4 6.5 H9.5 L11.5 9 H20 V18 H4 Z";
     out property <string> hand: "M12 4 L19 7 V12 C19 16 16 18.8 12 20 C8 18.8 5 16 5 12 V7 Z";
     out property <string> down: "M7.5 10 L12 14.5 L16.5 10";
+    out property <string> right: "M10 7.5 L14.5 12 L10 16.5";
     out property <string> up: "M12 19 V5.5 M6 11.5 L12 5.5 L18 11.5";
     out property <string> bottom: "M12 5 V18.5 M6 12.5 L12 18.5 L18 12.5";
     out property <string> stop: "M7 7 H17 V17 H7 Z";
@@ -144,8 +149,8 @@ export component LinePress inherits Rectangle {
         padding-right: 8px;
         spacing: 8px;
         if draws != "": VerticalLayout { alignment: center; Icon { draws: root.draws; ink: alert ? Look.accent : Look.faint; } }
-        Text { accessible-role: none; text: root.text; font-size: 13px; color: alert ? Look.accent : Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
-        if hint != "": Text { accessible-role: none; text: hint; font-size: 11px; color: Look.faint; vertical-alignment: center; }
+        Text { accessible-role: none; text: root.text; font-size: Look.main; color: alert ? Look.accent : Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        if hint != "": Text { accessible-role: none; text: hint; font-size: Look.small; color: Look.faint; vertical-alignment: center; }
         if opens && enabled: VerticalLayout { alignment: center; Icon { size: 14px; draws: Drawn.down; } }
     }
     scope := FocusScope {
@@ -157,6 +162,53 @@ export component LinePress inherits Rectangle {
     }
     touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
     if scope.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
+}
+
+// A setting that is on or off. The whole row can be pressed.
+export component Switch inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    accessible-role: switch;
+    accessible-label: text;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-action-default => { clicked(); }
+    height: 32px;
+    HorizontalLayout {
+        Text { accessible-role: none; text: root.text; color: Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 36px;
+                height: 20px;
+                border-radius: 10px;
+                background: on ? Look.accent : touch.has-hover ? Look.ink : Look.faint;
+                Rectangle { x: on ? 18px : 2px; y: 2px; width: 16px; height: 16px; border-radius: 8px; background: on ? Look.words : Look.page; }
+            }
+        }
+    }
+    scope := FocusScope {
+        key-pressed(e) => {
+            if (e.text == " " && !e.repeat) { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if scope.has-focus: Rectangle { x: -6px; width: parent.width + 12px; border-width: 2px; border-color: Look.accent; border-radius: 8px; }
+}
+
+// Stands where lines of text will be while they are read.
+export component Skeleton inherits VerticalLayout {
+    accessible-role: text;
+    accessible-label: "Loading";
+    alignment: start;
+    spacing: 10px;
+    padding-top: 12px;
+    for part in [0.8, 0.55, 0.25]: HorizontalLayout {
+        alignment: start;
+        Rectangle { width: root.width * part; height: 12px; border-radius: 4px; background: Look.hover; }
+    }
 }
 
 // "above" is what this choice and the ones after it are about.
@@ -193,7 +245,7 @@ export component Choices inherits Rectangle {
     }
     column := VerticalLayout {
         for c[i] in items: VerticalLayout {
-            if c.above != "": HorizontalLayout { height: 26px; padding-left: 10px; Text { accessible-role: none; text: c.above; font-size: 11px; color: Look.faint; vertical-alignment: center; } }
+            if c.above != "": HorizontalLayout { height: 26px; padding-left: 10px; Text { accessible-role: none; text: c.above; font-size: Look.small; color: Look.faint; vertical-alignment: center; } }
             Rectangle {
                 height: c.hint == "" || tight ? 32px : 48px;
                 border-radius: 6px;
@@ -212,8 +264,8 @@ export component Choices inherits Rectangle {
                         alignment: center;
                         spacing: 2px;
                         horizontal-stretch: 1;
-                        Text { accessible-role: none; text: c.text; font-size: 13px; color: Look.ink; overflow: elide; }
-                        if c.hint != "" && !tight: Text { accessible-role: none; text: c.hint; font-size: 11px; color: Look.faint; overflow: elide; }
+                        Text { accessible-role: none; text: c.text; font-size: Look.main; color: Look.ink; overflow: elide; }
+                        if c.hint != "" && !tight: Text { accessible-role: none; text: c.hint; font-size: Look.small; color: Look.faint; overflow: elide; }
                     }
                     if c.on: VerticalLayout { alignment: center; Icon { size: 16px; draws: Drawn.check; ink: Look.accent; } }
                 }
@@ -244,7 +296,7 @@ export component Press inherits Rectangle {
         accessible-role: none; // The button says it.
         text: root.text;
         color: strong ? Look.words : Look.ink;
-        font-size: 13px;
+        font-size: Look.main;
         font-weight: strong ? 600 : 400;
     }
     scope := FocusScope {
@@ -264,7 +316,7 @@ export component Press inherits Rectangle {
 export component Words inherits StyledText {
     selectable: true;
     default-color: Look.ink;
-    default-font-size: 15px;
+    default-font-size: Look.main;
     link-color: Look.accent;
     selection-background-color: Look.accent.with-alpha(0.35);
 }
@@ -327,7 +379,7 @@ export component Reader inherits Rectangle {
             width: parent.width - 20px;
             text: root.text;
             font-family: prose ? "" : Look.mono;
-            font-size: 13px;
+            font-size: Look.main;
             color: Look.ink;
             wrap: prose ? word-wrap : char-wrap;
         }
@@ -337,7 +389,7 @@ export component Reader inherits Rectangle {
 export component Unread inherits Text {
     text: "Scroll to the end to read all of it.";
     color: Look.faint;
-    font-size: 12px;
+    font-size: Look.small;
     vertical-alignment: center;
     horizontal-stretch: 1;
 }
@@ -354,14 +406,14 @@ export component Field inherits Panel {
     public function start() { line.focus(); line.select-all(); }
     border-radius: 8px;
     border-color: line.has-focus ? Look.accent : Look.line;
-    if line.text == "": Text { accessible-role: none; x: 10px; text: name; color: Look.faint; font-size: 13px; }
+    if line.text == "": Text { accessible-role: none; x: 10px; text: name; color: Look.faint; font-size: Look.main; }
     line := TextInput {
         x: 10px;
         width: parent.width - 20px;
         height: parent.height;
         vertical-alignment: center;
         single-line: true;
-        font-size: 13px;
+        font-size: Look.main;
         color: Look.ink;
         accessible-role: text-input;
         accessible-label: name;
@@ -404,7 +456,7 @@ export component ThemePress inherits Rectangle {
         Rectangle { x: 96px; y: 44px; width: 10px; height: 10px; border-radius: 5px; background: looks.accent; }
     }
     Rectangle { y: 0; height: 64px; border-radius: 10px; border-width: on || scope.has-focus ? 2px : 1px; border-color: on || scope.has-focus ? Look.accent : Look.line; }
-    Text { accessible-role: none; y: 70px; text: Look.names[theme]; font-size: 12px; font-weight: on ? 600 : 400; color: Look.ink; }
+    Text { accessible-role: none; y: 70px; text: Look.names[theme]; font-size: Look.small; font-weight: on ? 600 : 400; color: Look.ink; }
     scope := FocusScope {
         key-pressed(e) => {
             if (e.text == " " && !e.repeat) { root.clicked(); return accept; }
@@ -443,7 +495,7 @@ export component Bar inherits VerticalLayout {
     spacing: 5px;
     accessible-role: text;
     accessible-label: of.name + ": " + of.text;
-    Text { accessible-role: none; text: of.name; font-size: 13px; color: Look.ink; }
+    Text { accessible-role: none; text: of.name; font-size: Look.main; color: Look.ink; }
     Rectangle {
         height: 5px;
         border-radius: 2.5px;
@@ -451,5 +503,5 @@ export component Bar inherits VerticalLayout {
         clip: true;
         Rectangle { x: 0; width: parent.width * min(1, max(0, of.part)); background: Look.accent; }
     }
-    Text { accessible-role: none; text: of.text; font-size: 11px; color: Look.faint; wrap: word-wrap; }
+    Text { accessible-role: none; text: of.text; font-size: Look.small; color: Look.faint; wrap: word-wrap; }
 }

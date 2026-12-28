@@ -125,7 +125,13 @@ pub fn place(file: &str, folder: &str) -> (String, String) {
     let ends = |c| c == '/' || c == '\\';
     let name = short_folder(file);
     let at = file.strip_suffix(name).unwrap_or_default().trim_end_matches(ends);
-    let inside =
-        at.strip_prefix(folder.trim().trim_end_matches(ends)).filter(|r| r.is_empty() || r.starts_with(ends));
-    (name.to_owned(), inside.map_or(at, |r| r.trim_start_matches(ends)).to_owned())
+    (name.to_owned(), within(at, folder).unwrap_or(at).to_owned())
+}
+
+/// The path from this folder, if it is in there.
+pub fn within<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    let ends = |c| c == '/' || c == '\\';
+    let folder = folder.trim().trim_end_matches(ends);
+    let rest = path.strip_prefix(folder).filter(|r| r.is_empty() || r.starts_with(ends))?;
+    Some(rest.trim_start_matches(ends))
 }

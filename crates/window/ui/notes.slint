@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Look, Press, Panel, Reader, Unread } from "parts.slint";
+import { Look, Press, Panel, Reader, Skeleton, Unread } from "parts.slint";
 
 // One thing that the chats in a folder know.
 export struct Shared { id: string, text: string, from: string }
@@ -16,7 +16,7 @@ component SharedView inherits Rectangle {
         Text { text: note.text; color: Look.ink; wrap: word-wrap; accessible-role: text; accessible-label: note.text; }
         HorizontalLayout {
             spacing: 6px;
-            Text { text: note.from; color: Look.faint; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            Text { text: note.from; color: Look.faint; font-size: Look.small; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
             Press { height: 26px; text: "Change"; quiet: true; enabled: root.enabled; clicked => { root.change(); } }
             Press { height: 26px; text: "Delete"; quiet: true; enabled: root.enabled; clicked => { root.remove(); } }
         }
@@ -52,7 +52,6 @@ export component SharedNotes inherits Rectangle {
     callback typed(string);
     callback cancel();
     callback save();
-    callback close();
     callback try();
     min-height: 200px;
     VerticalLayout {
@@ -71,8 +70,8 @@ export component SharedNotes inherits Rectangle {
         }
         if removing.id != "": VerticalLayout {
             spacing: 12px;
-            Text { text: "Delete this note?"; font-size: 22px; font-weight: 600; color: Look.ink; }
-            Text { text: "Its older versions are deleted too, and chats that have it are told that it no longer holds. This cannot be undone."; color: Look.ink; wrap: word-wrap; }
+            Text { text: "Delete this note?"; font-size: Look.title; font-weight: 600; color: Look.ink; }
+            Text { text: "Chats that have it are told that it no longer holds. This cannot be undone."; color: Look.ink; wrap: word-wrap; }
             Reader {
                 height: min(self.wanted, root.height * 0.5);
                 name: "The note";
@@ -82,15 +81,15 @@ export component SharedNotes inherits Rectangle {
             HorizontalLayout {
                 spacing: 8px;
                 alignment: end;
-                Press { text: "Keep it"; clicked => { root.keep(); } }
+                Press { text: "Cancel"; clicked => { root.keep(); } }
                 Press { text: "Delete for good"; strong: true; enabled: may; clicked => { root.remove(); } }
             }
             Rectangle { }
         }
         if removing.id == "" && writing: VerticalLayout {
             spacing: 12px;
-            Text { text: correcting == "" ? "Write a note" : "Change this note"; font-size: 22px; font-weight: 600; color: Look.ink; }
-            Text { text: "Every chat in this folder gets it with your next message. Do not write passwords or keys here."; color: Look.faint; wrap: word-wrap; }
+            Text { text: correcting == "" ? "Write a note" : "Change this note"; font-size: Look.title; font-weight: 600; color: Look.ink; }
+            Text { text: "Every chat in this folder can read it. Do not write passwords or keys here."; color: Look.faint; wrap: word-wrap; }
             Panel {
                 height: min(260px, root.height * 0.5);
                 border-color: words.has-focus ? Look.accent : Look.line;
@@ -107,7 +106,7 @@ export component SharedNotes inherits Rectangle {
                         height: max(self.preferred-height, area.height);
                         single-line: false;
                         wrap: word-wrap;
-                        font-size: 15px;
+                        font-size: Look.main;
                         color: Look.ink;
                         read-only: saving;
                         selection-background-color: Look.accent.with-alpha(0.35);
@@ -125,7 +124,7 @@ export component SharedNotes inherits Rectangle {
             }
             HorizontalLayout {
                 spacing: 8px;
-                Text { text: words.text.character-count > 1000 ? "Too long: a note can have at most 1000 characters." : saving ? "Saving" : ""; color: Look.faint; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: words.text.character-count > 1000 ? "Too long: a note can have at most 1000 characters." : saving ? "Saving" : ""; color: Look.faint; font-size: Look.small; vertical-alignment: center; horizontal-stretch: 1; }
                 Press { text: "Cancel"; enabled: !saving; clicked => { root.cancel(); } }
                 Press { text: "Save and share"; strong: true; enabled: may && words.text != "" && words.text.character-count <= 1000; clicked => { root.save(); } }
             }
@@ -135,10 +134,8 @@ export component SharedNotes inherits Rectangle {
             spacing: 12px;
             vertical-stretch: 1;
             HorizontalLayout {
-                spacing: 8px;
-                Text { text: "What the chats in this folder tell each other. Each of them gets new notes with your next message to it."; color: Look.faint; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                alignment: end;
                 Press { text: "Write a note"; enabled: loaded && connected; clicked => { root.write(); } }
-                Press { text: "Close"; quiet: true; clicked => { root.close(); } }
             }
             if waiting.id != "": Panel {
                 vertical-stretch: 0;
@@ -147,15 +144,15 @@ export component SharedNotes inherits Rectangle {
                 VerticalLayout {
                     padding: 14px;
                     spacing: 10px;
-                    Text { text: "This note waits for you" + (waiting-count > 1 ? " (1 of " + waiting-count + ")" : ""); font-weight: 600; color: Look.ink; }
-                    Text { text: waiting.from + " Its chat may have read something from the web or a connected tool, so no other chat gets it until you share it."; color: Look.faint; font-size: 12px; wrap: word-wrap; }
+                    Text { text: "Share this note?" + (waiting-count > 1 ? " (1 of " + waiting-count + ")" : ""); font-weight: 600; color: Look.ink; }
+                    Text { text: waiting.from + " Its chat may have read something from the web or a connected tool, so no other chat gets it until you share it."; color: Look.faint; font-size: Look.small; wrap: word-wrap; }
                     asked := Reader {
                         height: min(self.wanted, root.height * 0.25);
                         name: "The note";
                         of: waiting.id;
                         text: waiting.text;
                     }
-                    if replaces != "": Text { text: "It would replace this one:"; color: Look.faint; font-size: 12px; }
+                    if replaces != "": Text { text: "It would replace this one:"; color: Look.faint; font-size: Look.small; }
                     if replaces != "": Reader {
                         height: min(self.wanted, root.height * 0.18);
                         name: "The note that it would replace";
@@ -172,7 +169,8 @@ export component SharedNotes inherits Rectangle {
                     }
                 }
             }
-            if !failing && (!loaded || (notes.length == 0 && waiting.id == "")): Text { text: loaded ? "No notes are shared yet. Claude saves one when it learns something that other chats need." : "Loading"; color: Look.faint; wrap: word-wrap; }
+            if !failing && !loaded: Skeleton { }
+            if !failing && loaded && notes.length == 0 && waiting.id == "": Text { text: "No shared notes yet"; color: Look.faint; }
             ListView {
                 vertical-stretch: 1;
                 min-height: 60px;

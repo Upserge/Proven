@@ -33,7 +33,7 @@ const FRAME: Duration = Duration::from_millis(33);
 /// The names that `claude` knows its models by, what the person sees, and what each is for.
 const MODELS: [(&str, &str, &str); 5] = [
     (USUAL, "Default model", "What your account or settings choose"),
-    ("opus", "Opus", "For most coding and other work with many steps"),
+    ("opus", "Opus", "For most coding and longer work"),
     ("sonnet", "Sonnet", "For lighter tasks with a clear goal"),
     ("haiku", "Haiku", "Fast, for simple tasks"),
     ("fable", "Fable", "For the hardest and longest tasks"),
@@ -944,7 +944,7 @@ impl App {
         });
         let browse = cfg!(windows).then(|| Choice {
             id: "browse".into(),
-            text: "Open folder…".into(),
+            text: "Open folder".into(),
             ..Choice::default()
         });
         same_or_set(&w.get_folders(), known.chain(browse).collect(), |v| w.set_folders(v));
@@ -953,7 +953,7 @@ impl App {
         let name = MODELS.iter().find(|(id, ..)| Some(*id) == model).map_or("Model", |(_, name, _)| name);
         let effort = Model::effort_of(c);
         let shown = EFFORTS.iter().find(|(e, _)| Some(*e) == effort);
-        w.set_model_name(shown.map_or(name.into(), |(_, e)| format!("{name} · {e}").into()));
+        w.set_model_name(shown.map_or(name.into(), |(_, e)| format!("{name}, {e}").into()));
         let (may_model, may_effort) = (m.may_choose_model(), m.may_choose_effort());
         w.set_may_model(may_model);
         w.set_may_effort(may_effort);
@@ -979,7 +979,7 @@ impl App {
             .chain(EFFORTS.iter().map(|(e, name)| level(e.name(), name, Some(*e) == effort)))
             .collect();
         if let Some(first) = levels.first_mut() {
-            first.above = "Effort: how much Claude thinks before it answers".into();
+            first.above = "Effort".into();
         }
         same_or_set(&w.get_models(), models.chain(levels).collect(), |v| w.set_models(v));
         let context = c.context.map(|c| Used {
@@ -1140,7 +1140,7 @@ impl App {
             from: match n.from {
                 Author::Person => "You wrote this.".into(),
                 Author::Chat(chat) => match m.chats.iter().find(|c| c.saved == chat && chat.is_some()) {
-                    Some(c) => format!("From the chat “{}”.", c.title()).into(),
+                    Some(c) => format!("From the chat \"{}\".", c.title()).into(),
                     None => "From another chat.".into(),
                 },
             },
@@ -1216,7 +1216,7 @@ impl App {
                 }
             }
             changed = true;
-            let new = rows(i, item, &other, view);
+            let new = rows(i, item, &other, view, &c.folder);
             let had = s.items.get(i).map_or(0, |x| x.2);
             for (j, row) in new.iter().enumerate() {
                 if j >= had {
@@ -1291,9 +1291,9 @@ fn status(c: &Chat) -> &'static str {
 /// What the start page of a project says about the chats that Claude starts. They get the mode of this one.
 fn project_hint(mode: Mode) -> &'static str {
     match mode {
-        Mode::Ask => "Claude can start other chats in this folder from here, and follows them. They ask you before they change anything, unless you choose otherwise.",
-        Mode::Edits => "Claude can start other chats in this folder from here, and follows them. They change files without asking you, as this chat does.",
-        Mode::Plan => "Claude can start other chats in this folder from here, and follows them. They only look around and make plans, as this chat does, until you choose otherwise.",
+        Mode::Ask => "Claude starts chats in this folder as needed. They ask you before they change anything, unless you choose otherwise.",
+        Mode::Edits => "Claude starts chats in this folder as needed. They change files without asking you, as this chat does.",
+        Mode::Plan => "Claude starts chats in this folder as needed. They only look around and make plans, as this chat does, until you choose otherwise.",
     }
 }
 
@@ -1302,7 +1302,7 @@ fn other(m: &Model, item: &Item) -> Other {
     let find = |chat: &u64| m.chats.iter().find(|c| c.saved == Some(*chat));
     match item {
         Item::Passed { from, .. } => {
-            Some((find(from).map_or("another chat".into(), |c| format!("“{}”", c.title())), ""))
+            Some((find(from).map_or("another chat".into(), |c| format!("\"{}\"", c.title())), ""))
         }
         Item::Began { chat, title } => Some(match find(chat) {
             Some(c) => (c.title(), outcome(c)),
@@ -1326,7 +1326,7 @@ fn outcome(c: &Chat) -> &'static str {
 fn beginning(s: &str) -> Option<String> {
     let lines = s.lines().take(6).collect::<Vec<_>>().join("\n");
     let short: String = lines.chars().take(500).collect();
-    (short.trim_end().len() < s.trim_end().len()).then(|| format!("{} …", short.trim_end()))
+    (short.trim_end().len() < s.trim_end().len()).then(|| short.trim_end().to_owned())
 }
 
 fn same_or_set<T: Clone + PartialEq + 'static>(old: &ModelRc<T>, new: Vec<T>, set: impl FnOnce(ModelRc<T>)) {
@@ -1353,7 +1353,7 @@ fn tag(id: u64, saved: Option<u64>) -> String {
     saved.map_or_else(|| format!("new-{}-{id}", std::process::id()), |s| s.to_string())
 }
 
-fn rows(i: usize, item: &Item, other: &Other, view: View) -> Vec<Row> {
+fn rows(i: usize, item: &Item, other: &Other, view: View, folder: &str) -> Vec<Row> {
     let row = |kind, words, s: &str| Row { kind, words, plain: s.into(), item: i as i32, ..Row::default() };
     let plain = |kind, s: &str| row(kind, StyledText::from_plain_text(s), s);
     let (title, state) = other.as_ref().map_or(("", ""), |(title, state)| (title.as_str(), *state));
@@ -1383,7 +1383,7 @@ fn rows(i: usize, item: &Item, other: &Other, view: View) -> Vec<Row> {
             vec![Row { label: with.into(), ..plain(Kind::Said, words) }]
         }
         Item::Note(s) => vec![plain(Kind::Note, s)],
-        Item::Earlier(_) => vec![Row { label: "Show what was said earlier".into(), ..plain(Kind::Tool, "") }],
+        Item::Earlier(_) => vec![Row { label: "Show earlier messages".into(), ..plain(Kind::Tool, "") }],
         Item::Reply { text, .. } => blocks(text)
             .into_iter()
             .map(|b| match b {
@@ -1415,7 +1415,7 @@ fn rows(i: usize, item: &Item, other: &Other, view: View) -> Vec<Row> {
                 (Some(false), _) => "You said no",
                 (Some(true), None) => "You allowed it",
                 (None, None) => "",
-                (_, Some((true, _))) => "Done",
+                (_, Some((true, _))) => "",
                 (_, Some((false, _))) => "Failed",
             };
             let name = match tool.as_str() {
@@ -1429,17 +1429,24 @@ fn rows(i: usize, item: &Item, other: &Other, view: View) -> Vec<Row> {
                 "EnterPlanMode" => "Began to plan",
                 other => other,
             };
+            // A file in the folder of the chat is named from there.
+            let mut detail = summary(details);
+            if matches!(tool.as_str(), "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit") {
+                detail = changes::within(&detail, folder).unwrap_or(&detail).to_owned();
+            }
+            // A press closes it when all are open.
+            let open = *open != (view == View::Everything);
             let head = Row {
+                open,
                 label: name.into(),
-                detail: summary(details).into(),
+                detail: detail.into(),
                 outcome: change
                     .as_ref()
                     .map_or(outcome.into(), |c| format!("+{} \u{2212}{}", c.added, c.removed).into()),
                 ..plain(Kind::Tool, "")
             };
             let mut all = vec![head];
-            // A press closes it when all are open.
-            if *open != (view == View::Everything) {
+            if open {
                 all.push(Row { label: "Asked".into(), ..plain(Kind::Code, details) });
                 if let Some((_, result)) = done {
                     all.push(Row { label: "Result".into(), ..plain(Kind::Code, result) });

@@ -76,7 +76,7 @@ function Says($text) {
     if ($said -like $text) { return }
     Start-Sleep -Milliseconds 250
   }
-  Shot 'missing'; throw "The terminal does not show ${text}: $said"
+  Shot 'missing'; throw "Line $($MyInvocation.ScriptLineNumber): the terminal does not show ${text}: $said"
 }
 # Waits until the middle of the panel has this colour, or no longer has it.
 function Colour($hex, [bool]$there = $true) {
@@ -86,7 +86,8 @@ function Colour($hex, [bool]$there = $true) {
     if (($i.GetPixel(0, 0).Name -eq "ff$hex") -eq $there) { return }
     Start-Sleep -Milliseconds 250
   }
-  Shot 'missing'; throw "The panel shows $($i.GetPixel(0, 0).Name)"
+  Shot 'missing'; $keys = [System.Windows.Automation.AutomationElement]::FocusedElement.Current.Name
+  throw "Line $($MyInvocation.ScriptLineNumber): the panel shows $($i.GetPixel(0, 0).Name), and the keys go to '$keys'"
 }
 function Keys($text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300 }
 

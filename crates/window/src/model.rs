@@ -6,7 +6,7 @@ use crate::notes::{self, Notes};
 use proven_link::{
     Card, Effort, Event, Found, Limit, Look, Message, Mode, Reply, Request, Span, State, Status,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 /// A card that has only just come up cannot be allowed yet. Otherwise a press meant for the card
@@ -206,6 +206,11 @@ impl Chat {
         self.items.push(Item::Note(text.into()));
     }
 
+    /// If it ends now, Claude was not done.
+    fn cut_short(&self) -> bool {
+        matches!(self.status, Status::Working | Status::Waiting) && !self.restarting && !self.doomed
+    }
+
     fn stopped(&mut self) {
         self.over = true;
         // The next `claude` does not remember it, and the person was shown this one.
@@ -260,6 +265,15 @@ pub enum Why {
     Other,
 }
 
+/// Something that the person may want to hear about while they look at something else.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Alert {
+    Done,
+    /// The turn ended in another way than it should.
+    Stopped,
+    NeedsYou,
+}
+
 #[derive(Debug, Default)]
 pub struct Model {
     pub chats: Vec<Chat>,
@@ -293,8 +307,19 @@ pub struct Model {
     /// `found` is the answer to `words`.
     pub searched: bool,
     pub found: Vec<Found>,
-    /// The chat that the person may want to delete, and since when they are asked.
-    deleting: Option<(u64, Instant)>,
+    /// The chats that the person may want to delete, and since when they are asked.
+    deleting: Option<(Vec<u64>, Instant)>,
+    /// The chats that the person picked in the list to do something with all of them.
+    pub picked: Option<BTreeSet<u64>>,
+    /// What happened in which chat, to be shown outside the window.
+    pub alerts: Vec<(u64, Alert)>,
+    /// Chats that were deleted, with their numbers here and in the history. Nothing outside the window may
+    /// show them any more.
+    pub deleted: Vec<(u64, Option<u64>)>,
+    /// The background process has said how things are now. What it says before that is old.
+    current: bool,
+    /// Chats whose deletion has not been asked for yet, because the background process does only some at once.
+    queue: VecDeque<u64>,
     /// The page with shared notes, and how many wait for the person in each folder.
     pub notes: Notes,
     pub notes_waiting: BTreeMap<String, u32>,
@@ -376,6 +401,7 @@ impl Model {
     /// Another background process counts its events from 1 again.
     fn another(&mut self) {
         self.last = 0;
+        self.current = false;
         for i in self.chats.iter_mut().flat_map(|c| &mut c.items) {
             if let Item::Reply { began, .. } = i {
                 *began = 0;
@@ -388,6 +414,9 @@ impl Model {
         let unsent = std::mem::take(&mut self.out).into_iter().map(|(_, why)| why);
         for why in std::mem::take(&mut self.waiting).into_values().chain(unsent).collect::<Vec<_>>() {
             self.unsent(why);
+        }
+        for id in std::mem::take(&mut self.queue) {
+            self.failed(Why::Delete(id), "The background process stopped before it was asked.".into());
         }
     }
 
@@ -589,9 +618,72 @@ impl Model {
         }
     }
 
-    /// The person may want to delete the selected chat, and is asked first.
+    /// The person may want to delete the picked chats, or else the selected one, and is asked first.
     pub fn ask_delete(&mut self, now: Instant) {
-        self.deleting = self.chat().filter(|c| c.may_delete()).map(|c| (c.id, now));
+        let ids: Vec<u64> = match &self.picked {
+            Some(picked) => {
+                self.chats.iter().filter(|c| picked.contains(&c.id) && c.may_delete()).map(|c| c.id).collect()
+            }
+            None => self.chat().filter(|c| c.may_delete()).map(|c| c.id).into_iter().collect(),
+        };
+        let picked = self.picked.as_ref().map_or(0, BTreeSet::len);
+        if ids.is_empty() {
+            self.stay(picked);
+            self.deleting = None;
+        } else {
+            self.deleting = Some((ids, now));
+        }
+    }
+
+    /// Says that this many of the picked chats are left as they are.
+    fn stay(&mut self, chats: usize) {
+        self.problem = match chats {
+            0 => return,
+            1 => Some("1 chat stays, because Claude is busy in it.".into()),
+            n => Some(format!("{n} chats stay, because Claude is busy in them.")),
+        };
+    }
+
+    /// The titles of the chats that the question is about.
+    pub fn to_delete(&self) -> Vec<String> {
+        let ids = self.deleting.as_ref().map_or(&[][..], |(ids, _)| ids);
+        self.chats.iter().rev().filter(|c| ids.contains(&c.id)).map(Chat::title).collect()
+    }
+
+    /// Begins or ends picking several chats.
+    pub fn pick_some(&mut self, on: bool) {
+        self.deleting = None;
+        self.picked = on.then(BTreeSet::new);
+    }
+
+    pub fn pick(&mut self, id: u64) {
+        let saved = self.chats.iter().any(|c| c.id == id && c.saved.is_some());
+        if let Some(picked) = self.picked.as_mut().filter(|_| saved && self.deleting.is_none()) {
+            if !picked.remove(&id) {
+                picked.insert(id);
+            }
+        }
+    }
+
+    /// Puts these chats away, and ends those that run. Returns their numbers in the history. A chat in which
+    /// Claude is busy stays.
+    pub fn archive(&mut self, ids: &[u64], now: Instant) -> Vec<u64> {
+        let mut saved = vec![];
+        for c in self.chats.iter().filter(|c| ids.contains(&c.id) && c.may_delete()) {
+            if let Some(thread) = c.thread {
+                if !self.connected {
+                    continue;
+                }
+                self.out.push((Request::End { thread }, Why::Other));
+            }
+            saved.extend(c.saved);
+        }
+        if self.chat().is_some_and(|c| c.saved.is_some_and(|s| saved.contains(&s))) {
+            self.new_chat(now);
+        }
+        self.picked = None;
+        self.stay(ids.len().saturating_sub(saved.len()));
+        saved
     }
 
     pub fn keep(&mut self) {
@@ -610,19 +702,26 @@ impl Model {
 
     /// Is the person being asked, and for long enough to mean the answer?
     pub fn deleting(&self, now: Instant) -> Option<bool> {
-        let (id, since) = self.deleting?;
-        (self.selected == Some(id)).then(|| self.connected && now.duration_since(since) >= SETTLE)
+        let (ids, since) = self.deleting.as_ref()?;
+        (self.picked.is_some() || ids.iter().all(|id| self.selected == Some(*id)))
+            .then(|| self.connected && now.duration_since(*since) >= SETTLE)
     }
 
     pub fn delete(&mut self, now: Instant) {
         if self.deleting(now) != Some(true) {
             return;
         }
-        self.deleting = None;
-        let Some(c) = self.selected.and_then(|id| self.get(id)).filter(|c| c.may_delete()) else { return };
+        self.picked = None;
+        for id in self.deleting.take().map(|(ids, _)| ids).unwrap_or_default() {
+            self.delete_one(id);
+        }
+    }
+
+    fn delete_one(&mut self, id: u64) {
+        let Some(c) = self.get(id).filter(|c| c.may_delete()) else { return };
         // Until the answer is here, nothing else can be done with it.
         c.doomed = true;
-        let (id, thread) = (c.id, c.thread);
+        let thread = c.thread;
         if let Some(thread) = thread {
             // Claude waits for the next message in it, so it has to end first.
             self.out.push((Request::End { thread }, Why::End(id)));
@@ -632,9 +731,39 @@ impl Model {
     }
 
     fn delete_now(&mut self, id: u64) {
-        let Some(c) = self.get(id) else { return };
-        if let Some(chat) = c.saved {
-            self.out.push((Request::DeleteChat { chat }, Why::Delete(id)));
+        self.queue.push_back(id);
+        self.delete_next();
+    }
+
+    /// Asks for the next deletions, a few at a time.
+    fn delete_next(&mut self) {
+        let asked = self.out.iter().map(|(_, why)| why).chain(self.waiting.values());
+        let mut room = 4usize.saturating_sub(asked.filter(|why| matches!(why, Why::Delete(_))).count());
+        while room > 0 {
+            let Some(id) = self.queue.pop_front() else { return };
+            if let Some(chat) = self.get(id).and_then(|c| c.saved) {
+                self.out.push((Request::DeleteChat { chat }, Why::Delete(id)));
+                room -= 1;
+            }
+        }
+    }
+
+    /// Closes every step that the person opened, because another view opens or hides them by itself.
+    pub fn close_tools(&mut self) {
+        for c in &mut self.chats {
+            c.version += 1;
+            for i in &mut c.items {
+                if let Item::Tool { open, .. } = i {
+                    *open = false;
+                }
+            }
+        }
+    }
+
+    /// The person may want to know this, if they do not see it.
+    fn alert(&mut self, id: u64, what: Alert) {
+        if self.current {
+            self.alerts.push((id, what));
         }
     }
 
@@ -993,6 +1122,7 @@ impl Model {
                         why => self.failed(why, e),
                     },
                 }
+                self.delete_next();
             }
             Message::Event { number, thread, event } => {
                 // After a reconnection the recent events come again.
@@ -1106,6 +1236,7 @@ impl Model {
     fn remove(&mut self, id: u64, now: Instant) {
         let saved = self.chats.iter().find(|c| c.id == id).and_then(|c| c.saved);
         self.found.retain(|f| Some(f.chat.chat) != saved);
+        self.deleted.push((id, saved));
         if let Some(at) = self.chats.iter().position(|c| c.id == id) {
             let c = self.chats.remove(at);
             self.forgotten.extend(c.unsent());
@@ -1406,6 +1537,7 @@ impl Model {
                 }
                 c.cards.push(card);
                 c.status = Status::Waiting;
+                self.alert(id, Alert::NeedsYou);
             }
             Event::CardGone { card } => {
                 c.close(card, now);
@@ -1426,6 +1558,9 @@ impl Model {
                 if !ok {
                     c.note(format!("Stopped: {reason}"));
                 }
+                if c.cards.is_empty() {
+                    self.alert(id, if ok { Alert::Done } else { Alert::Stopped });
+                }
             }
             Event::ContextLost {} => {
                 c.over = true;
@@ -1439,6 +1574,7 @@ impl Model {
             Event::Notice { text } => c.note(text),
             Event::Notes { .. } => c.told = true,
             Event::Ended { code } => {
+                let early = c.cut_short();
                 c.stopped();
                 let again = std::mem::take(&mut c.restarting);
                 match code {
@@ -1453,6 +1589,9 @@ impl Model {
                     self.delete_now(id);
                 } else if again {
                     self.go_on(id);
+                }
+                if early {
+                    self.alert(id, Alert::Stopped);
                 }
             }
         }
@@ -1508,10 +1647,11 @@ impl Model {
         self.notes_waiting = s.notes_waiting;
         self.limits = s.limits;
         self.on_notes(Notes::news);
-        let (mut ended, mut again) = (Vec::new(), Vec::new());
+        let (mut ended, mut again, mut early) = (Vec::new(), Vec::new(), Vec::new());
         for c in &mut self.chats {
             if c.thread.is_some_and(|t| !s.threads.iter().any(|x| x.thread == t)) {
                 c.version += 1;
+                early.extend(c.cut_short().then_some(c.id));
                 c.stopped();
                 if c.doomed {
                     ended.push(c.id);
@@ -1568,6 +1708,8 @@ impl Model {
         if self.selected.is_none() {
             self.selected = self.chats.last().map(|c| c.id);
         }
+        self.current = true;
+        early.into_iter().for_each(|id| self.alert(id, Alert::Stopped));
         ended.into_iter().for_each(|id| self.delete_now(id));
         again.into_iter().for_each(|id| self.go_on(id));
         self.load();

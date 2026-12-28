@@ -38,6 +38,8 @@ Not proven: `claude` itself, the Rust compiler, the translator, the operating sy
 
 A ring next to the model shows how full the conversation is and how much of your plan is used, as `claude` reports it. The menu of the model also chooses how much Claude thinks before it answers.
 
+Ctrl+O shows more or less of the steps Claude takes. What needs your answer is always shown, and so is a step that failed or was refused, unless the chat history does not say so. Chats can be put in sections of your own, archived, or deleted several at a time after one question. When Claude is done or needs you while you are in another window, Windows shows a notification with the title of the chat. The settings turn that off.
+
 The page with changes lists what Claude's own editing tools changed in a chat. Where `claude` does not say which lines those were, as for its helper agents and notebooks, the page says so. What a command changed is not in it.
 
 Files that you add to a message are read by `claude` itself, wherever they are, because you named them. Pictures that you paste are kept in the app's own folder until you delete the chat.

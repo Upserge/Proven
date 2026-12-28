@@ -5,8 +5,8 @@ use proven_link::{
 };
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
-use proven_window::model::{summary, Item, Loaded, Model, GONE, PAGE, SETTLE};
-use proven_window::prefs::{Appearance, Prefs, Theme};
+use proven_window::model::{summary, Alert, Item, Loaded, Model, GONE, PAGE, SETTLE};
+use proven_window::prefs::{Appearance, Prefs, Section, Theme, View};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -755,6 +755,7 @@ fn a_chat_is_deleted_only_when_the_person_means_it() {
     assert_eq!(r, Request::DeleteChat { chat: 3 });
     t.answer(id, Ok(Reply::Deleted { left: vec!["a file".into()] }));
     assert!(t.m.chats.iter().all(|c| c.saved != Some(3)) && t.m.chat().is_some());
+    assert!(matches!(t.m.deleted[..], [(_, Some(3))]), "its notification goes too");
     assert!(t.m.problem.as_deref().unwrap().contains("a file"));
     // Not while Claude works in it.
     let mut t = Test::running();
@@ -1430,6 +1431,7 @@ fn some_chats() -> Test {
 fn shown(t: &Test, p: &Prefs) -> Vec<String> {
     let line = |l| match l {
         Line::Heading(h) => format!("# {h}"),
+        Line::Section(h) => format!("## {h}"),
         Line::Chat(c) => c.title(),
     };
     lines(&t.m.chats, p).into_iter().map(line).collect()
@@ -1447,6 +1449,160 @@ fn the_list_has_pinned_chats_first_and_parts_for_folders() {
     p.pin(1, false);
     assert_eq!(shown(&t, &p), ["# site", "c", "a", "# app", "b"]);
     assert!(lines(&[], &p).is_empty());
+}
+
+#[test]
+fn a_chat_can_be_put_in_a_section_of_its_own() {
+    let t = some_chats();
+    let mut p = Prefs::default();
+    p.put(2, Some(" Work "));
+    p.put(1, Some("Home"));
+    assert_eq!(shown(&t, &p), ["## Work", "b", "## Home", "a", "# Recents", "c"]);
+    // It is in one at most, and one with nothing in it stays until it is removed.
+    p.put(2, Some("Home"));
+    p.pin(3, true);
+    assert_eq!(shown(&t, &p), ["# Pinned", "c", "## Work", "## Home", "b", "a"]);
+    p.put(2, Some("  "));
+    p.rename_section("Home", "Work");
+    p.rename_section("Home", " ");
+    p.rename_section("Home", "Family");
+    p.remove_section("Work");
+    assert_eq!(shown(&t, &p), ["# Pinned", "c", "## Family", "a", "# Recents", "b"]);
+    p.remove_section("Family");
+    assert_eq!(shown(&t, &p), ["# Pinned", "c", "# Recents", "b", "a"]);
+}
+
+#[test]
+fn an_archived_chat_is_listed_when_asked_for_or_while_it_runs() {
+    let mut t = some_chats();
+    let mut p = Prefs::default();
+    p.pin(3, true);
+    p.archive(&[3, 1], true);
+    assert_eq!(shown(&t, &p), ["# Recents", "b"]);
+    p.show_archived = true;
+    assert_eq!(shown(&t, &p), ["# Recents", "b", "# Archived", "c", "a"]);
+    p.show_archived = false;
+    t.m.chats.iter_mut().find(|c| c.saved == Some(1)).unwrap().thread = Some(9);
+    assert_eq!(shown(&t, &p), ["# Recents", "b", "a"]);
+    p.archive(&[2], true);
+    p.archive(&[3], false);
+    assert_eq!(shown(&t, &p), ["# Pinned", "c", "# Recents", "a"]);
+    // The menu that shows them again needs a heading.
+    t.m.chats.iter_mut().for_each(|c| c.thread = None);
+    p.archive(&[1, 2, 3], true);
+    assert_eq!(shown(&t, &p), ["# Recents"]);
+}
+
+#[test]
+fn several_chats_can_be_deleted_after_one_question() {
+    let mut t = some_chats();
+    let id = |t: &Test, saved| t.m.chats.iter().find(|c| c.saved == Some(saved)).unwrap().id;
+    let (a, b, c) = (id(&t, 1), id(&t, 2), id(&t, 3));
+    t.m.pick(a);
+    assert_eq!(t.m.picked, None, "not while nothing is being picked");
+    t.m.pick_some(true);
+    t.m.ask_delete(t.now);
+    assert_eq!(t.m.deleting(t.now), None);
+    for one in [a, b, c, b] {
+        t.m.pick(one);
+    }
+    t.m.ask_delete(t.now);
+    assert_eq!(t.m.to_delete(), ["c", "a"]);
+    // What the question is about does not change, and a double click does not answer it.
+    t.m.pick(b);
+    t.m.delete(t.now);
+    assert!(t.m.out.is_empty());
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    let asked: Vec<_> = t.m.out.drain(..).map(|(r, _)| r).collect();
+    assert_eq!(asked, [Request::DeleteChat { chat: 1 }, Request::DeleteChat { chat: 3 }]);
+    assert_eq!((t.m.picked.take(), t.m.deleting(t.now)), (None, None));
+}
+
+/// The background process refuses more than a few slow requests at once.
+#[test]
+fn many_chats_are_deleted_a_few_at_a_time() {
+    let mut t = Test { m: Model::default(), now: Instant::now(), asked: 0, event: 0 };
+    t.m.connect(1);
+    let (id, _) = t.asks();
+    let chat = |chat| proven_link::Chat { chat, title: "x".into(), folder: "/a".into(), changed: 0 };
+    t.answer(id, Ok(Reply::Chats((1..=20).rev().map(chat).collect())));
+    t.m.pick_some(true);
+    let all: Vec<u64> = t.m.chats.iter().filter(|c| c.saved.is_some()).map(|c| c.id).collect();
+    assert_eq!(all.len(), 20);
+    all.iter().for_each(|id| t.m.pick(*id));
+    t.m.ask_delete(t.now);
+    t.now += SETTLE;
+    t.m.delete(t.now);
+    let (mut asked, mut done) = (vec![], 0);
+    let send = |t: &mut Test, asked: &mut Vec<u64>| {
+        for (r, why) in std::mem::take(&mut t.m.out) {
+            assert!(matches!(r, Request::DeleteChat { .. }));
+            t.asked += 1;
+            t.m.sent(t.asked, why);
+            asked.push(t.asked);
+        }
+    };
+    send(&mut t, &mut asked);
+    while done < 15 {
+        assert!(asked.len() - done <= 4 && t.m.busy_deleting());
+        t.answer(asked[done], Ok(Reply::Deleted { left: vec![] }));
+        done += 1;
+        send(&mut t, &mut asked);
+    }
+    // The rest is not forgotten when the connection goes.
+    t.m.disconnect();
+    assert!(!t.m.busy_deleting());
+    let left: Vec<_> = t.m.chats.iter().filter(|c| c.saved.is_some()).collect();
+    assert_eq!(left.len(), 5);
+    assert!(left.iter().all(|c| matches!(c.items.last(), Some(Item::Note(_)))));
+}
+
+#[test]
+fn a_chat_in_which_claude_is_busy_is_not_put_away() {
+    let mut t = Test::running();
+    let id = t.m.selected.unwrap();
+    t.m.pick_some(true);
+    t.m.pick(id);
+    t.m.ask_delete(t.now);
+    assert_eq!(t.m.deleting(t.now), None);
+    assert!(t.m.problem.take().unwrap().contains("busy"));
+    assert!(t.m.archive(&[id], t.now).is_empty());
+    assert!(t.m.problem.take().unwrap().contains("busy") && t.m.out.is_empty());
+    // One that waits for the person ends.
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.m.out.clear();
+    assert_eq!(t.m.archive(&[id], t.now), [70]);
+    assert!(t.m.out.iter().any(|(r, _)| *r == Request::End { thread: 7 }));
+    assert_ne!(t.m.selected, Some(id));
+}
+
+#[test]
+fn the_person_is_told_when_claude_is_done_or_needs_them() {
+    let mut t = Test::running();
+    let id = t.m.selected.unwrap();
+    assert_eq!(t.m.alerts, []);
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.event(7, Event::TurnEnded { ok: false, reason: "tired".into() });
+    assert_eq!(t.m.alerts, [], "what comes before the first state is old");
+    let idle = |status| Thread { status, ..thread(vec![]) };
+    t.state(vec![idle(Status::Idle)]);
+    t.event(7, Event::TurnEnded { ok: true, reason: String::new() });
+    t.event(7, Event::TurnEnded { ok: false, reason: "tired".into() });
+    assert_eq!(std::mem::take(&mut t.m.alerts), [(id, Alert::Done), (id, Alert::Stopped)]);
+    // It ends by itself, first with nothing to do and then in the middle of something.
+    for (text, alerts) in [(None, vec![]), (Some("go on"), vec![(id, Alert::Stopped)])] {
+        t.state(vec![idle(Status::Idle)]);
+        if let Some(text) = text {
+            t.event(7, Event::Said { text: text.into() });
+        }
+        t.event(7, Event::Ended { code: Some(1) });
+        assert_eq!(std::mem::take(&mut t.m.alerts), alerts);
+    }
+    // The same, when its end was missed.
+    t.state(vec![idle(Status::Working)]);
+    t.state(vec![]);
+    assert_eq!(t.m.alerts, [(id, Alert::Stopped)]);
 }
 
 #[test]
@@ -1634,6 +1790,11 @@ fn choices_about_the_window_are_kept() {
         look: Appearance::Dark,
         theme: Theme::Slate,
         modes: BTreeMap::from([("/a".into(), Mode::Edits)]),
+        sections: vec![Section { name: "Work".into(), chats: vec![4] }],
+        archived: vec![5],
+        show_archived: true,
+        view: View::Answers,
+        quiet: true,
     };
     Prefs::change(&home, |k| *k = p.clone()).unwrap();
     assert_eq!(load(), p);

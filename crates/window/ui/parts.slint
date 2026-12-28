@@ -169,6 +169,9 @@ export component Choices inherits Rectangle {
     callback escaped();
     public function take-keys() { keys.focus(); }
     property <int> at: -1;
+    // Which menu this is, when one takes the place of another.
+    in property <string> of;
+    changed of => { at = -1; }
     function step(by: int) {
         if (items.length > 0) { at = mod(at + by + (at < 0 && by < 0 ? 1 : 0) + items.length, items.length); }
     }

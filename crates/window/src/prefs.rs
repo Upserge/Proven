@@ -22,6 +22,40 @@ pub struct Prefs {
     /// Claude may do is decided when a chat starts.
     #[serde(deserialize_with = "known")]
     pub modes: BTreeMap<String, Mode>,
+    /// Parts of the list that the person made, in the order they were made.
+    #[serde(deserialize_with = "known")]
+    pub sections: Vec<Section>,
+    /// Saved chats that are only listed while they run, or when `show_archived` is on.
+    pub archived: Vec<u64>,
+    pub show_archived: bool,
+    #[serde(deserialize_with = "known")]
+    pub view: View,
+    /// No notifications.
+    pub quiet: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub name: String,
+    /// Saved chats. Each is in one section at most.
+    pub chats: Vec<u64>,
+}
+
+/// How much is shown of what Claude does on the way to an answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    /// One line for each tool. A press opens it.
+    #[default]
+    Normal,
+    /// Every tool is open.
+    Everything,
+    /// Only tools that changed a file, and those that were refused.
+    Answers,
+}
+
+impl View {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Everything, Self::Answers];
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -88,5 +122,39 @@ impl Prefs {
         if on {
             self.pins.push(chat);
         }
+    }
+
+    pub fn archive(&mut self, chats: &[u64], on: bool) {
+        self.archived.retain(|a| !chats.contains(a));
+        if on {
+            self.archived.extend(chats);
+        }
+    }
+
+    /// Puts a chat into the section with this name, which is made if there is none, or into none.
+    pub fn put(&mut self, chat: u64, section: Option<&str>) {
+        for s in &mut self.sections {
+            s.chats.retain(|c| *c != chat);
+        }
+        let Some(name) = section.map(str::trim).filter(|n| !n.is_empty()) else { return };
+        match self.sections.iter_mut().find(|s| s.name == name) {
+            Some(s) => s.chats.push(chat),
+            None => self.sections.push(Section { name: name.to_owned(), chats: vec![chat] }),
+        }
+    }
+
+    /// Does nothing if there is another one with that name.
+    pub fn rename_section(&mut self, old: &str, new: &str) {
+        let new = new.trim();
+        if !new.is_empty() && !self.sections.iter().any(|s| s.name == new) {
+            if let Some(s) = self.sections.iter_mut().find(|s| s.name == old) {
+                new.clone_into(&mut s.name);
+            }
+        }
+    }
+
+    /// Its chats stay.
+    pub fn remove_section(&mut self, name: &str) {
+        self.sections.retain(|s| s.name != name);
     }
 }

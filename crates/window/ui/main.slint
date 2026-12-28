@@ -54,6 +54,8 @@ export component Main inherits Window {
     // It is the main chat of a project, and what that means in its mode.
     in property <bool> project;
     in property <string> project-hint;
+    // What the page of a new chat says.
+    in-out property <string> greeting;
     // The chat that started this one, or nothing.
     in property <string> main-chat;
     in property <string> main-title;
@@ -789,8 +791,9 @@ export component Main inherits Window {
                         height: self.preferred-height;
                         spacing: 8px;
                         Text {
-                            text: project ? "New project" : "New chat";
-                            font-size: Look.title;
+                            text: project ? "New project" : greeting;
+                            // The one text that is larger than a title: the person wants the greeting big.
+                            font-size: project ? Look.title : 28px;
                             font-weight: 600;
                             color: Look.ink;
                             wrap: word-wrap;

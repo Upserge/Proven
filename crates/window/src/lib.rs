@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod changes;
 pub mod files;
+pub mod greetings;
 pub mod list;
 pub mod markdown;
 pub mod model;

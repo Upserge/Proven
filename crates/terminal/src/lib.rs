@@ -43,12 +43,14 @@ struct Shown {
     parser: Parser,
     tame: Tame,
     typed: Sender<Vec<u8>>,
+    /// The size it gets when what has begun is complete.
+    later: Option<(u16, u16)>,
 }
 
 impl Shown {
     fn new(size: (u16, u16), typed: Sender<Vec<u8>>) -> Self {
         let parser = vt100::Parser::new_with_callbacks(size.0, size.1, KEPT, Answers(typed.clone()));
-        Self { parser, tame: Tame::default(), typed }
+        Self { parser, tame: Tame::default(), typed, later: None }
     }
 
     /// Does something that a mistake in the library must not end the terminal for. It begins with an empty
@@ -70,38 +72,66 @@ impl Shown {
             let bytes = s.tame.pass(bytes, rows.max(cols));
             s.parser.process(&bytes);
         });
+        if self.tame.whole() {
+            if let Some(size) = self.later.take() {
+                self.resize(size);
+            }
+        }
     }
 
     fn resize(&mut self, (rows, cols): (u16, u16)) {
+        // Otherwise what is said here would end up within something else.
+        if !self.tame.whole() {
+            self.later = Some((rows, cols));
+            return;
+        }
         self.safely(|s| {
-            // Otherwise what is said here would end up within something else.
-            if s.tame.ground() {
-                let mut say = String::new();
-                let screen = s.parser.screen();
-                let ((old, _), (mut row, col)) = (screen.size(), screen.cursor_position());
-                // The screen loses its last rows, so the ones above make way for the row with the cursor.
-                let over = (row + 1).saturating_sub(rows);
-                if over > 0 && rows < old && !screen.alternate_screen() {
-                    say += &format!("\x1b[{over}S");
-                    row -= over;
-                } else {
-                    row = row.min(rows - 1);
+            let back = s.parser.screen().scrollback();
+            // The rows that change, and not those that are looked at.
+            s.parser.screen_mut().set_scrollback(0);
+            let mut over = 0;
+            if s.parser.screen().alternate_screen() {
+                // The usual screen waits behind the one of a program, and changes too. This goes there and back,
+                // and changes nothing else.
+                s.parser.process(b"\x1b[?47l");
+                if s.make_room(rows, cols, true) > 0 {
+                    // The program goes back to where it noted, and that has moved.
+                    s.parser.process(b"\x1b[m\x1b7");
                 }
-                s.parser.process(say.as_bytes());
-                // Half a wide character is more than the screen can take.
-                let cut: Vec<_> = (0..old)
-                    .filter(|r| s.parser.screen().cell(*r, cols - 1).is_some_and(vt100::Cell::is_wide))
-                    .map(|r| format!("\x1b[{};{cols}H\x1b[X", r + 1))
-                    .collect();
-                if over > 0 || !cut.is_empty() {
-                    s.parser.process(format!("{}\x1b[{};{}H", cut.concat(), row + 1, col + 1).as_bytes());
-                }
+                s.parser.process(b"\x1b[?47h");
+                s.make_room(rows, cols, false);
+            } else {
+                over = s.make_room(rows, cols, true);
             }
-            s.parser.screen_mut().set_size(rows, cols);
+            let screen = s.parser.screen_mut();
+            screen.set_size(rows, cols);
+            if back > 0 {
+                screen.set_scrollback(back + usize::from(over));
+            }
         });
         if self.parser.screen().size() != (rows, cols) {
             *self = Self::new((rows, cols), self.typed.clone());
         }
+    }
+
+    /// Before the screen gets this size. Returns how many rows went up, out of the screen.
+    fn make_room(&mut self, rows: u16, cols: u16, keep: bool) -> u16 {
+        let screen = self.parser.screen();
+        let ((old, _), (row, col)) = (screen.size(), screen.cursor_position());
+        // The screen loses its last rows, so the ones above make way for the row with the cursor.
+        let over = if keep && rows < old { (row + 1).saturating_sub(rows) } else { 0 };
+        if over > 0 {
+            self.parser.process(format!("\x1b[r\x1b[{over}S").as_bytes());
+        }
+        // Half a wide character is more than the screen can take.
+        let cut: String = (0..old)
+            .filter(|r| self.parser.screen().cell(*r, cols - 1).is_some_and(vt100::Cell::is_wide))
+            .map(|r| format!("\x1b[{};{cols}H\x1b[X", r + 1))
+            .collect();
+        if over > 0 || !cut.is_empty() {
+            self.parser.process(format!("{cut}\x1b[{};{}H", row - over + 1, col + 1).as_bytes());
+        }
+        over
     }
 }
 
@@ -309,6 +339,46 @@ mod tests {
     }
 
     #[test]
+    fn a_program_with_the_whole_screen_gives_back_the_lines_before_it() {
+        for go in ["1049", "47"] {
+            let mut s = shown((6, 20));
+            s.hear("1\r\n2\r\n3\r\n12345678日\r\n5\r\nprompt".as_bytes());
+            s.hear(format!("\x1b[?{go}h\x1b[H12345678日").as_bytes());
+            s.resize((3, 9));
+            assert!(s.parser.screen().alternate_screen());
+            assert_eq!(s.parser.screen().contents().trim_end(), "12345678");
+            s.hear(format!("\x1b[?{go}l").as_bytes());
+            assert_eq!(s.parser.screen().contents(), "12345678\n5\nprompt");
+            assert_eq!(s.parser.screen().cursor_position(), (2, 6));
+            s.hear(b"\x1b[1;9H\x1b[K");
+            s.parser.screen_mut().set_scrollback(3);
+            assert_eq!(s.parser.screen().contents(), "1\n2\n3");
+        }
+    }
+
+    #[test]
+    fn it_can_get_another_size_while_older_lines_are_looked_at() {
+        let mut s = shown((3, 20));
+        s.hear("日本\r\n2\r\n3\r\n12345678日\r\n5\r\nprompt".as_bytes());
+        s.parser.screen_mut().set_scrollback(3);
+        s.resize((3, 9));
+        assert_eq!(s.parser.screen().contents(), "日本\n2\n3");
+        s.hear(b"\x1b[1;9H\x1b[K");
+        s.parser.screen_mut().set_scrollback(0);
+        assert_eq!(s.parser.screen().contents(), "12345678\n5\nprompt");
+    }
+
+    #[test]
+    fn another_size_waits_for_what_has_begun() {
+        let mut s = shown((3, 20));
+        let word = "日".as_bytes();
+        s.hear(&word[..2]);
+        s.resize((2, 10));
+        s.hear(&word[2..]);
+        assert_eq!((s.parser.screen().contents(), s.parser.screen().size()), ("日".into(), (2, 10)));
+    }
+
+    #[test]
     fn a_mistake_in_the_library_leaves_an_empty_screen_that_works() {
         let mut s = shown((4, 20));
         s.hear(b"before");
@@ -322,7 +392,9 @@ mod tests {
         let mut s = shown((40, 100));
         let begun = std::time::Instant::now();
         for c in ['@', 'L', 'M', 'P', 'S', 'T', 'X', 'I', 'Z'] {
-            s.hear(format!("\x1b[65535{c}").repeat(200).as_bytes());
+            for form in ["\x1b[65535", "\x1b[65535:1", "\x1b[65535\x7f", "\x1b\x7f[65535"] {
+                s.hear(format!("{form}{c}").repeat(100).as_bytes());
+            }
         }
         assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
     }

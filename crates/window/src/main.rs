@@ -890,25 +890,28 @@ impl App {
     }
 
     /// The window goes away by itself, and a program can still be at work in a terminal.
-    fn leave_terminals(&self, to: &Rc<Self>) {
+    /// Returns whether the other one says so.
+    fn leave_terminals(&self, to: &Rc<Self>) -> bool {
         let mine = std::mem::take(&mut self.terminals.borrow_mut().all);
-        let mut ended = vec![];
+        let mut said = vec![];
         for (folder, t) in mine.into_iter().filter(|(_, t)| !t.of.ended()) {
             let theirs = &mut to.terminals.borrow_mut().all;
+            let name = short_folder(&folder).to_owned();
             if theirs.get(&folder).is_some_and(|t| !t.of.ended()) {
-                ended.push(short_folder(&folder).to_owned());
+                said.push(format!(
+                    "The terminal in {name} ended with the window of its chat, because this window has one there too."
+                ));
                 continue;
             }
             t.window.store(to.id, Ordering::Release);
             t.told.store(false, Ordering::Release);
             theirs.insert(folder, t);
+            said.push(format!("The terminal in {name} goes on in this window."));
         }
-        if !ended.is_empty() {
-            to.model.borrow_mut().problem = Some(format!(
-                "The terminal in {} ended with the window of its chat, because this window has one there too.",
-                ended.join(", ")
-            ));
+        if !said.is_empty() {
+            to.model.borrow_mut().problem = Some(said.join("\n"));
         }
+        !said.is_empty()
     }
 
     fn show_terminal(&self, w: &Main) {
@@ -1049,7 +1052,7 @@ impl App {
         let all = windows();
         let others = || all.iter().filter(|a| a.id != self.id && !a.closed.get());
         let Some(to) = others().find(|a| !a.solo).or(others().next()) else { return };
-        self.leave_terminals(to);
+        let moved = self.leave_terminals(to);
         if unsaved.is_empty() {
             return to.refresh();
         }
@@ -1064,7 +1067,9 @@ impl App {
             let lost = lost.iter().map(|f| short_folder(f)).collect::<Vec<_>>().join(", ");
             problem = format!("{problem}\nThis window had other edits in {lost}, so the ones from the window that closed are gone.");
         }
-        to.model.borrow_mut().problem = Some(problem);
+        let said = to.model.borrow_mut().problem.take().filter(|_| moved);
+        to.model.borrow_mut().problem =
+            Some(said.into_iter().chain([problem]).collect::<Vec<_>>().join("\n"));
         to.warned.set(false);
         to.refresh();
     }

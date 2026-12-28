@@ -7,6 +7,7 @@ license.workspace = true
 build = "build.rs"
 
 [dependencies]
+proven-browser = { path = "../browser" }
 proven-link = { path = "../link" }
 proven-terminal = { path = "../terminal" }
 serde = { version = "1", features = ["derive"] }

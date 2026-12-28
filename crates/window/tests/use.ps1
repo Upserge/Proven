@@ -78,6 +78,16 @@ function Says($text) {
   }
   Shot 'missing'; throw "The terminal does not show ${text}: $said"
 }
+# Waits until the middle of the panel has this colour, or no longer has it.
+function Colour($hex, [bool]$there = $true) {
+  $i = New-Object System.Drawing.Bitmap 1, 1
+  foreach ($n in 1..80) {
+    [System.Drawing.Graphics]::FromImage($i).CopyFromScreen(860, 400, 0, 0, $i.Size)
+    if (($i.GetPixel(0, 0).Name -eq "ff$hex") -eq $there) { return }
+    Start-Sleep -Milliseconds 250
+  }
+  Shot 'missing'; throw "The panel shows $($i.GetPixel(0, 0).Name)"
+}
 function Keys($text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300 }
 
 try {
@@ -139,6 +149,23 @@ try {
   Keys '{ENTER}'; Says '*PS ?:*'
   Keys '^`'; Find 'Terminal' | Out-Null
   if (Everything | Where-Object { $_.Current.Name -eq 'Close the panel' }) { throw 'The panel is still open' }
+
+  # A page from a server on this computer. It makes way for a menu, and the keys of the window work in it.
+  $site = New-Item -ItemType Directory "$here\site"
+  '<title>Small page</title><body style="background:#336699;color:white">A page' | Set-Content "$site\index.html"
+  $server = Start-Process python -ArgumentList '-m', 'http.server', '8123', '--bind', '127.0.0.1', '--directory', "`"$site`"" -PassThru -WindowStyle Hidden
+  foreach ($i in 1..60) { try { Invoke-WebRequest http://127.0.0.1:8123 -UseBasicParsing | Out-Null; break } catch { Start-Sleep -Milliseconds 250 } }
+  Keys '^+b'; Keys 'file:///C:/{ENTER}'; Find 'Only addresses that begin with*' | Out-Null
+  Keys '^alocalhost:8123{ENTER}'; Colour '336699'; Shot '31-browser'
+  Click 'Address'; Keys '^ahello{ENTER}'; Find 'Type an address*' | Out-Null; Colour '336699'; Keys '{ESC}'
+  Click 'Files'; Colour '336699' $false
+  Click 'Browser'; Colour '336699'
+  Click 'Chat: *'; Colour '336699' $false; Shot '32-menu-over-page'; Keys '{ESC}'; Colour '336699'
+  [W]::SetCursorPos(860, 400) | Out-Null
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep 1
+  Keys '^+b'; Colour '336699' $false; Find 'Browser' | Out-Null
+  Click 'Message'; Keys 'typed after the page'; Find 'Send' | Out-Null; Shot '33-after-page'; Keys '^a{DEL}'
+  Stop-Process $server
 
   # The chat outlives the window.
   $p.Refresh()
@@ -278,6 +305,7 @@ try {
   if ((Kept) -ne 0) { throw 'The notification about the deleted chat is still there' }
   'The window works.'
 } finally {
+  if ($server -and -not $server.HasExited) { $server.Kill() }
   if ($p -and -not $p.HasExited) { $p.Kill() }
   Get-Process proven-engine -ErrorAction Ignore | Where-Object Path -Like "$here*" | Stop-Process -Force
 }

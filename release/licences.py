@@ -26,9 +26,13 @@ MISSING = {
     "lyon_geom": "lyon",
     "lyon_path": "lyon",
     "taffy": "taffy",
+    "webview2-com": "webview2-rs",
+    "webview2-com-macros": "webview2-rs",
+    "webview2-com-sys": "webview2-rs",
 }
-# Contain ported code whose licence is only named in the source, not included.
-EXTRA = {"i-slint-core": "flutter"}
+# Contain code of others: ported, with its licence only named in the source, or a library from Microsoft that
+# opens WebView2.
+EXTRA = {"i-slint-core": "flutter", "webview2-com-sys": "webview2-sdk"}
 # Only used while building, but its buttons and pictures end up in the window.
 ALSO = {"i-slint-compiler"}
 # Slint lets you choose a licence. Proven uses the royalty-free one, not these.

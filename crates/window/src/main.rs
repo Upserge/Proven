@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ui::{
     Act, Changed, Choice, Entry, FileAct, FileLine, FileShown, Kind, Main, Pane, Piece, Pieces, Row, Shared,
-    TermAct, Used,
+    TermAct, Used, WebAct,
 };
 
 /// The least time between two drawings while a reply arrives.
@@ -189,6 +189,20 @@ struct App {
     terminals: RefCell<Terminals>,
     /// Draws the terminal, not more often than anyone can see.
     paint: Timer,
+    web: Web,
+}
+
+/// The page from the web, one for the window. It stays while the person looks at something else.
+#[derive(Default)]
+struct Web {
+    #[cfg(windows)]
+    page: RefCell<Option<proven_browser::Page>>,
+    now: RefCell<proven_browser::Now>,
+    /// Where the person was or wanted to go last.
+    #[cfg(windows)]
+    asked: RefCell<String>,
+    /// Where it belongs in the window, and whether it is to be shown.
+    at: Cell<(f32, f32, f32, f32, bool)>,
 }
 
 fn main() -> ExitCode {
@@ -261,6 +275,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         warned: Cell::default(),
         terminals: RefCell::default(),
         paint: Timer::default(),
+        web: Web::default(),
     });
     window.set_solo(only.is_some());
     window.set_first_rows(ModelRc::from(app.places[0].rows.clone()));
@@ -277,6 +292,8 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     connect_presses(&window, &app);
     connect_files(&window, &app);
     connect_terminal(&window, &app);
+    window.set_has_web(cfg!(windows));
+    connect_web(&window, &app);
     app.refresh();
     let tell = move |n: News| {
         if news.send(n).is_err() {
@@ -610,6 +627,29 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         if let WindowEvent::DroppedFile(f) = e {
             a.attach(vec![f.clone()]);
         }
+        #[cfg(windows)]
+        if let Some(page) = a.web.page.borrow().as_ref() {
+            match e {
+                // A page keeps the keys until the window asks for them.
+                WindowEvent::MouseInput { .. } => {
+                    page.leave();
+                    if let Some(w) = a.window.upgrade() {
+                        w.set_web_keys(false);
+                    }
+                }
+                WindowEvent::Moved(_) => page.moved(),
+                // The person comes back from another program to where they were.
+                WindowEvent::Focused(true) if page.has_keys() => page.focus(),
+                WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
+                    let id = a.id;
+                    // The window itself hears about it after this.
+                    let _ = slint::invoke_from_event_loop(move || {
+                        window(id).into_iter().for_each(|a| a.place_web());
+                    });
+                }
+                _ => {}
+            }
+        }
         EventResult::Propagate
     });
     let a = Rc::clone(app);
@@ -701,20 +741,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     let a = Rc::clone(app);
     w.on_follow_link(move || {
         let link = std::mem::take(&mut *a.link.borrow_mut());
-        if web(&link) {
-            let mut c = if cfg!(windows) {
-                let system =
-                    std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
-                let mut c = std::process::Command::new(system.join(r"System32\rundll32.exe"));
-                c.arg("url.dll,FileProtocolHandler");
-                c
-            } else {
-                std::process::Command::new("xdg-open")
-            };
-            if let Err(e) = c.arg(&link).spawn() {
-                a.model.borrow_mut().problem = Some(format!("The browser could not be opened: {e}"));
-            }
-        }
+        a.outside(&link);
         a.refresh();
     });
 }
@@ -826,10 +853,190 @@ fn connect_terminal(w: &Main, app: &Rc<App>) {
     });
 }
 
+fn connect_web(w: &Main, app: &Rc<App>) {
+    let act = w.global::<WebAct>();
+    let a = Rc::clone(app);
+    act.on_go(move |typed| {
+        let Some(w) = a.window.upgrade() else { return };
+        match proven_browser::address(&typed) {
+            Ok(address) => a.go(&address),
+            Err(why) => w.set_web_wrong(why.into()),
+        }
+    });
+    let a = Rc::clone(app);
+    act.on_place(move |x, y, width, height, shown| {
+        a.web.at.set((x, y, width, height, shown));
+        a.place_web();
+    });
+    let a = Rc::clone(app);
+    act.on_forget(move || {
+        if let Some(w) = a.window.upgrade() {
+            w.set_web_typed(a.web.now.borrow().address.as_str().into());
+        }
+    });
+    let a = Rc::clone(app);
+    act.on_outside(move || {
+        let address = a.web.now.borrow().address.clone();
+        if web(&address) {
+            a.outside(&address);
+        } else {
+            a.model.borrow_mut().problem = Some("This address cannot be opened in your browser.".into());
+        }
+        a.refresh();
+    });
+    #[cfg(windows)]
+    {
+        let on = |f: fn(&proven_browser::Page)| {
+            let a = Rc::clone(app);
+            move || a.web.page.borrow().iter().for_each(f)
+        };
+        act.on_back(on(proven_browser::Page::back));
+        act.on_forward(on(proven_browser::Page::forward));
+        let a = Rc::clone(app);
+        act.on_again(move || {
+            if let Some(page) = a.web.page.borrow().as_ref() {
+                let loading = a.web.now.borrow().loading;
+                return if loading { page.stop() } else { page.reload() };
+            }
+            // It has stopped working, or never started.
+            let address = a.web.asked.borrow().clone();
+            a.go(&address);
+        });
+    }
+}
+
 impl App {
     /// The folder of the chat that the person used last.
     fn folder(&self) -> String {
         self.model.borrow().chat().map(|c| c.folder.trim().to_owned()).unwrap_or_default()
+    }
+
+    /// Opens an address in the person's own browser.
+    fn outside(&self, link: &str) {
+        if !web(link) {
+            return;
+        }
+        let mut c = if cfg!(windows) {
+            let system = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
+            let mut c = std::process::Command::new(system.join(r"System32\rundll32.exe"));
+            c.arg("url.dll,FileProtocolHandler");
+            c
+        } else {
+            std::process::Command::new("xdg-open")
+        };
+        if let Err(e) = c.arg(link).spawn() {
+            self.model.borrow_mut().problem = Some(format!("The browser could not be opened: {e}"));
+        }
+    }
+
+    #[cfg(windows)]
+    fn go(self: &Rc<Self>, address: &str) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Some(w) = self.window.upgrade() else { return };
+        w.set_web_wrong("".into());
+        w.set_web_open(true);
+        *self.web.asked.borrow_mut() = address.to_owned();
+        if self.web.page.borrow().is_none() {
+            let handle = w.window().with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+                RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+                _ => None,
+            });
+            let Some((handle, home)) = handle.flatten().zip(proven_link::home()) else {
+                return w.set_web_trouble("The page could not be opened: there is no place for it.".into());
+            };
+            let id = self.id;
+            // Later, because it can come from within something that is done with the page.
+            let tell = move |told| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    window(id).into_iter().for_each(|a| a.web_told(&told));
+                });
+            };
+            let page = proven_browser::Page::open(handle, &home.join("browser"), tell);
+            *self.web.page.borrow_mut() = Some(page);
+            self.place_web();
+        }
+        // The page is shown again.
+        w.set_web_trouble("".into());
+        if let Some(page) = self.web.page.borrow().as_ref() {
+            page.go(address);
+            page.focus();
+        }
+    }
+    #[cfg(not(windows))]
+    fn go(&self, _: &str) {}
+
+    #[cfg(windows)]
+    fn place_web(&self) {
+        let Some(w) = self.window.upgrade() else { return };
+        let page = self.web.page.borrow();
+        let Some(page) = page.as_ref() else { return };
+        let (x, y, width, height, shown) = self.web.at.get();
+        let dots = |n: f32| (n * w.window().scale_factor()).round() as i32;
+        page.place(dots(x), dots(y), dots(x + width) - dots(x), dots(y + height) - dots(y), shown);
+        if !shown && page.has_keys() {
+            page.leave();
+            // Whoever hid it on purpose moves the keys on.
+            w.set_web_keys(false);
+        }
+    }
+    #[cfg(not(windows))]
+    fn place_web(&self) {}
+
+    #[cfg(windows)]
+    fn web_told(self: &Rc<Self>, told: &proven_browser::Told) {
+        use proven_browser::Told;
+        let Some(w) = self.window.upgrade() else { return };
+        let leave = || {
+            self.web.page.borrow().iter().for_each(proven_browser::Page::leave);
+            w.set_web_keys(false);
+        };
+        match told {
+            Told::Now(now) => {
+                // Not while the person types another one.
+                if !now.address.is_empty() {
+                    if !w.get_web_typing() {
+                        w.set_web_typed(now.address.as_str().into());
+                    }
+                    self.web.asked.borrow_mut().clone_from(&now.address);
+                }
+                w.set_web_back(now.back);
+                w.set_web_forward(now.forward);
+                w.set_web_loading(now.loading);
+                self.web.now.replace(now.clone());
+            }
+            Told::Failed(why) => {
+                if self.web.page.borrow().as_ref().is_some_and(proven_browser::Page::has_keys) {
+                    leave();
+                    // A page can end just when the person types something into it.
+                    w.invoke_to_nowhere();
+                }
+                w.set_web_trouble(why.into());
+                w.set_web_back(false);
+                w.set_web_forward(false);
+                w.set_web_loading(false);
+                self.web.now.borrow_mut().loading = false;
+                // The next address starts it anew.
+                let page = self.web.page.take();
+                drop(page);
+            }
+            Told::Refused => w.set_web_wrong("This address cannot be opened.".into()),
+            Told::Keys => {
+                let page = self.web.page.borrow();
+                w.set_web_keys(page.as_ref().is_some_and(proven_browser::Page::has_keys));
+            }
+            Told::Close => {
+                leave();
+                w.invoke_toggle_dock("web".into());
+            }
+            Told::Terminal => {
+                leave();
+                w.invoke_toggle_dock("terminal".into());
+            }
+            Told::Leave => {
+                leave();
+                w.invoke_to_address();
+            }
+        }
     }
 
     /// Does something with the terminal that is shown.
@@ -890,8 +1097,7 @@ impl App {
     }
 
     /// The window goes away by itself, and a program can still be at work in a terminal.
-    /// Returns whether the other one says so.
-    fn leave_terminals(&self, to: &Rc<Self>) -> bool {
+    fn leave_terminals(&self, to: &Rc<Self>) {
         let mine = std::mem::take(&mut self.terminals.borrow_mut().all);
         let mut said = vec![];
         for (folder, t) in mine.into_iter().filter(|(_, t)| !t.of.ended()) {
@@ -909,9 +1115,11 @@ impl App {
             said.push(format!("The terminal in {name} goes on in this window."));
         }
         if !said.is_empty() {
-            to.model.borrow_mut().problem = Some(said.join("\n"));
+            // It can already say something about another window.
+            let mut m = to.model.borrow_mut();
+            let before = m.problem.take();
+            m.problem = Some(before.into_iter().chain(said.iter().cloned()).collect::<Vec<_>>().join("\n"));
         }
-        !said.is_empty()
     }
 
     fn show_terminal(&self, w: &Main) {
@@ -1052,7 +1260,7 @@ impl App {
         let all = windows();
         let others = || all.iter().filter(|a| a.id != self.id && !a.closed.get());
         let Some(to) = others().find(|a| !a.solo).or(others().next()) else { return };
-        let moved = self.leave_terminals(to);
+        self.leave_terminals(to);
         if unsaved.is_empty() {
             return to.refresh();
         }
@@ -1067,7 +1275,7 @@ impl App {
             let lost = lost.iter().map(|f| short_folder(f)).collect::<Vec<_>>().join(", ");
             problem = format!("{problem}\nThis window had other edits in {lost}, so the ones from the window that closed are gone.");
         }
-        let said = to.model.borrow_mut().problem.take().filter(|_| moved);
+        let said = to.model.borrow_mut().problem.take();
         to.model.borrow_mut().problem =
             Some(said.into_iter().chain([problem]).collect::<Vec<_>>().join("\n"));
         to.warned.set(false);
@@ -1438,12 +1646,18 @@ impl App {
     }
 
     fn has_focus(&self) -> bool {
+        #[cfg(windows)]
+        if self.web.page.borrow().as_ref().is_some_and(proven_browser::Page::in_use) {
+            return true;
+        }
         self.window.upgrade().and_then(|w| w.window().with_winit_window(|w| w.has_focus())) == Some(true)
     }
 
     /// The person closed the window. Others may still be open.
     fn close(&self) {
         self.closed.set(true);
+        #[cfg(windows)]
+        drop(self.web.page.take());
         self.post();
         let id = self.id;
         // Not while the window itself is telling about it.

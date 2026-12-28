@@ -404,4 +404,24 @@ fn a_main_chat_works(s: &proven_link::Sender, r: &mut proven_link::Receiver, fol
         "missing",
         "a chat cannot open files this way"
     );
+    // It can write to others too, without a question.
+    let call = |tool: &str, input: serde_json::Value| {
+        format!("DO {}", serde_json::json!({"call":[format!("mcp__proven-memory__{tool}"), input]}))
+    };
+    let said = talk(s, r, other, &call("list_chats", serde_json::json!({})));
+    let chat = said.split_once("Chat ").and_then(|(_, rest)| rest.split_once(','));
+    let (chat, rest) = chat.unwrap_or_else(|| panic!("{said}"));
+    assert!(rest.contains("your main chat"), "{said}");
+    let tell = serde_json::json!({"chat":chat.parse::<u64>().unwrap(),"message":"a yellow submarine"});
+    s.send(Request::Say { thread: other, text: call("message_chat", tell) }).unwrap();
+    let mut heard = false;
+    loop {
+        let Message::Event { thread, event, .. } = r.receive().unwrap().unwrap() else { continue };
+        match event {
+            Event::Passed { text, .. } if thread == main && text == "a yellow submarine" => heard = true,
+            Event::TurnEnded { .. } if thread == main && heard => break,
+            _ => {}
+        }
+    }
+    assert_eq!(talk(s, r, main, r#"DO {"find": "from another chat with Claude"}"#), "found");
 }

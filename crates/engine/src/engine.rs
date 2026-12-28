@@ -41,6 +41,8 @@ pub struct Engine {
     /// How `claude` saves and reads notes.
     tools: Arc<Tools>,
     /// The same, and what the main chat of a project can do with others.
+    /// The same and more, for a chat that was started by another one and for a main chat.
+    team_tools: Arc<Tools>,
     main_tools: Arc<Tools>,
 }
 
@@ -346,7 +348,8 @@ impl Engine {
             let tools = tools.collect::<io::Result<_>>()?;
             io::Result::Ok(Arc::new(Tools::new("proven-memory", tools, home.join("tools.json"))))
         };
-        let main_tools = tools(&[proven_memory::TOOLS, team::TOOLS])?;
+        let team_tools = tools(&[proven_memory::TOOLS, team::TALK])?;
+        let main_tools = tools(&[proven_memory::TOOLS, team::TALK, team::LEAD])?;
         let tools = tools(&[proven_memory::TOOLS])?;
         let (decisions, trouble) = match Decisions::load(home) {
             Ok(d) => (d, None),
@@ -382,7 +385,16 @@ impl Engine {
             quitting: false,
         };
         let (all, changed) = (Mutex::new(all), Condvar::new());
-        let me = Arc::new(Self { home: home.to_owned(), all, changed, history, notes, tools, main_tools });
+        let me = Arc::new(Self {
+            home: home.to_owned(),
+            all,
+            changed,
+            history,
+            notes,
+            tools,
+            team_tools,
+            main_tools,
+        });
         todo.run(home.join("history"), Arc::downgrade(&me))?;
         notes_todo.run(home.to_owned(), Arc::downgrade(&me))?;
         Ok(me)
@@ -904,7 +916,12 @@ impl Engine {
             settings: self.home.join("settings.json"),
             tools: from
                 .member
-                .map(|_| Arc::clone(if from.team == Team::Main { &self.main_tools } else { &self.tools })),
+                .map(|_| match from.team {
+                    Team::Alone => &self.tools,
+                    Team::StartedBy(_) => &self.team_tools,
+                    Team::Main => &self.main_tools,
+                })
+                .cloned(),
         };
         let session = record.add_for_sure(Entry::Event(&started)).and_then(|()| {
             let me = Arc::clone(self);
@@ -1177,7 +1194,9 @@ impl Engine {
                 }
                 Event::Tool { call, tool, details }
             }
-            Update::Asked { ask, tool, input } if team::TOOLS.iter().any(|t| t.name == tool) => {
+            Update::Asked { ask, tool, input }
+                if team::TALK.iter().chain(team::LEAD).any(|t| t.name == tool) =>
+            {
                 return self.coordinate(thread, ask, tool, input);
             }
             Update::Asked { ask, tool, input } => {

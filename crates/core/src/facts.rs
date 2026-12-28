@@ -53,7 +53,7 @@ pub enum Event {
         main: u64,
         chat: u64,
     },
-    /// Give `to` something that `from` wrote.
+    /// Give `to` something that `from` wrote. The two can belong to different projects.
     Message {
         from: u64,
         to: u64,
@@ -94,7 +94,7 @@ pub enum Action {
     Waits,
     Replaced,
     Give(GivePermit),
-    /// The two chats can send each other messages from now on.
+    /// The chat belongs to that main chat from now on.
     Joined,
     Pass(PassPermit),
     Refuse,
@@ -159,9 +159,13 @@ pub fn step(f: Facts, e: Event) -> (Facts, Action) {
             }
         }
         Event::Message { from, to } => {
-            if has(&team, from, to) || has(&team, to, from) {
+            if from != to {
                 // Whatever `from` read can be in what it wrote.
-                let outside = if has_first(&outside, from) { add(outside, to, 0) } else { outside };
+                let outside = if has_first(&outside, from) && !has_first(&outside, to) {
+                    add(outside, to, 0)
+                } else {
+                    outside
+                };
                 (Facts { outside, waiting, shared, team }, Action::Pass(PassPermit { from, to }))
             } else {
                 (Facts { outside, waiting, shared, team }, Action::Refuse)

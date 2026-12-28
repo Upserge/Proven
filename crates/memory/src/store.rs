@@ -172,14 +172,15 @@ pub fn record(db: &Connection, project: u64, kind: Kind, a: u64, b: u64, decisio
 }
 
 /// Reports every stored event to a new core, which must decide as it did before.
-pub fn replay(db: &Connection, project: u64) -> Result<Facts> {
+pub fn replay(db: &Connection) -> Result<Facts> {
     let mut core = facts::new();
-    let mut q = db.prepare("SELECT kind, a, b, decision FROM events WHERE project = ? ORDER BY number")?;
-    let mut rows = q.query([to(project)])?;
+    let mut q = db.prepare("SELECT kind, a, b, decision, project FROM events ORDER BY number")?;
+    let mut rows = q.query([])?;
     while let Some(row) = rows.next()? {
         let kind: i64 = row.get(0)?;
         let kind = Kind::ALL.into_iter().find(|k| *k as i64 == kind).ok_or(Error::Damaged)?;
-        let (next, action) = facts::step(core, kind.event(project, from(row.get(1)?), from(row.get(2)?)));
+        let (next, action) =
+            facts::step(core, kind.event(from(row.get(4)?), from(row.get(1)?), from(row.get(2)?)));
         if number(&action) != row.get::<_, i64>(3)? {
             return Err(Error::Damaged);
         }

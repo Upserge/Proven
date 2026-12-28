@@ -177,10 +177,7 @@ fn facts_reach_chats() {
                     let ok = chat != other && !team.iter().any(|t| t.0 == chat || t.0 == other);
                     (E::Starts { main: chat, chat: other }, if ok { 6 } else { 5 })
                 }
-                11..=14 => {
-                    let ok = team.contains(&(chat, other)) || team.contains(&(other, chat));
-                    (E::Message { from: chat, to: other }, if ok { 7 } else { 5 })
-                }
+                11..=14 => (E::Message { from: chat, to: other }, if chat == other { 5 } else { 7 }),
                 _ => {
                     let read = memory::Event::Read { reader: project, owner: project };
                     let (_, memory::Action::Read(permit)) = memory::step(memory::new(), read) else {

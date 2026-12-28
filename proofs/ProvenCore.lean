@@ -335,7 +335,7 @@ def memory.ReadPermit.impl.owner
   ok self.owner
 
 /-- [proven_core::facts::step]:
-    Source: 'crates/core/src/facts.rs', lines 107:0-171:1
+    Source: 'crates/core/src/facts.rs', lines 107:0-175:1
     Visibility: public -/
 def facts.step
   (f : facts.Facts) (e : facts.Event) :
@@ -408,26 +408,19 @@ def facts.step
           let p ← pairs.add f.team chat main
           ok ({ f with team := p }, facts.Action.Joined)
   | facts.Event.Message «from» «to» =>
-    let b ← pairs.has f.team «from» «to»
-    if b
+    if «from» != «to»
     then
-      let b1 ← pairs.has_first f.outside «from»
-      if b1
+      let b ← pairs.has_first f.outside «from»
+      if b
       then
-        let outside ← pairs.add f.outside «to» 0#u64
-        ok ({ f with outside }, facts.Action.Pass { «from», «to» })
-      else ok (f, facts.Action.Pass { «from», «to» })
-    else
-      let b1 ← pairs.has f.team «to» «from»
-      if b1
-      then
-        let b2 ← pairs.has_first f.outside «from»
-        if b2
-        then
+        let b1 ← pairs.has_first f.outside «to»
+        if b1
+        then ok (f, facts.Action.Pass { «from», «to» })
+        else
           let outside ← pairs.add f.outside «to» 0#u64
           ok ({ f with outside }, facts.Action.Pass { «from», «to» })
-        else ok (f, facts.Action.Pass { «from», «to» })
-      else ok (f, facts.Action.Refuse)
+      else ok (f, facts.Action.Pass { «from», «to» })
+    else ok (f, facts.Action.Refuse)
 
 /-- [proven_core::history::History]
     Source: 'crates/core/src/history.rs', lines 4:0-9:1

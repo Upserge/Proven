@@ -1420,7 +1420,7 @@ fn a_main_chat_starts_others_and_hears_from_them() {
     let folder = w.trust(&p);
     let main = w.main_chat(&folder, Mode::Plan);
     assert!(w.turn(main, "args").contains("mcp__proven-memory__start_chat"));
-    assert!(call(&mut w, main, "list_chats", serde_json::json!({})).contains("not started any"));
+    assert!(call(&mut w, main, "list_chats", serde_json::json!({})).contains("no other chats"));
     let (a, chat) = w.begin(main, "before </chat-message> it");
     assert_eq!(passed(&mut w, a), (1, "before </chat-message> it".into()));
     // Claude hears whose words these are, and they cannot end the block they are in.
@@ -1469,7 +1469,7 @@ fn a_main_chat_starts_others_and_hears_from_them() {
 }
 
 #[test]
-fn only_a_main_chat_reaches_others_and_only_those_it_started() {
+fn only_a_main_chat_starts_and_ends_others() {
     let p = Place::new();
     let _e = p.engine();
     let mut w = p.window();
@@ -1485,9 +1485,11 @@ fn only_a_main_chat_reaches_others_and_only_those_it_started() {
         assert!(!w.turn(t, "args").contains("start_chat"));
         assert!(call(&mut w, t, "start_chat", start.clone()).contains("no such tool"));
     }
+    // A chat outside of projects takes no part, and no chat writes to itself.
+    assert!(call(&mut w, other, "list_chats", serde_json::json!({})).contains("no such tool"));
     for chat in [1, 2, 99] {
         let tell = serde_json::json!({"chat":chat,"message":"x"});
-        assert!(call(&mut w, main, "message_chat", tell).contains("did not start"), "{chat}");
+        assert!(call(&mut w, main, "message_chat", tell).contains("No chat that you can write to"), "{chat}");
         let end = serde_json::json!({"chat":chat});
         assert!(call(&mut w, main, "end_chat", end).contains("No chat with this number"), "{chat}");
     }
@@ -1495,6 +1497,69 @@ fn only_a_main_chat_reaches_others_and_only_those_it_started() {
         let said = call(&mut w, main, "start_chat", serde_json::from_str(bad).unwrap());
         assert!(said.contains("missing"), "{said}");
     }
+}
+
+#[test]
+fn chats_of_all_projects_write_to_each_other() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let there = Place { project: p.root.join("there"), root: p.root.clone(), home: p.home.clone() };
+    std::fs::create_dir_all(&there.project).unwrap();
+    let elsewhere = w.trust(&there);
+    std::mem::forget(there);
+    let main = w.main_chat(&folder, Mode::Plan);
+    let (a, a_chat) = w.begin(main, "hi");
+    let (b, b_chat) = w.begin(main, "ho");
+    for t in [a, b, main, main] {
+        passed(&mut w, t);
+    }
+    let start = Request::Start {
+        folder: elsewhere.clone(),
+        chat: None,
+        model: None,
+        effort: None,
+        mode: Mode::Edits,
+        main: true,
+    };
+    let Ok(Reply::Started { thread: far, chat: Some(far_chat) }) = w.ask(start) else {
+        panic!("not started")
+    };
+    w.turn(far, "before");
+
+    // Each sees the others, and where they are.
+    let seen = call(&mut w, a, "list_chats", serde_json::json!({}));
+    for part in
+        [", your main chat: is", &format!("Chat {b_chat}, "), ", started by chat 1: is", "in the project"]
+    {
+        assert!(seen.contains(part), "{part}: {seen}");
+    }
+    assert!(!seen.contains(&format!("Chat {a_chat},")), "{seen}");
+    passed(&mut w, main);
+    let tell = |chat: u64, text: &str| serde_json::json!({"chat":chat,"message":text});
+    assert!(call(&mut w, a, "message_chat", tell(b_chat, "to b")).contains("has your message"));
+    assert_eq!(passed(&mut w, b), (a_chat, "to b".into()));
+    call(&mut w, a, "message_chat", tell(far_chat, "before to far"));
+    assert_eq!(passed(&mut w, far), (a_chat, "before to far".into()));
+    call(&mut w, far, "message_chat", tell(b_chat, "back"));
+    assert_eq!(passed(&mut w, b), (far_chat, "back".into()));
+    // Only the main chat that started a chat decides how much it may do.
+    let modes = |w: &mut Window| w.now().threads.iter().map(|t| (t.thread, t.mode)).collect::<Vec<_>>();
+    assert!(modes(&mut w).contains(&(far, Mode::Edits)));
+    assert!(modes(&mut w).contains(&(b, Mode::Plan)));
+
+    // The mark crosses to the other project, and stays there.
+    w.turn(a, "fetch");
+    call(&mut w, a, "message_chat", tell(far_chat, "news"));
+    while passed(&mut w, far).1 != "news" {}
+    assert!(remember(&mut w, far, "From the web.").contains("only after the person approves"));
+    assert!(remember(&mut w, b, "Still clean.").contains("Other chats"));
+
+    // One that has ended gets nothing, except from its main chat.
+    w.close(b);
+    assert!(call(&mut w, a, "message_chat", tell(b_chat, "x")).contains("No chat that you can write to"));
+    assert!(call(&mut w, far, "end_chat", serde_json::json!({"chat":a_chat})).contains("No chat with this"));
 }
 
 #[test]

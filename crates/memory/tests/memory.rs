@@ -573,3 +573,20 @@ fn survives_being_killed() {
     assert_eq!(facts.iter().filter(|f| f.status == Status::InUse).count(), 1);
     assert!(hear(&mut m, B).contains(&format!("fact {}", facts.len())));
 }
+
+#[test]
+fn a_mark_crosses_to_another_project_and_is_still_there_later() {
+    let f = Folder::new();
+    let mut m = f.open();
+    m.save(OTHER, "older", None).unwrap();
+    read_web(&mut m, A);
+    assert!(m.message(A, OTHER).unwrap().is_some());
+    assert!(m.message(A, A).unwrap().is_none());
+    for n in 0..2 {
+        assert!(matches!(m.save(OTHER, &format!("second hand {n}"), None), Ok(Saved::Waits(_))));
+        assert!(matches!(m.save(B, &format!("clean {n}"), None), Ok(Saved::InUse(_))));
+        // Works out everything from the stored events again.
+        drop(m);
+        m = f.open();
+    }
+}

@@ -372,8 +372,7 @@ theorem facts (s : Facts) (e : Event) : ∃ s' a, step s e = ok (s', a) ∧
     (∀ c m, (c, m) ∈ toList s'.team ↔ (e, a) = (.Starts m c, .Joined) ∨ (c, m) ∈ toList s.team) ∧
     (∀ m c, e = .Starts m c → (a = .Joined ↔ m ≠ c ∧ (¬ ∃ x, (m, x) ∈ toList s.team) ∧
       ¬ ∃ x, (c, x) ∈ toList s.team)) ∧
-    (∀ q, a = .Pass q ↔ e = .Message q.«from» q.to ∧
-      ((q.«from», q.to) ∈ toList s.team ∨ (q.to, q.«from») ∈ toList s.team)) := by
+    (∀ q, a = .Pass q ↔ e = .Message q.«from» q.to ∧ q.«from» ≠ q.to) := by
   cases e with
   | ReadOutside c =>
     exact ⟨_, _, by simp only [step, add_eq, Std.bind_ok]; rfl, by intro i; simp [toList]; grind,
@@ -446,24 +445,34 @@ theorem facts (s : Facts) (e : Event) : ∃ s' a, step s e = ok (s', a) ∧
       · simp only [step, has_first_eq, Std.bind_ok]; split <;> (try split) <;> (try split) <;> simp_all
       · intro _ _ he; simp at he; obtain ⟨rfl, rfl⟩ := he; simpa using h
   | Message o t =>
-    by_cases h : (o, t) ∈ toList s.team ∨ (t, o) ∈ toList s.team
-    · by_cases w : ∃ b, (o, b) ∈ toList s.outside
-      · refine ⟨{ s with outside := .Cons t 0#u64 s.outside }, .Pass ⟨o, t⟩, ?_, ?_, by simp [WaitEnds],
+    by_cases h : o = t
+    · refine ⟨s, .Refuse, by simp [step, h], by simp, by simp [WaitEnds], by simp [UseEnds], by simp, by simp,
+        by simp, by simp, by simp, by simp, ?_⟩
+      rintro ⟨x, y⟩; simp; grind
+    · by_cases w1 : ∃ b, (o, b) ∈ toList s.outside
+      · by_cases w2 : ∃ b, (t, b) ∈ toList s.outside
+        · refine ⟨s, .Pass ⟨o, t⟩, by simp [step, h, has_first_eq, w1, w2], ?_, by simp [WaitEnds],
+            by simp [UseEnds], by simp, by simp, by simp, by simp, by simp, by simp, ?_⟩
+          · intro c; constructor
+            · exact fun x => .inr (.inr x)
+            · rintro (x | ⟨_, _, x, _, _⟩ | x)
+              · cases x
+              · cases x; exact w2
+              · exact x
+          · rintro ⟨x, y⟩; simp; rintro rfl rfl; exact fun e => h (by scalar_tac)
+        · refine ⟨{ s with outside := .Cons t 0#u64 s.outside }, .Pass ⟨o, t⟩, by simp [step, h, has_first_eq, w1, w2, add_eq],
+            ?_, by simp [WaitEnds], by simp [UseEnds], by simp, by simp, by simp, by simp, by simp, by simp, ?_⟩
+          · intro c; simp [toList]; grind
+          · rintro ⟨x, y⟩; simp; rintro rfl rfl; exact fun e => h (by scalar_tac)
+      · refine ⟨s, .Pass ⟨o, t⟩, by simp [step, h, has_first_eq, w1], ?_, by simp [WaitEnds],
           by simp [UseEnds], by simp, by simp, by simp, by simp, by simp, by simp, ?_⟩
-        · rcases h with h | h <;> by_cases h' : (o, t) ∈ toList s.team <;>
-            simp_all [step, has_eq, has_first_eq, add_eq]
-        · intro i; simp [toList]; grind
-        · rintro ⟨x, y⟩; simp; grind
-      · refine ⟨s, .Pass ⟨o, t⟩, ?_, ?_, by simp [WaitEnds],
-          by simp [UseEnds], by simp, by simp, by simp, by simp, by simp, by simp, ?_⟩
-        · rcases h with h | h <;> by_cases h' : (o, t) ∈ toList s.team <;>
-            simp_all [step, has_eq, has_first_eq]
-        · intro i; simp; grind
-        · rintro ⟨x, y⟩; simp; grind
-    · refine ⟨s, .Refuse, ?_, by simp, by simp [WaitEnds], by simp [UseEnds], by simp, by simp, by simp,
-        by simp, by simp, by simp, ?_⟩
-      · simp_all [step, has_eq]
-      · rintro ⟨x, y⟩; simp; grind
+        · intro c; constructor
+          · exact fun x => .inr (.inr x)
+          · rintro (x | ⟨_, _, x, _, y⟩ | x)
+            · cases x
+            · cases x; exact absurd y w1
+            · exact x
+        · rintro ⟨x, y⟩; simp; rintro rfl rfl; exact fun e => h (by scalar_tac)
 
 /-- RULE F1. Decisions about facts never crash or get stuck. -/
 theorem never_fails (s : Facts) (e : Event) : ∃ r, step s e = ok r := by
@@ -555,14 +564,14 @@ theorem joined_iff {init h s main chat s' a} (n : new = ok init) (H : History st
   rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
   rw [m _ _ rfl]; simp only [(inv n H).2.2.2]
 
-/-- RULE F8. A message passes from one chat to another exactly when one of them started the other.
-    By the meaning of `Outside`, the receiver then counts as having read whatever the sender had. -/
-theorem passed_iff {init h s e s' a} (n : new = ok init) (H : History step init h s)
-    (st : step s e = ok (s', a)) (p : PassPermit) :
-    a = .Pass p ↔ e = .Message p.«from» p.to ∧ (Team h p.«from» p.to ∨ Team h p.to p.«from») := by
+/-- RULE F8. A message can pass from every chat to every other one, also in another project, and is given
+    only to the chat that it is for. By the meaning of `Outside`, the receiver then counts as having read
+    whatever the sender had. -/
+theorem passed_iff {s e s' a} (st : step s e = ok (s', a)) (p : PassPermit) :
+    a = .Pass p ↔ e = .Message p.«from» p.to ∧ p.«from» ≠ p.to := by
   obtain ⟨s2, a2, st2, _, _, _, _, _, _, _, _, _, m⟩ := facts s e
   rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
-  rw [m]; simp only [(inv n H).2.2.2]
+  exact m p
 end facts
 
 /-! ## One program per chat -/

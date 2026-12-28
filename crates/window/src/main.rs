@@ -820,13 +820,18 @@ impl App {
         let Some(to) = others().find(|a| !a.solo).or(others().next()).filter(|_| !unsaved.is_empty()) else {
             return;
         };
+        let mut lost = vec![];
         for (folder, b) in std::mem::take(&mut self.files.borrow_mut().all) {
-            to.files.borrow_mut().all.entry(folder.clone()).or_insert_with(|| Browse::new(&folder)).adopt(b);
+            let mut files = to.files.borrow_mut();
+            lost.extend(files.all.entry(folder.clone()).or_insert_with(|| Browse::new(&folder)).adopt(b));
         }
-        to.model.borrow_mut().problem = Some(format!(
-            "Your edits are not saved in {}. Open it in the panel with files.",
-            unsaved.join(", ")
-        ));
+        let names = unsaved.join(", ");
+        let mut problem = format!("Your edits are not saved in {names}. Open it in the panel with files.");
+        if !lost.is_empty() {
+            let lost = lost.iter().map(|f| short_folder(f)).collect::<Vec<_>>().join(", ");
+            problem = format!("{problem}\nThis window had other edits in {lost}, so the ones from the window that closed are gone.");
+        }
+        to.model.borrow_mut().problem = Some(problem);
         to.refresh();
     }
 
@@ -1434,8 +1439,9 @@ impl App {
                 // Its chat was deleted or archived, so there is nothing left to show.
                 let _ = w.hide();
                 drop((m, prefs));
-                self.leave_files();
-                return self.close();
+                // First, so that two windows that go away together do not hand it to each other for ever.
+                self.close();
+                return self.leave_files();
             }
             self.only.set(c.saved.or(self.only.get()));
             w.set_window_title(c.title().into());

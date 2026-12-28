@@ -243,9 +243,41 @@ fn edits_that_are_not_saved_go_to_another_window() {
     t.put("a", b"theirs");
     t.look();
     let old = std::mem::replace(&mut t.b, Browse::new(t.root.to_str().unwrap()));
-    t.b.adopt(old);
+    let shown = old.clone();
+    assert!(t.b.adopt(old).is_empty());
     t.show("a");
     assert!(t.warning() && t.text() == "mine");
+
+    // The other window has the same file in view.
+    t.b = Browse::new(t.root.to_str().unwrap());
+    t.show("a");
+    assert_eq!(t.text(), "theirs");
+    let given = t.b.given;
+    assert!(t.b.adopt(shown.clone()).is_empty());
+    assert!(t.warning() && t.text() == "mine" && t.b.given > given);
+
+    // It has edits of its own.
+    t.b = Browse::new(t.root.to_str().unwrap());
+    t.show("a");
+    t.b.typed("here");
+    assert_eq!(t.b.adopt(shown), ["a"]);
+    assert_eq!(t.text(), "here");
+}
+
+#[test]
+fn what_is_still_being_written_can_be_saved_by_the_other_window() {
+    let mut t = Test::new("halfway", &[("a", b"old")]);
+    t.show("a");
+    t.b.typed("mine");
+    t.b.save();
+    let mut old = std::mem::replace(&mut t.b, Browse::new(t.root.to_str().unwrap()));
+    old.out.clear();
+    t.b.adopt(old);
+    t.show("a");
+    assert!(!t.b.busy());
+    t.b.save();
+    t.work();
+    assert_eq!(t.has("a"), b"mine");
 }
 
 #[test]
@@ -331,4 +363,15 @@ fn a_link_is_not_followed() {
     assert_eq!(t.b.lines().iter().find(|l| l.name == "away").unwrap().kind, Kind::Link);
     t.show("away/secret");
     assert!(t.not());
+}
+
+#[test]
+fn a_chat_within_claudes_own_folder_cannot_change_it_but_a_copy_of_a_project_can_be_changed() {
+    let t = Test::new("within", &[(".claude/hooks/a", b"1"), (".claude/worktrees/x/a", b"1")]);
+    for (folder, may) in [("hooks", false), ("worktrees/x", true)] {
+        let mut b = Browse::new(t.root.join(".claude").join(folder).to_str().unwrap());
+        b.show("a");
+        b.done(work(b.out.remove(0)));
+        assert_eq!(b.file.unwrap().may_edit, may, "{folder}");
+    }
 }

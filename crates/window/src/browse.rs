@@ -126,9 +126,14 @@ fn encode(text: &str, form: Form) -> Vec<u8> {
 /// These decide what `claude` starts by itself, so they are not changed by a slip in a panel. The same goes
 /// for what git keeps.
 fn only_to_read(folder: &str, path: &str) -> bool {
-    std::iter::once(short_folder(folder))
-        .chain(path.split('/'))
-        .any(|p| [".claude", ".claude.json", ".mcp.json", ".git"].iter().any(|k| p.eq_ignore_ascii_case(k)))
+    let is = |p: &str, k: &str| p.eq_ignore_ascii_case(k);
+    let within: Vec<_> = folder.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    // `claude` puts whole copies of a project in ".claude/worktrees", and those are there to be changed.
+    let around = within.iter().enumerate().any(|(at, p)| {
+        is(p, ".git") || is(p, ".claude") && !within.get(at + 1).is_some_and(|next| is(next, "worktrees"))
+    });
+    around
+        || path.split('/').any(|p| [".claude", ".claude.json", ".mcp.json", ".git"].iter().any(|k| is(p, k)))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -262,7 +267,7 @@ impl File {
 }
 
 /// The files of one folder, as the panel shows them.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Browse {
     folder: String,
     listed: BTreeMap<String, Result<Entries, String>>,
@@ -413,13 +418,23 @@ impl Browse {
         self.given += 1;
     }
 
-    /// Takes over edits that are not saved from a window that closes.
-    pub fn adopt(&mut self, other: Self) {
-        for f in other.file.into_iter().chain(other.held).filter(File::unsaved) {
-            if !self.file.iter().chain(&self.held).any(|h| h.path == f.path) {
+    /// Takes over edits that are not saved from a window that closes. Returns the files that have other edits
+    /// here, which stay as they are.
+    pub fn adopt(&mut self, other: Self) -> Vec<String> {
+        let mut lost = vec![];
+        for mut f in other.file.into_iter().chain(other.held).filter(File::unsaved) {
+            // Nobody hears any more how that went.
+            f.edited |= f.writing.take().is_some();
+            if self.unsaved().any(|path| path == f.path) {
+                lost.push(f.path);
+            } else if self.file.as_ref().is_some_and(|shown| shown.path == f.path) {
+                self.file = Some(f);
+                self.given += 1;
+            } else {
                 self.held.push(f);
             }
         }
+        lost
     }
 
     /// Something is being written.

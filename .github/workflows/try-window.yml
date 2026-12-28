@@ -1,0 +1,25 @@
+# For a while only, to look at the window on Windows while the browser panel is made.
+name: try-window
+on:
+  push:
+    branches: [claude/project-thread-ktaepz]
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - run: cargo build --locked -p proven-window -p proven-engine -p proven-testkit --bins --examples
+      - shell: pwsh
+        run: crates/window/tests/use.ps1 -Programs target/debug
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: shots
+          path: |
+            shots
+            ${{ runner.temp }}/proven-window-test/home/web.log
+          retention-days: 3

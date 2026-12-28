@@ -1689,6 +1689,8 @@ fn a_main_chat_hears_all_of_a_reply_and_nothing_of_a_turn_the_person_stopped() {
     half(&mut w);
     call(&mut w, main, "message_chat", serde_json::json!({"chat":chat,"message":"more"}));
     assert_eq!(passed(&mut w, main).1, "half a replyecho more");
+    // Otherwise the end of this turn would be taken for the end of the next one.
+    passed(&mut w, a);
     // The person stops it and says something at once. Only the turn after that counts.
     half(&mut w);
     w.ask(Request::Interrupt { thread: a }).unwrap();

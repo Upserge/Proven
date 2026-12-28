@@ -1,0 +1,206 @@
+import { Look, Press } from "parts.slint";
+
+// Characters next to each other that look the same.
+export struct Piece {
+    col: int,
+    cols: int,
+    text: string,
+    // 0: as usual, 1: matters less, 2: as the page, 3: the colour given here.
+    ink: int,
+    ink-colour: color,
+    page: int,
+    page-colour: color,
+    bold: bool,
+    underline: bool,
+}
+
+export struct Pieces { of: [Piece] }
+
+export global TermAct {
+    // Another number of rows and columns fits.
+    callback resized(int, int);
+    // A key, and whether Shift, Ctrl and Alt are held.
+    callback key(string, bool, bool, bool);
+    callback paste();
+    // The text of the several lines that were held back.
+    callback paste-all(bool);
+    // This is marked: from a row and column to another, that one not included.
+    callback mark(int, int, int, int);
+    // What was marked.
+    callback copy();
+    // Lines back, or forward if below zero.
+    callback scroll(int);
+    callback start();
+}
+
+// The person's shell in the folder of a chat.
+export component Term inherits Rectangle {
+    in property <[Pieces]> rows;
+    in property <int> cursor-row;
+    // Below zero if it is not shown.
+    in property <int> cursor-col;
+    // What is on the screen, for a screen reader.
+    in property <string> words;
+    // It is in view.
+    in property <bool> on;
+    // It runs, or ran and still shows what it did.
+    in property <bool> open;
+    in property <bool> ended;
+    // Why there is none.
+    in property <string> trouble;
+    in property <bool> may-start;
+    // So many lines wait to be pasted, because the shell would run each at once.
+    in property <int> lines;
+    out property <bool> focused: keys.has-focus;
+    out property <int> fit-rows: max(2, floor((root.height - 24px - (open && (ended || lines > 0) ? 40px : 0px)) / tall));
+    out property <int> fit-cols: max(10, floor((root.width - 40px) / wide));
+    property <length> wide: measure.preferred-width / 20;
+    property <length> tall: ceil(measure.preferred-height / 1px) * 1px;
+    property <int> size: fit-rows * 10000 + fit-cols;
+    changed size => { if (on) { TermAct.resized(fit-rows, fit-cols); } }
+    changed on => { if (on) { TermAct.resized(fit-rows, fit-cols); } }
+
+    // What is marked to be copied: where the mouse went down, and where it is.
+    property <bool> marked;
+    property <int> from-row;
+    property <int> from-col;
+    property <int> to-row;
+    property <int> to-col;
+    property <bool> down: to-row > from-row || (to-row == from-row && to-col >= from-col);
+    property <int> top: down ? from-row : to-row;
+    property <int> left: down ? from-col : to-col;
+    property <int> bottom: down ? to-row : from-row;
+    property <int> right: down ? to-col : from-col;
+    function copy() { TermAct.copy(); marked = false; }
+
+    public function start() { keys.focus(); }
+
+    pure function colour(kind: int, own: color) -> color {
+        return kind == 0 ? Look.ink : kind == 1 ? Look.faint : kind == 2 ? Look.raised : own;
+    }
+
+    measure := Text { visible: false; accessible-role: none; text: "00000000000000000000"; font-family: Look.mono; font-size: Look.small; }
+
+    VerticalLayout {
+        padding: 8px;
+        padding-top: 0px;
+        spacing: 8px;
+        if !open: Rectangle {
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                if trouble != "": Text { text: trouble; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+                if may-start: HorizontalLayout { alignment: center; Press { text: "Start terminal"; clicked => { TermAct.start(); } } }
+            }
+        }
+        screen := Rectangle {
+            visible: open;
+            vertical-stretch: open ? 1 : 0;
+            max-height: open ? 100000px : 0px;
+            min-height: 0px;
+            preferred-height: 0px;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: keys.has-focus ? Look.accent : Look.line;
+            background: Look.raised;
+            clip: true;
+            keys := FocusScope {
+                accessible-role: text-input;
+                accessible-label: "Terminal";
+                accessible-value: words;
+                accessible-read-only: true;
+                key-pressed(e) => {
+                    if (e.modifiers.control && !e.modifiers.alt) {
+                        if ((e.text == "c" || e.text == "C") && (marked || e.modifiers.shift)) { if (marked) { copy(); } return accept; }
+                        if (e.text == "v" || e.text == "V") { marked = false; TermAct.paste(); return accept; }
+                    }
+                    // Not when a key such as Ctrl goes down.
+                    if (e.text != Key.Control && e.text != Key.ControlR && e.text != Key.Shift && e.text != Key.ShiftR) { marked = false; }
+                    if (e.modifiers.shift && e.text == Key.PageUp) { TermAct.scroll(fit-rows - 1); return accept; }
+                    if (e.modifiers.shift && e.text == Key.PageDown) { TermAct.scroll(1 - fit-rows); return accept; }
+                    if (ended && e.text == Key.Return) { TermAct.start(); return accept; }
+                    TermAct.key(e.text, e.modifiers.shift, e.modifiers.control, e.modifiers.alt);
+                    return accept;
+                }
+            }
+            area := TouchArea {
+                mouse-cursor: text;
+                property <int> at-row: max(0, min(fit-rows - 1, floor((self.mouse-y - 8px) / tall)));
+                property <int> at-col: max(0, min(fit-cols, round((self.mouse-x - 12px) / wide)));
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                        keys.focus();
+                        marked = false;
+                        from-row = self.at-row;
+                        from-col = self.at-col;
+                    }
+                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && marked) { TermAct.mark(top, left, bottom, right); }
+                    // As in other terminals on Windows.
+                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                        keys.focus();
+                        if (marked) { copy(); } else { TermAct.paste(); }
+                    }
+                }
+                moved => {
+                    to-row = self.at-row;
+                    to-col = self.at-col;
+                    marked = to-row != from-row || to-col != from-col;
+                }
+                scroll-event(e) => {
+                    marked = false;
+                    TermAct.scroll(e.delta-y > 0 ? 3 : e.delta-y < 0 ? -3 : 0);
+                    return accept;
+                }
+            }
+            for r[y] in rows: Rectangle {
+                x: 12px;
+                y: 8px + y * tall;
+                width: parent.width - 24px;
+                height: tall;
+                for p in r.of: Rectangle {
+                    x: p.col * wide;
+                    width: p.cols * wide;
+                    background: p.page == 2 ? transparent : colour(p.page, p.page-colour);
+                    Text {
+                        accessible-role: none;
+                        x: 0;
+                        text: p.text;
+                        color: colour(p.ink, p.ink-colour);
+                        font-family: Look.mono;
+                        font-size: Look.small;
+                        font-weight: p.bold ? 700 : 400;
+                        vertical-alignment: center;
+                    }
+                    if p.underline: Rectangle { y: parent.height - 2px; height: 1px; background: colour(p.ink, p.ink-colour); }
+                }
+                if marked && y >= top && y <= bottom: Rectangle {
+                    x: (y == top ? left : 0) * wide;
+                    width: ((y == bottom ? right : fit-cols) - (y == top ? left : 0)) * wide;
+                    background: Look.accent.with-alpha(0.35);
+                }
+            }
+            if cursor-col >= 0: Rectangle {
+                x: 12px + cursor-col * wide;
+                y: 8px + cursor-row * tall;
+                width: wide;
+                height: tall;
+                background: keys.has-focus ? Look.ink.with-alpha(0.45) : transparent;
+                border-width: keys.has-focus ? 0px : 1px;
+                border-color: Look.faint;
+            }
+        }
+        if open && ended: HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            Text { text: trouble != "" ? trouble : "The terminal has ended."; color: Look.faint; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Press { text: "Start again"; clicked => { TermAct.start(); } }
+        }
+        if open && !ended && lines > 0: HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            Text { text: "Paste " + lines + " lines? Each can run at once."; color: Look.ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Press { text: "Cancel"; quiet: true; clicked => { TermAct.paste-all(false); keys.focus(); } }
+            Press { text: "Paste"; clicked => { TermAct.paste-all(true); keys.focus(); } }
+        }
+    }
+}

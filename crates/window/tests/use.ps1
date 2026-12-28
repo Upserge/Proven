@@ -68,6 +68,16 @@ function Click($text) {
   [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 300
 }
+# Waits until the terminal shows this.
+function Says($text) {
+  foreach ($i in 1..60) {
+    $t = Everything | Where-Object { $_.Current.Name -eq 'Terminal' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit } | Select-Object -First 1
+    $said = if ($t) { $t.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }
+    if ($said -like $text) { return }
+    Start-Sleep -Milliseconds 250
+  }
+  Shot 'missing'; throw "The terminal does not show ${text}: $said"
+}
 function Keys($text) { [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 300 }
 
 try {
@@ -121,6 +131,14 @@ try {
   Click 'More for report.md'; Click 'Add to message'
   Find 'File: report.md' | Out-Null; Click 'Remove report.md'
   Click 'Close the panel'
+
+  # A shell in the folder. It is in front for the keys as soon as it opens.
+  Keys '^`'; Says '*PS ?:*'
+  Keys "'ab' * 3; ls docs -Name{ENTER}"; Says '*ababab*report.md*'; Shot '30-terminal'
+  Keys 'exit{ENTER}'; Find 'The terminal has ended.' | Out-Null
+  Keys '{ENTER}'; Says '*PS ?:*'
+  Keys '^`'; Find 'Terminal' | Out-Null
+  if (Everything | Where-Object { $_.Current.Name -eq 'Close the panel' }) { throw 'The panel is still open' }
 
   # The chat outlives the window.
   $p.Refresh()

@@ -397,7 +397,7 @@ export component Main inherits Window {
                         height: 34px;
                         padding-left: 8px;
                         Text { text: "Proven"; font-size: Look.main; font-weight: 600; color: Look.ink; vertical-alignment: center; horizontal-stretch: 1; }
-                        IconPress { name: "Hide sidebar"; draws: Drawn.side; clicked => { root.set-narrow(true); to-box(); } }
+                        IconPress { name: "Hide sidebar"; draws: Drawn.side; clicked => { root.set-narrow(true); if (!renaming && !note-writing) { to-box(); } } }
                     }
                     Rectangle { height: 4px; }
                     LinePress { text: "New chat"; draws: Drawn.plus; hint: "Ctrl+N"; on: choosing && !project && !covered; clicked => { begin(false); } }
@@ -520,7 +520,7 @@ export component Main inherits Window {
                     padding: 8px;
                     height: 46px;
                     spacing: 8px;
-                    if narrow: IconPress { name: "Show sidebar"; draws: Drawn.side; clicked => { root.set-narrow(false); to-box(); } }
+                    if narrow: IconPress { name: "Show sidebar"; draws: Drawn.side; clicked => { root.set-narrow(false); if (!renaming && !note-writing) { to-box(); } } }
                     if narrow: IconPress { name: "New chat"; draws: Drawn.plus; clicked => { begin(false); } }
                     if narrow: IconPress { name: "New project"; draws: Drawn.project; clicked => { begin(true); } }
                     if narrow && active && !stopped: LinePress { height: 30px; max-width: self.preferred-width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }

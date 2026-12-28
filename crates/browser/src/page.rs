@@ -10,7 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_MENU,
     VK_RBUTTON, VK_SHIFT,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsChild};
 
 type Result<T> = windows::core::Result<T>;
 type Tell = Rc<dyn Fn(Told)>;
@@ -183,6 +183,18 @@ impl Page {
         if self.has_keys() && !pressed {
             self.focus();
         }
+    }
+
+    /// The window lost the keys. Says whether the page has them now, and not another program.
+    pub fn entered(&self) -> bool {
+        // SAFETY: only asks.
+        let here =
+            unsafe { GetForegroundWindow() == self.window && IsChild(self.window, GetFocus()).as_bool() };
+        let i = self.inner.borrow();
+        if here && i.shown {
+            i.keys.set(true);
+        }
+        here && i.shown
     }
 
     /// The person went on in the page, and has not gone back to the window.
@@ -415,7 +427,10 @@ fn listen(c: &ICoreWebView2Controller, w: &ICoreWebView2, tell: &Tell, keys: Rc<
                     c.IsVisible(&mut shown)?;
                     c.ParentWindow(&mut window)?;
                 }
-                keys.set(shown.as_bool() && GetFocus() != window);
+                // It can also come early, before the keys are there: then `entered` finds them.
+                if shown.as_bool() && GetFocus() != window {
+                    keys.set(true);
+                }
                 t(Told::Keys);
                 Ok(())
             })),

@@ -653,6 +653,11 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
                 WindowEvent::Moved(_) => page.moved(),
                 // The person comes back from another program to where they were.
                 WindowEvent::Focused(true) => page.come_back(),
+                WindowEvent::Focused(false) => {
+                    if let Some(w) = a.window.upgrade().filter(|_| page.entered()) {
+                        w.set_web_keys(true);
+                    }
+                }
                 WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
                     let id = a.id;
                     // The window itself hears about it after this.

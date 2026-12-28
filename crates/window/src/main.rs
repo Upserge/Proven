@@ -6,10 +6,12 @@ mod ui {
     slint::include_modules!();
 }
 use proven_link::{open, Author, Effort, Message, Mode, Note, OpenError, Sender, Status, Team};
+use proven_terminal::{Paint, Run, Terminal};
 use proven_window::browse::{self, Browse, Done, Job, Shown as Seen};
 use proven_window::changes::{self, Sign};
 use proven_window::files;
 use proven_window::greetings;
+use proven_window::keys;
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
 use proven_window::model::{short_folder, summary, Alert, Chat, Item, Model, Tell, USUAL};
@@ -25,11 +27,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender as Sending};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use ui::{Act, Changed, Choice, Entry, FileAct, FileLine, FileShown, Kind, Main, Pane, Row, Shared, Used};
+use ui::{
+    Act, Changed, Choice, Entry, FileAct, FileLine, FileShown, Kind, Main, Pane, Piece, Pieces, Row, Shared,
+    TermAct, Used,
+};
 
 /// The least time between two drawings while a reply arrives.
 const FRAME: Duration = Duration::from_millis(33);
@@ -123,6 +128,30 @@ struct Files {
     work: Option<(Sending<Job>, Receiver<Done>)>,
 }
 
+struct OneTerminal {
+    of: Terminal,
+    /// The window that shows it. It goes to another one if its window goes away by itself.
+    window: Arc<AtomicU64>,
+    /// Something new is in it, and the window has been told.
+    told: Arc<AtomicBool>,
+}
+
+/// The terminals of the folders that had one, and what is drawn of the one that is shown.
+#[derive(Default)]
+struct Terminals {
+    all: HashMap<String, OneTerminal>,
+    /// The text that is marked.
+    marked: String,
+    /// The folder where a text of so many lines was to be pasted.
+    held: Option<(String, String, usize)>,
+    /// Which one is drawn, and whether in the dark.
+    shown: (String, bool),
+    rows: Vec<Vec<Run>>,
+    drawn: Rc<VecModel<Pieces>>,
+    /// Why the last one did not start, and in which folder.
+    trouble: Option<(String, String)>,
+}
+
 struct App {
     /// Tells the open windows apart.
     id: u64,
@@ -157,6 +186,9 @@ struct App {
     keep: Timer,
     /// The person was told that closing the window loses edits.
     warned: Cell<bool>,
+    terminals: RefCell<Terminals>,
+    /// Draws the terminal, not more often than anyone can see.
+    paint: Timer,
 }
 
 fn main() -> ExitCode {
@@ -227,9 +259,12 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         watch: Timer::default(),
         keep: Timer::default(),
         warned: Cell::default(),
+        terminals: RefCell::default(),
+        paint: Timer::default(),
     });
     window.set_solo(only.is_some());
     window.set_first_rows(ModelRc::from(app.places[0].rows.clone()));
+    window.set_term_rows(ModelRc::from(app.terminals.borrow().drawn.clone()));
     window.set_second_rows(ModelRc::from(app.places[1].rows.clone()));
     if !cfg!(windows) {
         window.global::<ui::Look>().set_mono("DejaVu Sans Mono".into());
@@ -241,6 +276,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     }
     connect_presses(&window, &app);
     connect_files(&window, &app);
+    connect_terminal(&window, &app);
     app.refresh();
     let tell = move |n: News| {
         if news.send(n).is_err() {
@@ -720,13 +756,211 @@ fn connect_files(w: &Main, app: &Rc<App>) {
     let a = Rc::clone(app);
     w.on_docks(move || {
         a.on_files(Browse::save);
+        if a.window.upgrade().is_some_and(|w| w.get_dock() == "terminal") {
+            a.start_terminal(false);
+        }
         a.refresh();
     });
     let a = Rc::clone(app);
     w.on_reveal(move |path| a.reveal(&path));
 }
 
+fn connect_terminal(w: &Main, app: &Rc<App>) {
+    let act = w.global::<TermAct>();
+    let a = Rc::clone(app);
+    act.on_resized(move |rows, cols| {
+        a.on_terminal(|t| t.resize((rows.max(0) as u16, cols.max(0) as u16)));
+    });
+    let a = Rc::clone(app);
+    act.on_key(move |text, shift, control, alt| {
+        let held = keys::Held { shift, control, alt };
+        a.on_terminal(|t| t.write(keys::sends(&text, held, t.with(|s| s.application_cursor()))));
+    });
+    let a = Rc::clone(app);
+    act.on_paste(move || {
+        if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+            a.paste_in(text, false);
+        }
+    });
+    let a = Rc::clone(app);
+    act.on_paste_all(move |yes| {
+        let held = a.terminals.borrow_mut().held.take();
+        match held.filter(|(folder, ..)| yes && *folder == a.folder()) {
+            Some((_, text, _)) => a.paste_in(text, true),
+            None => a.on_terminal(|_| {}),
+        }
+    });
+    let a = Rc::clone(app);
+    act.on_mark(move |top, left, bottom, right| {
+        let n = |n: i32| n.max(0) as u16;
+        let mut text = String::new();
+        // Now, because the lines can move on until it is copied.
+        a.on_terminal(|t| text = t.between((n(top), n(left)), (n(bottom), n(right))));
+        a.terminals.borrow_mut().marked = text;
+    });
+    let a = Rc::clone(app);
+    act.on_copy(move || {
+        let text = std::mem::take(&mut a.terminals.borrow_mut().marked);
+        a.copy(text);
+    });
+    let a = Rc::clone(app);
+    act.on_scroll(move |by| {
+        a.on_terminal(|t| {
+            // A program that has the whole screen moves in its own text.
+            if t.with(|s| s.alternate_screen()) {
+                let key = if by > 0 { keys::UP } else { keys::DOWN }.to_string();
+                let key = keys::sends(&key, keys::Held::default(), t.with(|s| s.application_cursor()));
+                t.write(key.repeat(by.unsigned_abs() as usize));
+            } else {
+                t.scroll(by);
+            }
+        });
+    });
+    let a = Rc::clone(app);
+    act.on_start(move || {
+        a.start_terminal(true);
+        if let Some(w) = a.window.upgrade() {
+            a.show_terminal(&w);
+            w.invoke_to_terminal();
+        }
+    });
+}
+
 impl App {
+    /// The folder of the chat that the person used last.
+    fn folder(&self) -> String {
+        self.model.borrow().chat().map(|c| c.folder.trim().to_owned()).unwrap_or_default()
+    }
+
+    /// Does something with the terminal that is shown.
+    fn on_terminal(self: &Rc<Self>, f: impl FnOnce(&Terminal)) {
+        if let Some(t) = self.terminals.borrow().all.get(&self.folder()) {
+            f(&t.of);
+        }
+        if let Some(w) = self.window.upgrade() {
+            self.show_terminal(&w);
+        }
+    }
+
+    /// Starts a terminal in the folder of this chat, unless there is one. `again` replaces one that ended.
+    fn start_terminal(self: &Rc<Self>, again: bool) {
+        let folder = self.folder();
+        let Some(w) = self.window.upgrade().filter(|_| !folder.is_empty()) else { return };
+        let mut all = self.terminals.borrow_mut();
+        if all.all.get(&folder).is_some_and(|t| !(again && t.of.ended())) {
+            return;
+        }
+        let (window_of, told) = (Arc::new(AtomicU64::new(self.id)), Arc::new(AtomicBool::new(false)));
+        let (to, new) = (Arc::clone(&window_of), Arc::clone(&told));
+        let tell = move || {
+            if !new.swap(true, Ordering::AcqRel) {
+                let to = Arc::clone(&to);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(a) = window(to.load(Ordering::Acquire)) {
+                        a.paint_soon();
+                    }
+                });
+            }
+        };
+        let size = (w.get_term_fit_rows().max(0) as u16, w.get_term_fit_cols().max(0) as u16);
+        match Terminal::open(Path::new(&folder), size, tell) {
+            Ok(t) => {
+                (all.trouble, all.held) = (None, None);
+                all.all.insert(folder, OneTerminal { of: t, window: window_of, told });
+            }
+            Err(e) => all.trouble = Some((folder, format!("The terminal could not be started: {e}"))),
+        }
+    }
+
+    fn paint_soon(self: &Rc<Self>) {
+        let app = Rc::downgrade(self);
+        self.paint.start(slint::TimerMode::SingleShot, FRAME, move || {
+            if let Some((a, w)) = app.upgrade().and_then(|a| a.window.upgrade().map(|w| (a, w))) {
+                a.show_terminal(&w);
+            }
+        });
+    }
+
+    /// Puts a text into the terminal, or asks first if it has several lines.
+    fn paste_in(self: &Rc<Self>, text: String, sure: bool) {
+        let mut lines = None;
+        self.on_terminal(|t| lines = t.paste(&text, sure));
+        self.terminals.borrow_mut().held = lines.map(|n| (self.folder(), text, n));
+        self.on_terminal(|_| {});
+    }
+
+    /// The window goes away by itself, and a program can still be at work in a terminal.
+    /// Returns whether the other one says so.
+    fn leave_terminals(&self, to: &Rc<Self>) -> bool {
+        let mine = std::mem::take(&mut self.terminals.borrow_mut().all);
+        let mut said = vec![];
+        for (folder, t) in mine.into_iter().filter(|(_, t)| !t.of.ended()) {
+            let theirs = &mut to.terminals.borrow_mut().all;
+            let name = short_folder(&folder).to_owned();
+            if theirs.get(&folder).is_some_and(|t| !t.of.ended()) {
+                said.push(format!(
+                    "The terminal in {name} ended with the window of its chat, because this window has one there too."
+                ));
+                continue;
+            }
+            t.window.store(to.id, Ordering::Release);
+            t.told.store(false, Ordering::Release);
+            theirs.insert(folder, t);
+            said.push(format!("The terminal in {name} goes on in this window."));
+        }
+        if !said.is_empty() {
+            to.model.borrow_mut().problem = Some(said.join("\n"));
+        }
+        !said.is_empty()
+    }
+
+    fn show_terminal(&self, w: &Main) {
+        if w.get_dock() != "terminal" {
+            return;
+        }
+        let folder = self.folder();
+        let mut all = self.terminals.borrow_mut();
+        let all = &mut *all;
+        w.set_term_may_start(!folder.is_empty());
+        let trouble = all.trouble.as_ref().filter(|(f, _)| *f == folder).map(|(_, why)| why.as_str());
+        let lines = all.held.as_ref().filter(|(f, ..)| *f == folder).map_or(0, |(.., n)| *n);
+        w.set_term_lines(i32::try_from(lines).unwrap_or(i32::MAX));
+        let Some(t) = all.all.get(&folder) else {
+            w.set_term_open(false);
+            let none = if folder.is_empty() { "Choose a folder for this chat first." } else { "" };
+            return w.set_term_trouble(trouble.unwrap_or(none).into());
+        };
+        t.told.store(false, Ordering::Release);
+        let t = &t.of;
+        w.set_term_open(true);
+        w.set_term_ended(t.ended());
+        w.set_term_trouble(trouble.unwrap_or_default().into());
+        // The room can have changed while another one was shown.
+        t.resize((w.get_term_fit_rows().max(0) as u16, w.get_term_fit_cols().max(0) as u16));
+        let (row, col) = t.cursor().map_or((0, -1), |(r, c)| (i32::from(r), i32::from(c)));
+        w.set_term_cursor_row(row);
+        w.set_term_cursor_col(col);
+        w.set_term_words(t.with(|s| s.contents()).into());
+        let dark = w.global::<ui::Look>().get_dark();
+        let rows = t.rows();
+        if all.shown.0 != folder || all.shown.1 != dark || all.rows.len() != rows.len() {
+            all.shown = (folder, dark);
+            all.drawn.set_vec(rows.iter().map(|r| pieces(r, dark)).collect::<Vec<_>>());
+        } else {
+            for (i, r) in rows.iter().enumerate().filter(|(i, r)| all.rows[*i] != **r) {
+                all.drawn.set_row_data(i, pieces(r, dark));
+            }
+        }
+        all.rows = rows;
+    }
+
+    fn copy(self: &Rc<Self>, text: String) {
+        if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+            self.model.borrow_mut().problem = Some(format!("The text could not be copied: {e}"));
+            self.refresh();
+        }
+    }
+
     /// Does something with the files that are shown.
     fn on_files(self: &Rc<Self>, f: impl FnOnce(&mut Browse)) {
         {
@@ -812,14 +1046,16 @@ impl App {
         files.all.values().flat_map(Browse::unsaved).map(|f| short_folder(f).to_owned()).collect()
     }
 
-    /// The window goes away by itself, so another one takes over what could not be saved.
+    /// The window goes away by itself, so another one takes over what could not be saved, and the terminals.
     fn leave_files(self: &Rc<Self>) {
         let unsaved = self.unsaved_files();
         let all = windows();
         let others = || all.iter().filter(|a| a.id != self.id && !a.closed.get());
-        let Some(to) = others().find(|a| !a.solo).or(others().next()).filter(|_| !unsaved.is_empty()) else {
-            return;
-        };
+        let Some(to) = others().find(|a| !a.solo).or(others().next()) else { return };
+        let moved = self.leave_terminals(to);
+        if unsaved.is_empty() {
+            return to.refresh();
+        }
         let mut lost = vec![];
         for (folder, b) in std::mem::take(&mut self.files.borrow_mut().all) {
             let mut files = to.files.borrow_mut();
@@ -831,7 +1067,10 @@ impl App {
             let lost = lost.iter().map(|f| short_folder(f)).collect::<Vec<_>>().join(", ");
             problem = format!("{problem}\nThis window had other edits in {lost}, so the ones from the window that closed are gone.");
         }
-        to.model.borrow_mut().problem = Some(problem);
+        let said = to.model.borrow_mut().problem.take().filter(|_| moved);
+        to.model.borrow_mut().problem =
+            Some(said.into_iter().chain([problem]).collect::<Vec<_>>().join("\n"));
+        to.warned.set(false);
         to.refresh();
     }
 
@@ -1575,6 +1814,7 @@ impl App {
         drop(shown);
         drop((m, prefs));
         self.show_files(&w);
+        self.show_terminal(&w);
         if names_gone {
             self.show_names(&w, vec![]);
         }
@@ -1872,6 +2112,35 @@ fn pane(m: &Model, c: &Chat, prefs: &Prefs, old: &Pane, now: Instant) -> Pane {
         p.card = format!("{}/{}", c.thread.unwrap_or_default(), card.card).into();
     }
     p
+}
+
+/// A row of a terminal, in the colours that go with the window.
+fn pieces(row: &[Run], dark: bool) -> Pieces {
+    let paint = |p| match p {
+        Paint::Ink => (0, slint::Color::default()),
+        Paint::Faint => (1, slint::Color::default()),
+        Paint::Page => (2, slint::Color::default()),
+        Paint::Number(n) => {
+            let (r, g, b) = keys::colour(n, dark);
+            (3, slint::Color::from_rgb_u8(r, g, b))
+        }
+        Paint::Exactly(r, g, b) => (3, slint::Color::from_rgb_u8(r, g, b)),
+    };
+    let of = row.iter().map(|r| {
+        let ((ink, ink_colour), (page, page_colour)) = (paint(r.ink), paint(r.page));
+        Piece {
+            col: r.col.into(),
+            cols: r.cols.into(),
+            text: r.text.as_str().into(),
+            ink,
+            ink_colour,
+            page,
+            page_colour,
+            bold: r.bold,
+            underline: r.underline,
+        }
+    });
+    Pieces { of: Rc::new(VecModel::from_iter(of)).into() }
 }
 
 fn set_draft(w: &Main, which: i32, text: &str) {

@@ -19,6 +19,7 @@ To try it on Windows without installing Rust, see [docs/try-on-windows.md](docs/
 | `crates/harness` | Starts `claude`, reads its messages, finds and checks programs and folders | Tests against a misbehaving stand-in and the real `claude`, on Windows and Linux |
 | `crates/engine` | The background process: runs several sessions at once, outlives the window, hosts the chat history and the shared notes, keeps the activity record | Tests with several windows, killed processes and a misbehaving `claude`, on Windows and Linux |
 | `crates/link` | The connection between a window and the background process, and every message they exchange | The same tests |
+| `crates/terminal` | Runs your shell for the terminal in the window. Claude is given no way to reach it | Tests that use a real shell on Windows and Linux |
 | `crates/window` | What you see, laid out like Claude Desktop. It reports what you press and never decides anything | Tests of everything it shows and asks for, and a run through the real window on Windows |
 | `crates/history` | Saves, searches, reopens and deletes chats | When a chat may be added to or deleted is proven in the core. The rest, such as removing every file, is tested, also with the real `claude`, on Windows and Linux |
 | `crates/memory` | Keeps the notes that a project's chats share, and works out what each running chat should be told next | Which notes may reach a chat is proven in the core. The rest is tested, on Windows and Linux |
@@ -45,6 +46,8 @@ Two chats fit next to each other: hold Alt and click the second one in the list.
 The page with changes lists what Claude's own editing tools changed in a chat. Where `claude` does not say which lines those were, as for its helper agents and notebooks, the page says so. What a command changed is not in it.
 
 The folder at the top right opens a panel with the files of the chat's folder. A file opens in it to be read or edited. What you type is saved by itself, but never over a change that Claude or another program made meanwhile: then you choose which version stays. The panel only shows the settings that decide what `claude` starts by itself, and does not follow links. Claude is not told what you look at there.
+
+Next to it, or with Ctrl+`, the panel opens a terminal: your own shell in the chat's folder, PowerShell on Windows. It is yours alone: Proven gives Claude no way to see it or type in it. What you type there is not asked about or checked. "Stop everything" stops Claude and leaves your terminal alone. Closing the window ends it.
 
 Files that you add to a message are read by `claude` itself, wherever they are, because you named them. Pictures that you paste are kept in the app's own folder until you delete the chat.
 

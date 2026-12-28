@@ -1,5 +1,6 @@
 //! What the window shows, without the window itself, so that all of it can be tested.
 #![forbid(unsafe_code)]
+pub mod browse;
 pub mod changes;
 pub mod files;
 pub mod greetings;

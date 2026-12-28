@@ -62,4 +62,5 @@ fn a_file_is_shown_from_the_folder_of_the_chat() {
     assert_eq!(at("/w/app/a.rs", "/w/app/"), "a.rs|");
     assert_eq!(at("/w/apple/a.rs", "/w/app"), "a.rs|/w/apple");
     assert_eq!(at(r"C:\w\src\x\a.rs", r"C:\w"), r"a.rs|src\x");
+    assert_eq!(at("/w/a.rs", ""), "a.rs|/w", "without a folder it stays whole");
 }

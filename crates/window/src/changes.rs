@@ -131,7 +131,7 @@ pub fn place(file: &str, folder: &str) -> (String, String) {
 /// The path from this folder, if it is in there.
 pub fn within<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
     let ends = |c| c == '/' || c == '\\';
-    let folder = folder.trim().trim_end_matches(ends);
+    let folder = Some(folder.trim().trim_end_matches(ends)).filter(|f| !f.is_empty())?;
     let rest = path.strip_prefix(folder).filter(|r| r.is_empty() || r.starts_with(ends))?;
     Some(rest.trim_start_matches(ends))
 }

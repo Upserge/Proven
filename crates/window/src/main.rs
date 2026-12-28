@@ -1432,7 +1432,8 @@ fn rows(i: usize, item: &Item, other: &Other, view: View, folder: &str) -> Vec<R
             // A file in the folder of the chat is named from there.
             let mut detail = summary(details);
             if matches!(tool.as_str(), "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit") {
-                detail = changes::within(&detail, folder).unwrap_or(&detail).to_owned();
+                detail =
+                    changes::within(&detail, folder).filter(|d| !d.is_empty()).unwrap_or(&detail).to_owned();
             }
             // A press closes it when all are open.
             let open = *open != (view == View::Everything);

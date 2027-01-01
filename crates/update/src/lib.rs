@@ -80,12 +80,14 @@ pub enum Outcome {
     Installed(Version),
     /// There is nothing newer.
     Newest,
+    /// The person does not want it any more.
+    Refused,
     /// Another window is at it. Look again soon.
     Busy,
 }
 
 /// Installs the newest release from the address `from` if it is newer than what is in the folder `programs`.
-/// `found` is told before the download.
+/// `may` is asked after the download, because the person can change their mind. `found` is told before the download.
 /// `own` is a folder for its files, where only one update runs at a time.
 pub fn update(
     system: &dyn System,
@@ -93,6 +95,7 @@ pub fn update(
     programs: &Path,
     own: &Path,
     found: &dyn Fn(Version),
+    may: &dyn Fn() -> bool,
 ) -> Result<Outcome, String> {
     let Some(have) = installed(programs) else { return Ok(Outcome::Newest) };
     let text = |e: io::Error| e.to_string();
@@ -132,6 +135,9 @@ pub fn update(
         let checked = hold(&setup).map_err(text)?;
         if !same(&checked, &news).map_err(text)? {
             return Err("The download is damaged or not the one that was announced.".into());
+        }
+        if !may() {
+            return Ok(Outcome::Refused);
         }
         ran.set(true);
         system.run(&setup, programs)?;

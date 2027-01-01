@@ -50,7 +50,8 @@ pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::S
             proven_update::tidy(&programs);
             wait = Duration::from_secs(24 * 60 * 60);
             let Some(home) = home() else { continue };
-            if now || (!MANUAL.load(Ordering::Relaxed) && Prefs::may_update(&home)) {
+            let may = || now || (!MANUAL.load(Ordering::Relaxed) && Prefs::may_update(&home));
+            if may() {
                 // One that is installed already is still offered meanwhile.
                 let offered = replaced(&programs);
                 let tell_more = |stage| {
@@ -66,6 +67,7 @@ pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::S
                     &programs,
                     &home.join("update"),
                     &found,
+                    &may,
                 );
                 tell(match (proven_update::installed(&programs), result) {
                     // Also when another window did it, or when a look for an even newer one failed.
@@ -75,6 +77,7 @@ pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::S
                         wait = Duration::from_secs(5);
                         continue;
                     }
+                    (_, Ok(proven_update::Outcome::Refused)) => Stage::Quiet,
                     (_, Ok(_)) => Stage::Newest,
                     (_, Err(why)) => Stage::Failed(why),
                 });

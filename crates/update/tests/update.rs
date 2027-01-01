@@ -63,7 +63,7 @@ impl Fake {
         self.root.join("programs")
     }
     fn update(&self) -> Result<Outcome, String> {
-        let r = update(self, "https://here/", &self.programs(), &self.root.join("own"), &|_| {});
+        let r = update(self, "https://here/", &self.programs(), &self.root.join("own"), &|_| {}, &|| true);
         let kept = self.root.join("own/Proven-Setup.exe").exists();
         assert_eq!(
             kept,
@@ -148,6 +148,14 @@ fn an_installer_that_did_nothing_is_a_failure() {
 }
 
 #[test]
+fn nothing_is_installed_once_the_person_says_no() {
+    let f = Fake::new("1.10.0");
+    let r = update(&f, "https://here/", &f.programs(), &f.root.join("own"), &|_| {}, &|| false);
+    assert_eq!((r, f.ran.get()), (Ok(Outcome::Refused), 0));
+    assert!(!f.root.join("own/Proven-Setup.exe").exists());
+}
+
+#[test]
 fn one_update_at_a_time() {
     let f = Fake::new("1.10.0");
     std::fs::create_dir_all(f.root.join("own")).unwrap();
@@ -182,7 +190,7 @@ fn an_installer_that_still_runs_is_waited_for() {
     std::fs::create_dir_all(f.root.join("own")).unwrap();
     std::fs::write(&setup, SETUP).unwrap();
     let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&setup).unwrap();
-    let r = update(&f, "https://here/", &f.programs(), &f.root.join("own"), &|_| {});
+    let r = update(&f, "https://here/", &f.programs(), &f.root.join("own"), &|_| {}, &|| true);
     assert_eq!((r, f.ran.get()), (Ok(Outcome::Busy), 0));
     drop(held);
     assert_eq!(f.update(), Ok(Outcome::Installed(Version::read("1.10.0").unwrap())));

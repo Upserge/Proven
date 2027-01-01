@@ -1466,6 +1466,11 @@ impl App {
         if self.terminals.borrow().all.values().any(|t| !t.of.ended()) {
             lost.push("ends what runs in the terminal".into());
         }
+        let busy = |c: &Chat| c.starting || (c.thread.is_some() && c.status != Status::Idle);
+        if self.model.borrow().chats.iter().any(busy) {
+            // It goes on, unless the new version cannot talk to the background process.
+            lost.push("may end what Claude is doing".into());
+        }
         if lost.is_empty() {
             return true;
         }

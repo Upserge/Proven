@@ -27,6 +27,16 @@ try {
   if (-not (Test-Path $link)) { throw 'It is not in the Start menu' }
   if ((Get-ItemProperty $entry).DisplayVersion -ne '0.0.1') { throw 'Windows does not list it' }
 
+  # Cut off between two renames, it finishes when it runs again. That is asked for while it works, and not after.
+  Move-Item "$folder\proven-window.exe" "$folder\proven-window.exe.1.old"
+  $s = Start-Process "$work\first\Proven-Setup.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+  $once = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+  $asked = $false
+  while (-not $s.HasExited) { if ((Get-ItemProperty $once -ErrorAction Ignore).ProvenSetup -like "*$work\first\Proven-Setup.exe*") { $asked = $true }; Start-Sleep -Milliseconds 5 }
+  if (-not $asked) { throw 'It would not run again after it was cut off' }
+  if ((Get-ItemProperty $once -ErrorAction Ignore).ProvenSetup) { throw 'It would run again for no reason' }
+  if (-not (Same "$folder\proven-window.exe" "$Before\proven-window.exe")) { throw 'It was not repaired' }
+
   # A download that is not the announced one changes nothing, and the window says so.
   $damaged = New-Item -ItemType Directory "$work\web"
   Copy-Item "$work\next\*" $damaged

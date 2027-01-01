@@ -16,7 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # One that publishes has its own, because a newer run takes the place of one that waits.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.publish && github.run_id || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:

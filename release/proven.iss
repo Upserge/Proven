@@ -35,8 +35,7 @@ SolidCompression=yes
 OutputBaseFilename=Proven-Setup
 
 [Files]
-; Next to the ones that may run. They take their place at the very end, so that an installer that is cut off
-; leaves the earlier programs as they were.
+; Next to the ones that may run. They take their place at the very end.
 Source: "{#Programs}\proven-window.exe"; DestDir: "{app}"; DestName: "proven-window.exe.new"; Flags: ignoreversion
 Source: "{#Programs}\proven-engine.exe"; DestDir: "{app}"; DestName: "proven-engine.exe.new"; Flags: ignoreversion
 Source: "{#Programs}\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -97,14 +96,26 @@ begin
   end;
 end;
 
+const
+  AtSignIn = 'Software\Microsoft\Windows\CurrentVersion\RunOnce';
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+    { If this is cut off, by a power failure for example, it runs again when the person signs in next. Between two
+      renames the app may have no program that could repair it. }
+    RegWriteStringValue(HKCU, AtSignIn, 'ProvenSetup', '"' + ExpandConstant('{srcexe}') + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART');
   if CurStep = ssPostInstall then
     { The number is last. The app takes it as the sign that these programs are there. }
     if not SwapBoth()
       or not SaveStringToFile(ExpandConstant('{app}\installed-version.txt'), '{#Version}', False) then
       SuppressibleMsgBox('The programs in ' + ExpandConstant('{app}') + ' could not be replaced. The earlier version is still there.',
         mbCriticalError, MB_OK, IDOK);
+end;
+
+procedure DeinitializeSetup();
+begin
+  RegDeleteValue(HKCU, AtSignIn, 'ProvenSetup');
 end;
 
 function InitializeUninstall(): Boolean;

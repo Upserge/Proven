@@ -80,6 +80,29 @@ begin
     RenameFile(Old, Name);
 end;
 
+procedure PutBack(const Name, Old: String);
+begin
+  if RenameFile(Name, Name + '.new') and (Old <> '') then
+    RenameFile(Old, Name);
+end;
+
+{ The number is last. The app takes it as the sign that these programs are there. }
+function SaveVersion(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to 20 do
+    if not Result then
+    begin
+      Result := SaveStringToFile(ExpandConstant('{app}\installed-version.txt'), '{#Version}', False);
+      { Something else may be reading it. }
+      if not Result then
+        Sleep(250);
+    end;
+end;
+
+{ All of it, or nothing. }
 function SwapBoth(): Boolean;
 var
   Window, Engine, OldWindow, OldEngine: String;
@@ -87,13 +110,16 @@ begin
   Window := ExpandConstant('{app}\proven-window.exe');
   Engine := ExpandConstant('{app}\proven-engine.exe');
   Result := Swap(Engine, OldEngine);
-  if Result and not Swap(Window, OldWindow) then
+  if not Result then
+    Exit;
+  Result := Swap(Window, OldWindow);
+  if Result and not SaveVersion() then
   begin
     Result := False;
-    { The two belong together. }
-    if RenameFile(Engine, Engine + '.new') and (OldEngine <> '') then
-      RenameFile(OldEngine, Engine);
+    PutBack(Window, OldWindow);
   end;
+  if not Result then
+    PutBack(Engine, OldEngine);
 end;
 
 const
@@ -106,9 +132,7 @@ begin
       renames the app may have no program that could repair it. }
     RegWriteStringValue(HKCU, AtSignIn, 'ProvenSetup', '"' + ExpandConstant('{srcexe}') + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART');
   if CurStep = ssPostInstall then
-    { The number is last. The app takes it as the sign that these programs are there. }
-    if not SwapBoth()
-      or not SaveStringToFile(ExpandConstant('{app}\installed-version.txt'), '{#Version}', False) then
+    if not SwapBoth() then
       SuppressibleMsgBox('The programs in ' + ExpandConstant('{app}') + ' could not be replaced. The earlier version is still there.',
         mbCriticalError, MB_OK, IDOK);
 end;

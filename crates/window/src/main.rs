@@ -175,7 +175,8 @@ struct App {
     bars: RefCell<(String, Option<Instant>)>,
     /// The background process is from before an update, and was asked to leave.
     old: Cell<bool>,
-    leaving: Cell<bool>,
+    /// The number of the request, until it is answered with no.
+    leaving: Cell<Option<u64>>,
     /// One has left. If the next one is old too, the programs on the disk are, so it stays.
     left: Cell<bool>,
     /// Why there was no connection, as the person was told last.
@@ -241,8 +242,7 @@ fn run() -> Result<(), String> {
     let tell = |stage: Stage| {
         // Fails when the last window has closed.
         let _ = slint::invoke_from_event_loop(move || {
-            UPDATE.with_borrow_mut(|u| u.0 = stage);
-            windows().iter().for_each(|a| a.refresh());
+            set_stage(stage);
         });
     };
     let ask = update_loop::begin(tell);
@@ -280,7 +280,7 @@ thread_local! {
     static UPDATE: RefCell<(Stage, Option<Sending<()>>)> = const { RefCell::new((Stage::Quiet, None)) };
     /// The person wants the new version to open once this one has closed.
     static AGAIN: Cell<bool> = const { Cell::new(false) };
-    /// When a restart was held up by a question.
+    /// When a restart was held up by a question, or first offered.
     static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
@@ -373,9 +373,22 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     Ok(())
 }
 
+/// How far an update is now.
+fn set_stage(stage: Stage) {
+    let before = UPDATE.with_borrow_mut(|u| std::mem::replace(&mut u.0, stage.clone()));
+    if before == stage {
+        return;
+    }
+    if stage.ready() && !before.ready() {
+        // The restart takes the place of something else, which a press may still be meant for.
+        ASKED.set(Some(Instant::now()));
+    }
+    windows().iter().for_each(|a| a.refresh());
+}
+
 /// Closes every window, and opens the new version when they are gone.
 fn restart() {
-    // A second click right after the first cannot be an answer to what that one asked.
+    // A press right after that was meant for something else, or is a second click.
     if ASKED.get().is_some_and(|t| t.elapsed() < SETTLE) {
         return;
     }
@@ -475,9 +488,7 @@ fn connect() -> Result<(Sender, proven_link::Receiver), (String, bool)> {
         let version = engine.parent().and_then(proven_update::installed);
         let _ = slint::invoke_from_event_loop(move || {
             let ready = Stage::Ready(version.map(|v| v.to_string()).unwrap_or_default());
-            if UPDATE.with_borrow_mut(|u| std::mem::replace(&mut u.0, ready.clone())) != ready {
-                windows().iter().for_each(|a| a.refresh());
-            }
+            set_stage(ready);
         });
         return join(&home, &engine)
             .map_err(|_| ("Another version is installed. Restart Proven to go on.".into(), false));
@@ -1981,6 +1992,8 @@ impl App {
     fn hear(self: &Rc<Self>) {
         self.told.store(false, Ordering::Release);
         let now = Instant::now();
+        // The newest news is that it will not leave yet.
+        let mut refused = false;
         {
             let mut m = self.model.borrow_mut();
             for n in self.news.try_iter() {
@@ -1988,7 +2001,7 @@ impl App {
                     News::Connected(s, process, old) => {
                         self.older.borrow_mut().clear();
                         self.old.set(old && !self.left.get());
-                        self.leaving.set(false);
+                        self.leaving.set(None);
                         self.lost.borrow_mut().clear();
                         *self.sender.borrow_mut() = Some(s);
                         m.connect(process);
@@ -1997,7 +2010,7 @@ impl App {
                     News::Lost(why, older) => {
                         self.sender.take();
                         m.disconnect();
-                        if self.leaving.replace(false) {
+                        if self.leaving.take().is_some() {
                             self.left.set(true);
                             continue;
                         }
@@ -2012,8 +2025,9 @@ impl App {
                         }
                     }
                     News::Message(message) => {
-                        if matches!(message, Message::State(_)) {
-                            self.leaving.set(false);
+                        refused = matches!(&message, Message::Answer { id, result: Err(_) } if self.leaving.get() == Some(*id));
+                        if refused {
+                            self.leaving.set(None);
                         }
                         m.receive(message, now);
                     }
@@ -2026,12 +2040,17 @@ impl App {
             return self.leave();
         }
         self.post();
-        // The last chat from before an update has ended, so the new background process can take over. If a
-        // chat started meanwhile, the answer is no, and the next state asks again.
+        // The last chat from before an update has ended, so the new background process can take over. If
+        // the answer is no, the next news asks again.
         // After one more update this window could not start the next one, so then it stays until the restart.
         let may = || !update_loop::programs().is_some_and(|p| update_loop::replaced(&p));
-        if self.old.get() && !self.leaving.get() && self.model.borrow().at_rest() && may() {
-            let asked = self.sender.borrow().as_ref().is_some_and(|s| s.send(Request::Quit {}).is_ok());
+        if self.old.get()
+            && !refused
+            && self.leaving.get().is_none()
+            && self.model.borrow().at_rest()
+            && may()
+        {
+            let asked = self.sender.borrow().as_ref().and_then(|s| s.send(Request::Quit {}).ok());
             self.leaving.set(asked);
         }
         // Words that come back must be in the box before the next key is typed into it.

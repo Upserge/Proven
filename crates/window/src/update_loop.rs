@@ -51,8 +51,15 @@ pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::S
             wait = Duration::from_secs(24 * 60 * 60);
             let Some(home) = home() else { continue };
             if now || (!MANUAL.load(Ordering::Relaxed) && Prefs::may_update(&home)) {
-                tell(Stage::Looking);
-                let found = |v: proven_update::Version| tell(Stage::Installing(v.to_string()));
+                // One that is installed already is still offered meanwhile.
+                let offered = replaced(&programs);
+                let tell_more = |stage| {
+                    if !offered {
+                        tell(stage);
+                    }
+                };
+                tell_more(Stage::Looking);
+                let found = |v: proven_update::Version| tell_more(Stage::Installing(v.to_string()));
                 let result = proven_update::update(
                     &proven_update::This,
                     FROM,

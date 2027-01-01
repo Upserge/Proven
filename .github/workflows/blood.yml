@@ -1,35 +1,101 @@
 name: Blood experiment
-# For now: only tries the script, with programs that were built before.
+# Only for experiments/blood. Nothing of it goes into Proven.
 on:
+  pull_request:
+    paths: ["experiments/blood/**", ".github/workflows/blood.yml"]
   push:
-    branches: [claude/project-thread-p0xonb]
+    branches: [claude/project-thread-p0xonb] # the pull request is closed
+    paths: ["experiments/blood/**", ".github/workflows/blood.yml"]
+  workflow_dispatch:
+
 permissions:
   contents: read
-  actions: read
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  window:
+  windows:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh run download 53209190849 -n two-programs -D programs
-      - shell: powershell
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          workspaces: |
+            .
+            experiments/blood/rust
+      - name: Install Blood 0.0.30
         run: |
-          Copy-Item experiments\blood\window\compare.ps1 programs -Force
-          Get-FileHash programs\* | ForEach-Object { "$($_.Hash) $(Split-Path $_.Path -Leaf)" }
-          programs\compare.ps1 -Programs programs -Yes
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309/tools/install/install.ps1
+          cat >SHA256SUMS.txt <<'SUMS'
+          cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec  blood-0.0.30-windows-x86_64.zip
+          SUMS
+          sha256sum -c SHA256SUMS.txt
+          pwsh -File install.ps1 -ArchivePath blood-0.0.30-windows-x86_64.zip -ChecksumsPath SHA256SUMS.txt \
+            -InstallRoot "$(cygpath -w "$RUNNER_TEMP/blood")" -NoPathUpdate
+          cygpath -w "$RUNNER_TEMP/blood/bin" >>"$GITHUB_PATH"
+      - name: Check and test the Blood version
+        working-directory: experiments/blood
+        run: |
+          blood --version
+          time blood check
+          time blood test
+          time blood build line.main -o line.exe
+      - name: Notice deliberate bugs
+        run: python experiments/blood/mutants.py
+      - name: Build the Rust version and the fake claude
+        run: |
+          (cd experiments/blood/rust && cargo test --locked && time cargo build --locked --release)
+          cargo build --locked --release -p testkit --bin fake-claude
+      - name: Try both
+        run: python experiments/blood/try.py experiments/blood/line.exe experiments/blood/rust/target/release/slice-rust.exe target/release/fake-claude.exe
+
+  window:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static # as in checks.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - name: Install Blood 0.0.30
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309/tools/install/install.ps1
+          cat >SHA256SUMS.txt <<'SUMS'
+          cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec  blood-0.0.30-windows-x86_64.zip
+          SUMS
+          sha256sum -c SHA256SUMS.txt
+          pwsh -File install.ps1 -ArchivePath blood-0.0.30-windows-x86_64.zip -ChecksumsPath SHA256SUMS.txt \
+            -InstallRoot "$(cygpath -w "$RUNNER_TEMP/blood")" -NoPathUpdate
+          cygpath -w "$RUNNER_TEMP/blood/bin" >>"$GITHUB_PATH"
+      - name: Build both windows
+        run: |
+          (cd experiments/blood && time blood build chat.main -o chat.exe)
+          cargo build --locked --release -p proven-window -p proven-engine --bins --example demo-claude
+      - name: Put the programs together
+        run: |
+          mkdir programs
+          cp experiments/blood/chat.exe experiments/blood/window/compare.ps1 target/release/proven-{window,engine}.exe \
+            target/release/examples/demo-claude.exe programs
+          sha256sum programs/*
+      # To try them on a computer with a graphics card. Not a release.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: two-programs
           path: programs
           retention-days: 7
+      - name: Use both like a person would, and measure them
+        shell: powershell # 5.1, which every Windows has
+        run: programs\compare.ps1 -Programs programs -Yes
       - if: always()
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          foreach ($f in Get-ChildItem shots/*.png) {
-            [System.Drawing.Image]::FromFile($f).Save("$PWD/shots/t.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
-            "PIC $($f.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD/shots/t.jpg")))"
-          }
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: two-windows
+          path: shots
+          retention-days: 7

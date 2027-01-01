@@ -121,9 +121,10 @@ end;
 function InitializeUninstall(): Boolean;
 begin
   Result := True;
-  while Result and CheckForMutexes('ProvenWindow') do
+  { An update goes on for a moment after the window has closed. }
+  while Result and CheckForMutexes('ProvenWindow,ProvenSetup') do
     Result := not UninstallSilent
-      and (MsgBox('Close Proven to uninstall it.', mbError, MB_RETRYCANCEL) = IDRETRY);
+      and (MsgBox('Close Proven to uninstall it. If it is closed, an update is still being installed. Try again in a moment.', mbError, MB_RETRYCANCEL) = IDRETRY);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -132,8 +133,12 @@ var
   Own: String;
 begin
   if CurUninstallStep = usUninstall then
+  begin
+    { An installer that was cut off must not bring it back. }
+    RegDeleteValue(HKCU, AtSignIn, 'ProvenSetup');
     { Ends chats that still run. If that fails, its file stays behind. }
     Exec(ExpandConstant('{app}\proven-engine.exe'), '--stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
   if CurUninstallStep = usPostUninstall then
   begin
     Own := ExpandConstant('{localappdata}\Proven');

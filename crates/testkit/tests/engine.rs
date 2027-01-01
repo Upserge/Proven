@@ -1793,6 +1793,7 @@ fn a_reply_that_waits_keeps_the_background_process_until_its_main_chat_is_delete
     passed(&mut w, a);
     w.close(main);
     w.turn(a, "later");
+    assert_eq!(w.ask(Request::Quit {}), Err(proven_link::UNHEARD.into()), "said before that it runs");
     w.close(a);
     assert_eq!(w.ask(Request::Quit {}), Err(proven_link::UNHEARD.into()));
     w.ask(Request::DeleteChat { chat: 1 }).unwrap();

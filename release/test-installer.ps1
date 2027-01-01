@@ -74,8 +74,10 @@ try {
   if ((Setup "$folder\unins000.exe" 'uninstall-open') -eq 0) { throw 'It was uninstalled while a window was open' }
   if (-not (Test-Path "$folder\proven-window.exe")) { throw 'Half of it was uninstalled' }
   $p.Kill(); $p.WaitForExit()
+  Set-ItemProperty $once ProvenSetup "`"$work\next\Proven-Setup.exe`" /VERYSILENT"
   if ((Running 'proven-engine').Count -ne 1) { throw 'The background process has gone too early for this test' }
   if (Setup "$folder\unins000.exe" 'uninstall') { throw 'It was not uninstalled' }
+  if ((Get-ItemProperty $once).ProvenSetup) { throw 'It would come back at the next sign-in' }
   foreach ($i in 1..40) { if (-not (Test-Path $folder)) { break }; Start-Sleep -Milliseconds 250 }
   foreach ($left in $folder, $link, $entry) { if (Test-Path $left) { Get-ChildItem $left | Out-Host; throw "Left behind: $left" } }
   if (-not (Test-Path "$env:PROVEN_HOME\window.json") -and -not (Test-Path "$env:PROVEN_HOME\lock")) { throw 'What the person saved is gone' }

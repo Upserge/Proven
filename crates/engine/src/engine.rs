@@ -612,10 +612,11 @@ impl Engine {
             Request::Quit {} => {
                 self.drop_lost_reports();
                 let mut all = self.lock();
-                if !all.threads.is_empty() {
-                    Err(RUNNING.into())
-                } else if !all.reports.is_empty() {
+                // First, because more is lost with them.
+                if !all.reports.is_empty() {
                     Err(UNHEARD.into())
+                } else if !all.threads.is_empty() {
+                    Err(RUNNING.into())
                 } else if all.slow > 0 {
                     Err("Still busy with earlier requests.".into())
                 } else {

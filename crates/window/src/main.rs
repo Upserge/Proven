@@ -470,9 +470,17 @@ fn engine() -> Result<(PathBuf, PathBuf), String> {
 fn connect() -> Result<(Sender, proven_link::Receiver), (String, bool)> {
     let (home, engine) = engine().map_err(|e| (e, false))?;
     if engine.parent().is_some_and(update_loop::replaced) {
-        // The program there now is for the next window, so this one may not start it or end it.
+        // The program there now is for the next window, so this one may not start it or end it. The person
+        // can restart at once, also if this window has not looked for updates since.
+        let version = engine.parent().and_then(proven_update::installed);
+        let _ = slint::invoke_from_event_loop(move || {
+            let ready = Stage::Ready(version.map(|v| v.to_string()).unwrap_or_default());
+            if UPDATE.with_borrow_mut(|u| std::mem::replace(&mut u.0, ready.clone())) != ready {
+                windows().iter().for_each(|a| a.refresh());
+            }
+        });
         return join(&home, &engine)
-            .map_err(|_| ("A newer version is installed. Restart Proven to go on.".into(), false));
+            .map_err(|_| ("Another version is installed. Restart Proven to go on.".into(), false));
     }
     open(&home, &engine).map_err(|e| match e {
         OpenError::OtherVersion(why) if why == UNHEARD => {

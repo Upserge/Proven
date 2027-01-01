@@ -1,7 +1,6 @@
 Package {
     name: "slice"
     version: "0.1.0"
-    entry: "slice.main"
     deps: [
         Dep { name: "verify", source: .Blood }
     ]

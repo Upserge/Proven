@@ -1,1 +1,1 @@
-Workspace { members: ["slice", "window"] }
+Workspace { members: ["slice", "line", "window"] }

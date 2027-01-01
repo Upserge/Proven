@@ -1,8 +1,8 @@
 /// A small piece of Proven from end to end: start `claude`, show its reply as it comes, and ask before
 /// it uses a tool.
 ///
-///     slice PROGRAM allow|deny|ask MESSAGE
-namespace slice
+///     line PROGRAM allow|deny|ask MESSAGE
+namespace line
 
 /// A line longer than this ends the conversation.
 const MAX_LINE: u64 = 268_435_456
@@ -82,7 +82,7 @@ fn converse(mut claude: std.sys.PipeChild, how: str, words: str) -> bool
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() != 3 {
-        std.sys.Stdio.eprintln("slice PROGRAM allow|deny|ask MESSAGE")
+        std.sys.Stdio.eprintln("line PROGRAM allow|deny|ask MESSAGE")
         return 2
     }
     try {

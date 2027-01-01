@@ -41,7 +41,7 @@ jobs:
           blood --version
           time blood check
           time blood test
-          time blood build slice.main -o slice/slice.exe
+          time blood build line.main -o line.exe
       - name: Notice deliberate bugs
         run: python experiments/blood/mutants.py
       - name: Build the Rust version and the fake claude
@@ -49,7 +49,7 @@ jobs:
           (cd experiments/blood/rust && cargo test --locked && time cargo build --locked --release)
           cargo build --locked --release -p testkit --bin fake-claude
       - name: Try both
-        run: python experiments/blood/try.py experiments/blood/slice/slice.exe experiments/blood/rust/target/release/slice-rust.exe target/release/fake-claude.exe
+        run: python experiments/blood/try.py experiments/blood/line.exe experiments/blood/rust/target/release/slice-rust.exe target/release/fake-claude.exe
 
   window:
     runs-on: windows-latest

@@ -31,7 +31,7 @@ def caught(mutant):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         d = pathlib.Path(t) / "blood"
         # A change in the slice is tried without the window, which takes longer to build.
-        parts = ["slice", "window", "workspace.blood", "package.lock"] if file.startswith("window") else ["slice"]
+        parts = ["slice", "line", "window", "workspace.blood", "package.lock"] if file.startswith("window") else ["slice"]
         for part in parts:
             copy = shutil.copytree if (HERE / part).is_dir() else shutil.copyfile
             d.mkdir(exist_ok=True)

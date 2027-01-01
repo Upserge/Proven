@@ -1,0 +1,7 @@
+/// The slice as a program without a window.
+Package {
+    name: "line"
+    version: "0.1.0"
+    entry: "line.main"
+    deps: [Dep { name: "slice", source: .Path { path: "../slice" } }]
+}

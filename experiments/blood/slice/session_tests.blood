@@ -1,0 +1,74 @@
+/// Plays `claude`. Each test is a trick that Proven's own tests play too.
+namespace slice.session.tests
+
+fn ask(id: str, command: str) -> str {
+    "{\"type\":\"control_request\",\"request_id\":\"$id\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"$command\",\"b\":1,\"a\":2}}}"
+}
+
+fn hear(mut s: slice.session.Session, line: str, mut out: std.bytes.Bytes) -> slice.session.Update {
+    s.hear(std.bytes.of_str(line), mut out)
+}
+
+test "an allowed request goes back exactly as it came" {
+    let s = slice.session.Session.new()
+    let out = std.bytes.Bytes.new()
+    assert hear(mut s, ask("r1", "ls"), mut out) == .Card { card: 1, tool: "Bash", input: "{\"command\":\"ls\",\"b\":1,\"a\":2}" }
+    assert out.is_empty()
+    assert s.answer(1, true, mut out)
+    assert out.to_str()? == "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"r1\",\"response\":{\"behavior\":\"allow\",\"updatedInput\":{\"command\":\"ls\",\"b\":1,\"a\":2}}}}\n"
+    assert !s.answer(1, true, mut out)
+}
+
+test "an old click cannot approve new text" {
+    let s = slice.session.Session.new()
+    let out = std.bytes.Bytes.new()
+    let _ = hear(mut s, ask("r1", "safe"), mut out)
+    let _ = hear(mut s, ask("r1", "dangerous"), mut out)
+    assert !s.answer(1, true, mut out)
+    assert out.is_empty()
+    assert s.answer(2, true, mut out)
+    assert out.to_str()?.contains("dangerous")
+}
+
+test "a cancelled request cannot be allowed" {
+    let s = slice.session.Session.new()
+    let out = std.bytes.Bytes.new()
+    let _ = hear(mut s, ask("r1", "x"), mut out)
+    assert hear(mut s, "{\"type\":\"control_cancel_request\",\"request_id\":\"r1\"}", mut out) == .CardGone { card: 1 }
+    assert !s.answer(1, true, mut out)
+    assert out.is_empty()
+}
+
+test "no means no" {
+    let s = slice.session.Session.new()
+    let out = std.bytes.Bytes.new()
+    let _ = hear(mut s, ask("r1", "x"), mut out)
+    assert s.answer(1, false, mut out)
+    assert out.to_str()?.contains("\"behavior\":\"deny\"")
+}
+
+test "what is new or incomplete is refused and never shown" {
+    let s = slice.session.Session.new()
+    let out = std.bytes.Bytes.new()
+    for line in ["{\"type\":\"control_request\",\"request_id\":\"r8\",\"request\":{\"subtype\":\"brand_new\"}}",
+                 "{\"type\":\"control_request\",\"request_id\":\"r9\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\"}}"] {
+        out.clear()
+        assert hear(mut s, line, mut out) is .None
+        assert out.to_str()?.contains("\"subtype\":\"error\"")
+    }
+    out.clear()
+    for line in ["", "not json", "[1,2]", "{\"type\":5}", "{\"type\":\"new\"}", "${ask("r1", "x")} trailing", "{\"type\":\"control_request\"}"] {
+        assert hear(mut s, line, mut out) is .None
+    }
+    assert out.is_empty()
+}
+
+test "text comes from the main conversation only" {
+    let s = slice.session.Session.new()
+    let out = std.bytes.Bytes.new()
+    let event = "\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"h\\u00e9\\n\"}}}"
+    assert hear(mut s, "{\"type\":\"stream_event\",\"parent_tool_use_id\":null,$event", mut out) == .Text { text: "hé\n" }
+    assert hear(mut s, "{\"type\":\"stream_event\",\"parent_tool_use_id\":\"t1\",$event", mut out) is .None
+    assert hear(mut s, "{\"type\":\"result\",\"is_error\":false}", mut out) == .TurnEnded { ok: true }
+    assert hear(mut s, "{\"type\":\"result\"}", mut out) == .TurnEnded { ok: false }
+}

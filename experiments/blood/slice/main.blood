@@ -1,0 +1,107 @@
+/// A small piece of Proven from end to end: start `claude`, show its reply as it comes, and ask before
+/// it uses a tool.
+///
+///     slice PROGRAM allow|deny|ask MESSAGE
+namespace slice
+
+/// A line longer than this ends the conversation.
+const MAX_LINE: u64 = 268_435_456
+
+fn starting(program: str) -> std.sys.Command {
+    let args: Vec<str> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
+        "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio",
+        "--permission-mode=default"]
+    std.sys.Command { args, stderr: .Inherit, ..std.sys.command(program) }
+}
+
+/// What the person says about a card. Anything but a clear yes is a no.
+fn person_says_yes(how: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if how != "ask" { return how == "allow" }
+    std.sys.Stdio.write_out("Allow this? (y/n) ")?
+    let answer = std.bytes.Bytes.new()
+    while std.bytes.find_byte_opt(answer, '\n') is .None {
+        if std.sys.Stdio.read_in(mut answer)? == 0 { break }
+    }
+    (answer.to_str() ?? "").trim() == "y"
+}
+
+/// Returns false if claude ended, or said something endless, before the turn was over.
+fn converse(mut claude: std.sys.PipeChild, how: str, words: str) -> bool
+    needs { std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    claude.write_all(slice.protocol.hello("hello"))?
+    claude.write_all(slice.protocol.user(words))?
+    let session = slice.session.Session.new()
+    let heard = std.bytes.Bytes.new()
+    let reply = std.bytes.Bytes.new()
+    let show = std.bytes.Bytes.new()
+    // How much of `heard` is known to have no line end, so that a long line is not searched again and again.
+    let looked: u64 = 0
+    while claude.read_some(mut heard)? > 0 {
+        let from: u64 = 0
+        loop {
+            let end = std.bytes.find_byte(heard, std.num.max(from, looked), heard.len(), '\n')
+            if end == heard.len() { break }
+            let update = session.hear(heard.view_of()[from..end], mut reply)
+            from = end + 1
+            let done: Option<bool> = .None
+            match update {
+                .Text { text } => show.push_str(text)
+                .Card { card, tool, input } => {
+                    show.push_str("\n[$card] $tool $input\n")
+                    std.sys.Stdio.write_out(show)?
+                    show.clear()
+                    let _ = session.answer(card, person_says_yes(how)?, mut reply)
+                }
+                .CardGone { card } => show.push_str("\n[$card] is no longer needed\n")
+                .TurnEnded { ok } => done = .Some(ok)
+                .None => {}
+            }
+            if !reply.is_empty() {
+                claude.write_all(reply)?
+                reply.clear()
+            }
+            if done is .Some(ok) {
+                show.push_str("\n")
+                std.sys.Stdio.write_out(show)?
+                return ok
+            }
+        }
+        if !show.is_empty() {
+            std.sys.Stdio.write_out(show)?
+            show.clear()
+        }
+        heard.consume(from)
+        looked = heard.len()
+        if heard.len() > MAX_LINE { return false }
+    }
+    false
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln("slice PROGRAM allow|deny|ask MESSAGE")
+        return 2
+    }
+    try {
+        let claude = std.sys.spawn_stdin(starting(args[0]))?
+        match try converse(mut claude, args[1], args[2]) {
+            .Ok(ok) => {
+                claude.close_stdin()
+                let _ = std.sys.PipeChild.close_exit(move claude)?
+                if ok { 0 } else { 1 }
+            }
+            .Err(e) => {
+                std.sys.PipeChild.abort(move claude)
+                fail e
+            }
+        }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("$e")
+            1
+        }
+    }
+}

@@ -1,0 +1,103 @@
+/// The JSON lines `claude` writes and reads, as far as this slice needs them. The same choices as
+/// `crates/harness/src/protocol.rs`.
+namespace slice.protocol
+
+@derive(Eq)
+pub enum Incoming {
+    /// `claude` wants to use a tool and is waiting for an answer. `input` is the JSON exactly as it came.
+    ToolRequest { request: str, tool: str, input: str }
+    /// `claude` no longer needs an answer.
+    RequestCancelled { request: str }
+    /// `claude` asked for something we do not support.
+    OtherRequest { request: str, kind: str }
+    Text { text: str }
+    TurnEnded { ok: bool }
+    /// Known to be harmless, or new. Never treated as permission for anything.
+    Other
+    /// Not a message at all.
+    Garbage
+}
+
+/// The text under this key, or nothing if it is missing or something other than text.
+fn text(c: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(v) = (c.get_field(key) ?? .None) else { return .None }
+    (try v.as_str()).ok()
+}
+
+fn object(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let .Some(v) = (c.get_field(key) ?? .None) else { return .None }
+    if (try v.kind()).ok() is .Some(.Object) { .Some(v) } else { .None }
+}
+
+pub fn parse(line: [u8]) -> Incoming {
+    // A line that is not complete JSON is refused as a whole, even if the start of it looks fine.
+    let whole = std.json.Cursor.new(line)
+    if (try whole.skip_value()).is_err() || !whole.at_end() { return .Garbage }
+    let c = std.json.Cursor.new(line)
+    let .Some(kind) = text(c, "type") else { return .Garbage }
+    match kind {
+        "stream_event" => streamed(c)
+        "control_request" => asked(c)
+        "control_cancel_request" => match text(c, "request_id") {
+            .Some(request) => .RequestCancelled { request }
+            .None => .Garbage
+        }
+        "result" => .TurnEnded { ok: !(c.bool_or("is_error", true) ?? true) }
+        _ => .Other
+    }
+}
+
+fn streamed(c: std.json.Cursor) -> Incoming {
+    // Text from a helper agent carries a parent id and does not belong in the main reply.
+    if (c.get_field("parent_tool_use_id") ?? .None) is .Some(p) && !((try p.kind()).ok() is .Some(.Null)) { return .Other }
+    let .Some(event) = object(c, "event") else { return .Other }
+    let .Some(delta) = object(event, "delta") else { return .Other }
+    if text(delta, "type") != .Some("text_delta") { return .Other }
+    match text(delta, "text") {
+        .Some(t) => .Text { text: t }
+        .None => .Other
+    }
+}
+
+fn asked(c: std.json.Cursor) -> Incoming {
+    let .Some(request) = text(c, "request_id") else { return .Garbage }
+    let .Some(body) = object(c, "request") else { return .OtherRequest { request, kind: "" } }
+    let kind = text(body, "subtype") ?? ""
+    // Anything incomplete is refused, never shown as a half-filled card.
+    if kind == "can_use_tool" && text(body, "tool_name") is .Some(tool) && object(body, "input") is .Some(input) {
+        if (try input.raw()).ok() is .Some(raw) && (try std.text.from_utf8_slice(raw)).ok() is .Some(raw) {
+            return .ToolRequest { request, tool, input: raw }
+        }
+    }
+    .OtherRequest { request, kind }
+}
+
+fn quoted(s: str) -> str { std.json.encode(s) }
+
+pub fn hello(id: str) -> str {
+    "{\"type\":\"control_request\",\"request_id\":${quoted(id)},\"request\":{\"subtype\":\"initialize\"}}\n"
+}
+
+pub fn user(words: str) -> str {
+    "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${quoted(words)}},\"parent_tool_use_id\":null,\"session_id\":\"\"}\n"
+}
+
+fn response(request: str, body: str) -> str {
+    "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${quoted(request)},\"response\":$body}}\n"
+}
+
+/// The only place that tells claude "allowed". It uses up an `Approval`, which only the gate can make.
+/// The input is sent back exactly as it arrived, so what runs is what the card showed.
+pub fn allow(move permit: slice.gate.Approval, request: str, input: str) -> str {
+    let _ = slice.gate.Approval.use_up(move permit)
+    response(request, "{\"behavior\":\"allow\",\"updatedInput\":$input}")
+}
+
+pub fn deny(request: str, why: str) -> str {
+    response(request, "{\"behavior\":\"deny\",\"message\":${quoted(why)}}")
+}
+
+pub fn unsupported(request: str, kind: str) -> str {
+    let why = "This app does not support '$kind'."
+    "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":${quoted(request)},\"error\":${quoted(why)}}}\n"
+}

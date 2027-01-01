@@ -1,0 +1,66 @@
+/// Tries every state the gate can reach with three requests and three cards. The expected answer is
+/// worked out from what happened, not from what the gate remembers.
+namespace slice.gate.tests
+
+const IDS: u64 = 3
+const CARDS: u64 = 3
+
+/// `last[id]` is the card of the last request with this id, or `CARDS` if something ended it.
+@derive(Eq, Hash)
+struct State { gate: slice.gate.Gate, last: Vec<u64>, wrong: bool }
+
+@derive(Copy)
+struct Rules {}
+
+impl verify.Model<State, slice.gate.Event> for Rules {
+    fn init(_m: Self, mut out: Vec<State>) {
+        out.push(State { gate: slice.gate.Gate.new(), last: Vec.filled(IDS, CARDS), wrong: false })
+    }
+    fn actions(_m: Self, s: State, mut out: Vec<slice.gate.Event>) {
+        if s.wrong { return }
+        for id in 0..IDS {
+            for card in 0..CARDS {
+                out.push(.Request { id, card })
+                out.push(.UserAllow { id, card })
+            }
+            out.push(.UserDeny { id })
+            out.push(.Cancel { id })
+        }
+        out.push(.Crash)
+        out.push(.Unknown)
+    }
+    fn step(_m: Self, s: State, a: slice.gate.Event) -> Option<State> {
+        let gate = s.gate.clone()
+        let last = s.last.clone()
+        let want = match a {
+            .UserAllow { id, card } => last[id] == card
+            _ => false
+        }
+        let right = match slice.gate.Action.permit(gate.step(a)) {
+            .Some(p) => {
+                let used = slice.gate.Approval.use_up(move p)
+                want && a == slice.gate.Event.UserAllow { id: used.id, card: used.card }
+            }
+            .None => !want
+        }
+        match a {
+            .Request { id, card } => last[id] = card
+            .UserAllow { id, .. } => last[id] = CARDS
+            .UserDeny { id } => last[id] = CARDS
+            .Cancel { id } => last[id] = CARDS
+            .Crash => last = Vec.filled(IDS, CARDS)
+            .Unknown => {}
+        }
+        .Some(State { gate, last, wrong: !right })
+    }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.wrong { broken.push(verify.FailureId.invariant("approval", .Custom("allowed_iff_last_request_is_this_card"))) }
+    }
+}
+
+test "claude is allowed exactly when the last thing about a request was this card" {
+    let found = verify.spec<Rules, State, slice.gate.Event>(Rules {}).try_explore(.{ name: "gate" })
+    found.verdict.assert_proved()
+    // Each way to have up to three requests waiting, in any order, with any card: 1 + 9 + 54 + 162.
+    assert found.space.states_len() == 226
+}

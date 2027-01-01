@@ -1,0 +1,91 @@
+/// Tool requests from one running `claude` program. The same rules as `crates/core/src/approval.rs`.
+namespace slice.gate
+
+@derive(Copy, Eq, Hash)
+pub enum Event {
+    Request { id: u64, card: u64 }
+    UserAllow { id: u64, card: u64 }
+    UserDeny { id: u64 }
+    Cancel { id: u64 }
+    /// The program ended or was restarted.
+    Crash
+    /// Anything claude sent that we do not recognise.
+    Unknown
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Waiting { id: u64, card: u64 }
+
+@derive(Eq, Hash)
+pub struct Gate {
+    /// Requests waiting for the person. A card number stands for the exact text shown on screen and
+    /// is never reused.
+    priv waiting: Vec<Waiting>
+}
+
+/// Permission to tell claude "allowed", once, for one request. It is linear: it cannot be copied,
+/// made elsewhere or forgotten.
+pub linear struct Approval { priv id: u64, priv card: u64 }
+
+/// What an approval was for, after it was used up.
+@derive(Copy, Eq)
+pub struct Used { pub id: u64, pub card: u64 }
+
+pub fn Approval.use_up(move a: Approval) -> Used {
+    let Approval { id, card } = move a
+    Used { id, card }
+}
+
+pub linear enum Action {
+    Nothing
+    Allow(Approval)
+    Deny { id: u64 }
+}
+
+/// The permit, if there is one. Everything else is an answer of no.
+pub fn Action.permit(move a: Action) -> Option<Approval> {
+    match move a {
+        .Allow(p) => .Some(p)
+        .Deny { .. } | .Nothing => .None
+    }
+}
+
+/// For events that never allow anything. A permit has to be used up somewhere, or it does not compile.
+pub fn Action.no_permit(move a: Action) {
+    if Action.permit(move a) is .Some(p) { let _ = Approval.use_up(move p) }
+}
+
+pub fn Gate.new() -> Gate { Gate { waiting: [] } }
+
+fn Gate.forget(mut g: Gate, id: u64) {
+    g.waiting = g.waiting.filter { w => w.id != id }
+}
+
+pub fn Gate.step(mut g: Gate, e: Event) -> Action {
+    match e {
+        .Request { id, card } => {
+            // A repeated request replaces the old one, so an old click cannot approve new text.
+            g.forget(id)
+            g.waiting.push(Waiting { id, card })
+            Action.Nothing
+        }
+        .UserAllow { id, card } => {
+            let ok = g.waiting.contains(Waiting { id, card })
+            g.forget(id)
+            if ok { Action.Allow(Approval { id, card }) } else { Action.Deny { id } }
+        }
+        .UserDeny { id } => {
+            g.forget(id)
+            Action.Deny { id }
+        }
+        .Cancel { id } => {
+            g.forget(id)
+            Action.Nothing
+        }
+        .Crash => {
+            g.waiting = []
+            Action.Nothing
+        }
+        .Unknown => Action.Nothing
+    }
+}

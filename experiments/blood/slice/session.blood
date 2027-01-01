@@ -1,0 +1,89 @@
+/// One conversation: what `claude` says goes in, and what to tell it and the person comes out. It
+/// starts nothing and reads nothing, so the tests can play `claude`.
+namespace slice.session
+
+struct Card { card: u64, id: u64, request: str, input: str }
+
+pub struct Session {
+    priv gate: slice.gate.Gate
+    /// A number for each request id that `claude` used.
+    priv ids: Map<str, u64> = Map.new()
+    priv cards: Vec<Card> = []
+    priv next_card: u64 = 0
+}
+
+/// What the person has to see.
+@derive(Eq)
+pub enum Update {
+    Text { text: str }
+    Card { card: u64, tool: str, input: str }
+    CardGone { card: u64 }
+    TurnEnded { ok: bool }
+    None
+}
+
+pub fn Session.new() -> Session { Session { gate: slice.gate.Gate.new() } }
+
+fn Session.number(mut s: Session, request: str) -> u64 {
+    if s.ids.get_cloned(request) is .Some(n) { return n }
+    let n = s.ids.len() + 1
+    s.ids.insert(request.clone(), n)
+    n
+}
+
+/// Takes a request's card off the screen. Returns the card, or 0 if it had none.
+fn Session.drop_card(mut s: Session, id: u64) -> u64 {
+    for i in 0..s.cards.len() {
+        if s.cards[i].id == id {
+            let gone = try s.cards.remove(i)
+            return match gone { .Ok(c) => c.card, .Err(_) => 0 }
+        }
+    }
+    0
+}
+
+/// Handles one line. What has to be sent back is added to `out`.
+pub fn Session.hear(mut s: Session, line: [u8], mut out: std.bytes.Bytes) -> Update {
+    match slice.protocol.parse(line) {
+        .ToolRequest { request, tool, input } => {
+            let id = s.number(request)
+            let _ = s.drop_card(id)
+            s.next_card += 1
+            let card = s.next_card
+            slice.gate.Action.no_permit(s.gate.step(.Request { id, card }))
+            s.cards.push(Card { card, id, request, input: input.clone() })
+            .Card { card, tool, input }
+        }
+        .RequestCancelled { request } => {
+            let id = s.number(request)
+            slice.gate.Action.no_permit(s.gate.step(.Cancel { id }))
+            match s.drop_card(id) { 0 => .None, card => .CardGone { card } }
+        }
+        .OtherRequest { request, kind } => {
+            out.push_str(slice.protocol.unsupported(request, kind))
+            .None
+        }
+        .Text { text } => .Text { text }
+        .TurnEnded { ok } => .TurnEnded { ok }
+        .Other | .Garbage => {
+            slice.gate.Action.no_permit(s.gate.step(.Unknown))
+            .None
+        }
+    }
+}
+
+/// The person answered a card. Returns false if that card is not on screen any more.
+pub fn Session.answer(mut s: Session, card: u64, yes: bool, mut out: std.bytes.Bytes) -> bool {
+    for i in 0..s.cards.len() {
+        if s.cards[i].card == card {
+            let .Ok(c) = (try s.cards.remove(i)) else { return false }
+            let e: slice.gate.Event = if yes { .UserAllow { id: c.id, card } } else { .UserDeny { id: c.id } }
+            match slice.gate.Action.permit(s.gate.step(e)) {
+                .Some(permit) => out.push_str(slice.protocol.allow(move permit, c.request, c.input))
+                .None => out.push_str(slice.protocol.deny(c.request, "The person said no."))
+            }
+            return true
+        }
+    }
+    false
+}

@@ -59,31 +59,50 @@ Type: files; Name: "{app}\installed-version.txt"
 Type: files; Name: "{app}\*.old"
 
 [Code]
+{ A virus scanner can hold a new file for a moment. }
+function Rename(const Name, Other: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to 20 do
+    if not Result then
+    begin
+      Result := RenameFile(Name, Other);
+      if not Result then
+        Sleep(250);
+    end;
+end;
+
 { Windows lets a program that runs be renamed, but not replaced. It has to stay in its folder, because the app
   only trusts programs from there. Old is its new name, or nothing if there was none. }
 function Swap(const Name: String; var Old: String): Boolean;
 var
   I: Integer;
-  Free: Boolean;
 begin
   Old := '';
-  Free := not FileExists(Name);
-  for I := 1 to 50 do
-    if not Free then
-    begin
-      Old := Name + '.' + IntToStr(I) + '.old';
-      if not FileExists(Old) or DeleteFile(Old) then
-        Free := RenameFile(Name, Old);
-    end;
-  Result := Free and RenameFile(Name + '.new', Name);
-  if Free and not Result and (Old <> '') then
-    RenameFile(Old, Name);
+  Result := True;
+  if FileExists(Name) then
+  begin
+    I := 1;
+    { One that still runs cannot be deleted. }
+    while (I < 50) and FileExists(Name + '.' + IntToStr(I) + '.old') and not DeleteFile(Name + '.' + IntToStr(I) + '.old') do
+      I := I + 1;
+    Old := Name + '.' + IntToStr(I) + '.old';
+    Result := Rename(Name, Old);
+  end;
+  if Result and not Rename(Name + '.new', Name) then
+  begin
+    Result := False;
+    if Old <> '' then
+      Rename(Old, Name);
+  end;
 end;
 
 procedure PutBack(const Name, Old: String);
 begin
-  if RenameFile(Name, Name + '.new') and (Old <> '') then
-    RenameFile(Old, Name);
+  if Rename(Name, Name + '.new') and (Old <> '') then
+    Rename(Old, Name);
 end;
 
 { The number is last. The app takes it as the sign that these programs are there. }
@@ -133,7 +152,7 @@ begin
     RegWriteStringValue(HKCU, AtSignIn, 'ProvenSetup', '"' + ExpandConstant('{srcexe}') + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART');
   if CurStep = ssPostInstall then
     if not SwapBoth() then
-      SuppressibleMsgBox('The programs in ' + ExpandConstant('{app}') + ' could not be replaced. The earlier version is still there.',
+      SuppressibleMsgBox('The programs in ' + ExpandConstant('{app}') + ' could not be put in place. An earlier version stays as it was. Open the installer again.',
         mbCriticalError, MB_OK, IDOK);
 end;
 

@@ -2002,10 +2002,13 @@ impl App {
                         self.older.borrow_mut().clear();
                         self.old.set(old && !self.left.get());
                         self.leaving.set(None);
-                        self.lost.borrow_mut().clear();
+                        // Only what was said about the connection. A request may have been refused meanwhile.
+                        let lost = self.lost.take();
+                        if m.problem.as_ref() == Some(&lost) {
+                            m.problem = None;
+                        }
                         *self.sender.borrow_mut() = Some(s);
                         m.connect(process);
-                        m.problem = None;
                     }
                     News::Lost(why, older) => {
                         self.sender.take();

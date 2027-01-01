@@ -59,6 +59,10 @@ Type: files; Name: "{app}\installed-version.txt"
 Type: files; Name: "{app}\*.old"
 
 [Code]
+var
+  { This one asked to run again at the next sign-in, and what it began could not be undone. }
+  Asked, Broken: Boolean;
+
 { A virus scanner can hold a new file for a moment. }
 function Rename(const Name, Other: String): Boolean;
 var
@@ -95,14 +99,18 @@ begin
   begin
     Result := False;
     if Old <> '' then
-      Rename(Old, Name);
+      if not Rename(Old, Name) then
+        Broken := True;
   end;
 end;
 
 procedure PutBack(const Name, Old: String);
 begin
-  if Rename(Name, Name + '.new') and (Old <> '') then
-    Rename(Old, Name);
+  if not Rename(Name, Name + '.new') then
+    Broken := True
+  else if Old <> '' then
+    if not Rename(Old, Name) then
+      Broken := True;
 end;
 
 { The number is last. The app takes it as the sign that these programs are there. }
@@ -149,7 +157,7 @@ begin
   if CurStep = ssInstall then
     { If this is cut off, by a power failure for example, it runs again when the person signs in next. Between two
       renames the app may have no program that could repair it. }
-    RegWriteStringValue(HKCU, AtSignIn, 'ProvenSetup', '"' + ExpandConstant('{srcexe}') + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART');
+    Asked := RegWriteStringValue(HKCU, AtSignIn, 'ProvenSetup', '"' + ExpandConstant('{srcexe}') + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART');
   if CurStep = ssPostInstall then
     if not SwapBoth() then
       SuppressibleMsgBox('The programs in ' + ExpandConstant('{app}') + ' could not be put in place. An earlier version stays as it was. Open the installer again.',
@@ -158,7 +166,8 @@ end;
 
 procedure DeinitializeSetup();
 begin
-  RegDeleteValue(HKCU, AtSignIn, 'ProvenSetup');
+  if Asked and not Broken then
+    RegDeleteValue(HKCU, AtSignIn, 'ProvenSetup');
 end;
 
 function InitializeUninstall(): Boolean;

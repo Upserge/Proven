@@ -12,7 +12,19 @@ Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class W {
   [StructLayout(LayoutKind.Sequential)] public struct R { public int l, t, r, b; }
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr of, IntPtr after, string c, string title);
+  // The window with this title that belongs to this program. A program can have hidden helpers, and another
+  // program a window of the same name.
+  public static IntPtr Find(int pid, string title) {
+    IntPtr h = IntPtr.Zero; uint whose;
+    while ((h = FindWindowEx(IntPtr.Zero, h, null, title)) != IntPtr.Zero) {
+      GetWindowThreadProcessId(h, out whose);
+      if (whose == pid && IsWindowVisible(h)) return h;
+    }
+    return h;
+  }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -41,8 +53,8 @@ $env:PROVEN_HOME = "$here\home"
 $env:CLAUDE_CONFIG_DIR = "$here\claude"
 
 $both = @{
-  blood  = @{ exe = "$here\chat.exe"; args = "`"$bin\claude.exe`" checkout-app"; box = 'Ask Claude anything'; again = 'Reply to Claude' }
-  proven = @{ exe = "$here\proven-window.exe"; args = ''; box = 'Message'; again = 'Message' }
+  blood  = @{ exe = "$here\chat.exe"; args = "`"$bin\claude.exe`" checkout-app"; title = 'Proven in Blood'; box = 'Ask Claude anything'; again = 'Reply to Claude' }
+  proven = @{ exe = "$here\proven-window.exe"; args = ''; title = 'Proven'; box = 'Message'; again = 'Message' }
 }
 # Everything that runs from our own folder, and nothing else.
 function Ours { Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$here\", 'OrdinalIgnoreCase') } }
@@ -59,8 +71,8 @@ function Begin($w) {
     if ($p.HasExited) { throw "$($w.exe) ended with code $($p.ExitCode)" }
     if ($clock.Elapsed.TotalSeconds -gt 20) { throw "$($w.exe) shows no window" }
     Start-Sleep -Milliseconds 1
-    $p.Refresh(); $script:h = $p.MainWindowHandle
-  } until ($h -ne [IntPtr]::Zero -and [W]::IsWindowVisible($h))
+    $script:h = [W]::Find($p.Id, $w.title)
+  } until ($h -ne [IntPtr]::Zero)
   $clock.ElapsedMilliseconds
 }
 function Front {

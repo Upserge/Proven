@@ -78,6 +78,14 @@ jobs:
       - name: Use both like a person would, and measure them
         shell: pwsh
         run: experiments/blood/window/compare.ps1
+      - name: Pictures in the log
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($f in Get-ChildItem shots/*-card.png, shots/*-end.png) {
+            [System.Drawing.Image]::FromFile($f).Save("$PWD/shots/t.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            "PIC $($f.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD/shots/t.jpg")))"
+          }
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

@@ -79,6 +79,7 @@ When every check has passed, the installer is published as a release, and instal
 ## Checks
 
 ```
+./check.sh                              # before a push: everything below that applies here
 cargo test
 proofs/tools.sh && proofs/check.sh      # Linux
 python3 proofs/mutants.py               # breaks the core 60 ways; every one must be caught

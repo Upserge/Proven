@@ -8,10 +8,16 @@ cd "$(dirname "$0")"
 W=$(mktemp -d)
 trap 'rm -rf -- "$W"' EXIT
 
+# Windows has a python3 that only says where to get Python, so try each one.
+for python in python3 python ""; do
+  if [ -z "$python" ]; then echo "This needs Python."; exit 1; fi
+  if "$python" -c "" >/dev/null 2>&1; then break; fi
+done
+
 cargo fmt --check
 # The licences do not depend on the rest, so they are collected meanwhile. The tests run alone,
 # because some of them measure time.
-"$(command -v python3 || command -v python)" release/licences.py "$W" >"$W/log" 2>&1 &
+"$python" release/licences.py "$W" >"$W/log" 2>&1 &
 licences=$!
 cargo clippy --locked --all-targets -- -D warnings || { wait "$licences" || true; exit 1; }
 wait "$licences" || { cat "$W/log"; exit 1; }
@@ -20,13 +26,16 @@ if [ -n "${CLAUDE_BIN:-}" ]; then
   cargo test --locked -p testkit -p proven-history --test real -- --ignored
 fi
 
-# The proofs take longest, and their tools only run on Linux.
+# The proofs take longest, and their tools only run on Linux on x86-64.
 git fetch -q origin main
-base=$(git merge-base FETCH_HEAD HEAD)
-if git diff --quiet "$base" -- crates/core proofs && [ -z "$(git ls-files -o --exclude-standard crates/core proofs)" ]; then
+# Without a shared commit, as in a shallow copy, this compares with main itself. That can only run
+# the proofs too often.
+base=$(git merge-base FETCH_HEAD HEAD) || base=FETCH_HEAD
+needs=(crates/core proofs Cargo.toml Cargo.lock)
+if git diff --quiet "$base" -- "${needs[@]}" && [ -z "$(git ls-files -o --exclude-standard "${needs[@]}")" ]; then
   echo "Passed. The proofs were not run, because nothing they depend on changed."
-elif [ "$(uname -s)" != Linux ]; then
-  echo "Passed, but the proofs were NOT run: that needs Linux. GitHub will run them."
+elif [ "$(uname -sm)" != "Linux x86_64" ]; then
+  echo "Passed, but the proofs were NOT run: that needs Linux on x86-64. GitHub will run them."
 else
   proofs/tools.sh
   proofs/check.sh

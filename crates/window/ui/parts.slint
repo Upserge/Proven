@@ -5,20 +5,25 @@ struct Colours { page: color, side: color, raised: color, mine: color, code: col
 export global Look {
     // 0: as the computer, 1: light, 2: dark.
     in property <int> wanted;
-    out property <bool> computer: Palette.color-scheme == ColorScheme.dark;
-    out property <bool> dark: wanted == 0 ? computer : wanted == 2;
+    // The scheme of what Slint draws says "unknown" when it follows the computer, but its colours are right.
+    property <color> behind: Palette.background;
+    out property <bool> dark: wanted == 0 ? behind.to-hsv().value < 0.5 : wanted == 2;
+    // The scrollbars are Slint's own, and have to be seen on these colours.
+    public function dress-scrollbars() {
+        Palette.color-scheme = wanted == 1 ? ColorScheme.light : wanted == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
     // Which of the themes is in use.
     in property <int> theme;
-    out property <[string]> names: ["Sand", "Slate", "Forest", "Plum", "High contrast"];
+    out property <[string]> names: ["Forest", "Sand", "Slate", "Plum", "High contrast"];
     // For each theme: its light and its dark colours. "faint" and "accent" can be read on all of the
     // backgrounds, and "words" on "accent".
     out property <[Colours]> all: [
+        { page: #f7faf6, side: #ecf3eb, raised: #ffffff, mine: #dfeadd, code: #edf3eb, line: #cfdccc, hover: #dde8da, press: #cbdac8, ink: #1a231b, faint: #56665a, accent: #2c7044, words: #ffffff },
+        { page: #1e2520, side: #181e1a, raised: #29322b, mine: #121713, code: #161b17, line: #3d4940, hover: #313b34, press: #404c43, ink: #e6eee7, faint: #a6b5a9, accent: #74c08c, words: #121713 },
         { page: #faf9f5, side: #f3f1ea, raised: #ffffff, mine: #ece8dd, code: #f3f0e8, line: #dcd8cc, hover: #e8e4d8, press: #dcd7c9, ink: #1f1e1d, faint: #69665d, accent: #a04623, words: #ffffff },
         { page: #262624, side: #1f1e1d, raised: #30302e, mine: #141413, code: #1c1b1a, line: #45443f, hover: #3a3936, press: #4a4945, ink: #f0eee6, faint: #b4b1a7, accent: #e59676, words: #1f1e1d },
         { page: #f8fafc, side: #eff3f7, raised: #ffffff, mine: #e2e8f0, code: #eef2f7, line: #d3dbe5, hover: #e1e8f0, press: #d1dae5, ink: #18212d, faint: #586577, accent: #2563b8, words: #ffffff },
         { page: #1c2128, side: #161a20, raised: #272e37, mine: #11151a, code: #14181e, line: #3b4450, hover: #2f3742, press: #3e4855, ink: #e6ebf1, faint: #a5b0be, accent: #78aef0, words: #11151a },
-        { page: #f7faf6, side: #ecf3eb, raised: #ffffff, mine: #dfeadd, code: #edf3eb, line: #cfdccc, hover: #dde8da, press: #cbdac8, ink: #1a231b, faint: #56665a, accent: #2c7044, words: #ffffff },
-        { page: #1e2520, side: #181e1a, raised: #29322b, mine: #121713, code: #161b17, line: #3d4940, hover: #313b34, press: #404c43, ink: #e6eee7, faint: #a6b5a9, accent: #74c08c, words: #121713 },
         { page: #fbf8fb, side: #f4eef4, raised: #ffffff, mine: #ebe1ec, code: #f3edf4, line: #dfd3e0, hover: #eadfeb, press: #dccedd, ink: #251c27, faint: #6b5d6e, accent: #8a3f93, words: #ffffff },
         { page: #262028, side: #1f1a21, raised: #312a34, mine: #161218, code: #1b161d, line: #483e4c, hover: #3b323f, press: #4c4150, ink: #f0e8f1, faint: #b8aabb, accent: #d394dc, words: #1b161d },
         { page: #ffffff, side: #ffffff, raised: #ffffff, mine: #e6e6e6, code: #f2f2f2, line: #5a5a5a, hover: #dadada, press: #c4c4c4, ink: #000000, faint: #333333, accent: #0037b3, words: #ffffff },
@@ -45,6 +50,10 @@ export global Look {
     out property <length> title: 22px;
     out property <length> main: 14px;
     out property <length> small: 12px;
+    // Corners: a frame, what is pressed, and what is inside a menu (the corner of its frame less the space between).
+    out property <length> frame: 12px;
+    out property <length> control: 8px;
+    out property <length> inner: 7px;
 }
 
 // Small line drawings, made for this app.
@@ -116,7 +125,7 @@ export component IconPress inherits Rectangle {
     accessible-action-default => { if (enabled) { clicked(); } }
     width: size;
     height: size;
-    border-radius: strong ? size / 2 : 7px;
+    border-radius: Look.control;
     opacity: enabled ? 1 : 0.4;
     background: strong ? Look.accent : touch.has-hover && enabled ? Look.press : transparent;
     Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; draws: root.draws; filled: root.filled; ink: strong ? Look.words : touch.has-hover ? Look.ink : Look.faint; }
@@ -168,8 +177,20 @@ export component LinePress inherits Rectangle {
             return reject;
         }
     }
-    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
     if scope.has-focus: Rectangle { border-width: 2px; border-color: Look.accent; border-radius: 8px; }
+}
+
+// A setting with a few choices, all of them in view.
+export component OneOf inherits HorizontalLayout {
+    in property <string> text;
+    in property <[string]> choices;
+    in property <int> on;
+    callback chosen(int);
+    height: 32px;
+    spacing: 4px;
+    Text { text: root.text; color: Look.ink; vertical-alignment: center; horizontal-stretch: 1; }
+    for c[n] in choices: LinePress { max-width: self.preferred-width; text: c; name: root.text + ": " + c; on: root.on == n; clicked => { root.chosen(n); } }
 }
 
 // A setting that is on or off. The whole row can be pressed.
@@ -256,14 +277,14 @@ export component Choices inherits Rectangle {
             if c.above != "": HorizontalLayout { height: 26px; padding-left: 10px; Text { accessible-role: none; text: c.above; font-size: Look.small; color: Look.faint; vertical-alignment: center; } }
             Rectangle {
                 height: c.hint == "" || tight ? 32px : 48px;
-                border-radius: 6px;
+                border-radius: Look.inner;
                 opacity: c.off ? 0.45 : 1;
                 background: !c.off && (t.has-hover || at == i) ? Look.hover : transparent;
                 accessible-role: button;
                 accessible-label: c.text;
                 accessible-enabled: !c.off;
                 accessible-action-default => { take(i); }
-                t := TouchArea { enabled: !c.off; clicked => { take(i); } }
+                t := TouchArea { enabled: !c.off; mouse-cursor: pointer; clicked => { take(i); } }
                 HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
@@ -317,7 +338,7 @@ export component Press inherits Rectangle {
             return reject;
         }
     }
-    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
     if scope.has-focus: Rectangle { border-width: 2px; border-color: strong ? Look.ink : Look.accent; border-radius: 8px; }
 }
 
@@ -331,7 +352,7 @@ export component Words inherits StyledText {
 
 export component Panel inherits Rectangle {
     background: Look.raised;
-    border-radius: 12px;
+    border-radius: Look.frame;
     border-width: 1px;
     border-color: Look.line;
 }
@@ -455,7 +476,7 @@ export component ThemePress inherits Rectangle {
     Rectangle {
         y: 0;
         height: 64px;
-        border-radius: 10px;
+        border-radius: Look.control;
         clip: true;
         background: looks.page;
         Rectangle { x: 0; width: 34px; background: looks.side; }
@@ -466,8 +487,8 @@ export component ThemePress inherits Rectangle {
         Rectangle { x: 42px; y: 42px; width: 66px; height: 14px; border-radius: 7px; background: looks.raised; border-width: 1px; border-color: looks.line; }
         Rectangle { x: 96px; y: 44px; width: 10px; height: 10px; border-radius: 5px; background: looks.accent; }
     }
-    Rectangle { y: 0; height: 64px; border-radius: 10px; border-width: on || scope.has-focus ? 2px : 1px; border-color: on || scope.has-focus ? Look.accent : Look.line; }
-    Text { accessible-role: none; y: 70px; text: Look.names[theme]; font-size: Look.small; font-weight: on ? 600 : 400; color: Look.ink; }
+    Rectangle { y: 0; height: 64px; border-radius: Look.control; border-width: on || scope.has-focus ? 2px : 1px; border-color: on || scope.has-focus ? Look.accent : Look.line; }
+    Text { accessible-role: none; x: 0px; y: 70px; text: Look.names[theme]; font-size: Look.small; font-weight: on ? 600 : 400; color: Look.ink; }
     scope := FocusScope {
         key-pressed(e) => {
             if (e.text == " " && !e.repeat) { root.clicked(); return accept; }

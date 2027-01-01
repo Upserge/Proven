@@ -2619,8 +2619,11 @@ fn pane(m: &Model, c: &Chat, prefs: &Prefs, old: &Pane, now: Instant) -> Pane {
         p.asking = true;
         p.ask_folder = l.folder.as_str().into();
         p.ask_program = l.program.as_str().into();
-        let list = l.findings.iter().enumerate();
-        let list = list.map(|(i, f)| format!("{}. {}", i + 1, f.replace('\n', "\n    ")));
+        // The numbers show where each of several begins.
+        let list = l.findings.iter().enumerate().map(|(i, f)| match l.findings.len() {
+            1 => f.clone(),
+            _ => format!("{}. {}", i + 1, f.replace('\n', "\n    ")),
+        });
         p.findings = list.collect::<Vec<_>>().join("\n").into();
         p.findings_count = l.findings.len() as i32;
         p.ask = format!("{}/{}", c.id, l.seen).into();
@@ -2853,6 +2856,8 @@ fn rows(i: usize, item: &Item, other: &Other, view: View, folder: &str) -> Vec<R
                 (Some(true), None) => "You allowed it",
                 // The history does not say how it went.
                 (None, None) if call.is_empty() => "",
+                // The card below it asks about the plan.
+                (None, None) if tool == "ExitPlanMode" => "",
                 (None, None) => "Not finished",
                 (_, Some((true, _))) => "",
                 (_, Some((false, _))) => "Failed",
@@ -2864,7 +2869,7 @@ fn rows(i: usize, item: &Item, other: &Other, view: View, folder: &str) -> Vec<R
                 "mcp__proven-memory__message_chat" => "Write to a chat",
                 "mcp__proven-memory__list_chats" => "Look at the chats",
                 "mcp__proven-memory__end_chat" => "End a chat",
-                "ExitPlanMode" => "Finished the plan",
+                "ExitPlanMode" => "Plan",
                 "EnterPlanMode" => "Began to plan",
                 other => other,
             };

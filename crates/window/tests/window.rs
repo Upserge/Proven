@@ -1830,7 +1830,7 @@ fn choices_about_the_window_are_kept() {
     std::fs::write(home.join("window.json"), r#"{"pins":[1],"new":3}"#).unwrap();
     assert_eq!(load().pins, [1]);
     std::fs::write(home.join("window.json"), r#"{"pins":[1],"theme":"ocean","look":"dark"}"#).unwrap();
-    assert_eq!((load().pins.len(), load().theme, load().look), (1, Theme::Sand, Appearance::Dark));
+    assert_eq!((load().pins.len(), load().theme, load().look), (1, Theme::Forest, Appearance::Dark));
     std::fs::write(home.join("window.json"), "{").unwrap();
     assert_eq!(load(), Prefs::default());
     // One that cannot be read now is not replaced.

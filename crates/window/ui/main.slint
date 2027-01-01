@@ -1,5 +1,5 @@
 import { ListView, ScrollView, AboutSlint } from "std-widgets.slint";
-import { Look, Press, Panel, Field, Icon, IconPress, LinePress, ThemePress, Choice, Choices, Switch, Drawn, Bar, Used } from "parts.slint";
+import { Look, Press, Panel, Field, Icon, IconPress, LinePress, ThemePress, OneOf, Choice, Choices, Switch, Drawn, Bar, Used } from "parts.slint";
 import { Kind, Row } from "rows.slint";
 import { Pane, Act, ChatPane, PaneHead } from "pane.slint";
 import { Shared, SharedNotes } from "notes.slint";
@@ -191,6 +191,7 @@ export component Main inherits Window {
     property <bool> bare: narrow || solo;
     in property <int> appearance <=> Look.wanted;
     in property <int> theme <=> Look.theme;
+    changed appearance => { Look.dress-scrollbars(); }
 
     // Looking for a chat.
     property <bool> searching;
@@ -447,8 +448,6 @@ export component Main inherits Window {
                     Rectangle { height: 4px; }
                     LinePress { text: "New chat"; draws: Drawn.plus; hint: "Ctrl+N"; on: now.choosing && !now.project && !covered; clicked => { begin(false); } }
                     LinePress { text: "New project"; draws: Drawn.project; on: now.choosing && now.project && !covered; clicked => { begin(true); } }
-                    // Up here, so that "Stop everything" at the bottom never moves because of it.
-                    if update-ready: LinePress { draws: Drawn.again; alert: true; text: "Restart to update"; clicked => { root.restart(); } }
                     ListView {
                         vertical-stretch: 1;
                         for c[i] in chats: Rectangle {
@@ -483,6 +482,7 @@ export component Main inherits Window {
                             }
                             t := TouchArea {
                                 enabled: !c.heading || c.own;
+                                mouse-cursor: c.heading ? default : pointer;
                                 clicked => { if (!c.heading) { press(); } }
                                 pointer-event(e) => {
                                     if (e.kind == PointerEventKind.down) { held-control = e.modifiers.control; held-alt = e.modifiers.alt; }
@@ -512,7 +512,7 @@ export component Main inherits Window {
                                         if c.picked: Icon { size: 15px; draws: Drawn.check; ink: Look.words; }
                                     }
                                 }
-                                Text { accessible-role: none; text: c.title; font-size: c.heading ? 12px : 13px; color: c.heading ? Look.faint : Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                Text { accessible-role: none; text: c.title; font-size: c.heading ? Look.small : Look.main; color: c.heading ? Look.faint : Look.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                                 if c.waiting && !more.visible: Text { accessible-role: none; text: c.status; font-size: Look.small; color: Look.accent; vertical-alignment: center; }
                                 if c.working && !c.waiting && !more.visible: VerticalLayout {
                                     alignment: center;
@@ -556,14 +556,19 @@ export component Main inherits Window {
                             Press { text: "Cancel"; clicked => { root.pick-none(); } }
                         }
                     }
-                    // Below the chats, so that none of them moves when it comes.
+                    // Below the chats, so that none of them moves when these come.
+                    if update-ready: LinePress { draws: Drawn.again; alert: true; text: "Restart to update"; clicked => { root.restart(); } }
                     if all-notes-waiting > 0: LinePress {
                         draws: Drawn.note;
                         alert: true;
                         text: all-notes-waiting == 1 ? "1 note to approve" : all-notes-waiting + " notes to approve";
                         clicked => { renamed = ""; page = ""; root.open-waiting-notes(); }
                     }
-                    if !stopped && active: LinePress { text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
+                    // It keeps its place, so that it never comes under a press that was meant for what is above it.
+                    Rectangle {
+                        height: 32px;
+                        if !stopped && active: LinePress { width: parent.width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
+                    }
                     LinePress { text: "Search"; draws: Drawn.search; hint: "Ctrl+K"; clicked => { open-search(); } }
                     LinePress { text: "Settings"; draws: Drawn.settings; on: setting; clicked => { if (setting) { close-page(); } else { open-page("settings"); } } }
                 }
@@ -662,19 +667,23 @@ export component Main inherits Window {
                     vertical-stretch: 1;
                     min-height: 200px;
                     VerticalLayout {
-                        x: (parent.width - self.width) / 2;
+                        // As wide as a chat, and beside it room for the scrollbar.
+                        property <length> wide: min(740px, parent.width - 40px);
+                        x: (parent.width - wide) / 2;
                         y: 0;
-                        width: min(640px, parent.width - 40px);
+                        width: wide + 14px;
                         height: parent.height;
                         padding-top: 16px;
                         spacing: 16px;
-                        HorizontalLayout {
+                        // The words begin where those below do.
+                        Rectangle { height: 32px; HorizontalLayout {
+                            x: -8px;
                             alignment: LayoutAlignment.start;
                             spacing: 4px;
                             LinePress { text: "General"; on: page == "settings"; clicked => { page = "settings"; } }
                             LinePress { text: "Keyboard shortcuts"; on: page == "shortcuts"; clicked => { page = "shortcuts"; } }
                             LinePress { text: "About"; on: page == "about"; clicked => { page = "about"; } }
-                        }
+                        } }
                         ScrollView {
                             vertical-stretch: 1;
                             content-width: self.visible-width;
@@ -689,28 +698,22 @@ export component Main inherits Window {
                                     vertical-stretch: 0;
                                     max-height: self.preferred-height;
                                     spacing: 8px;
-                                    // What is chosen is not in the list: a change to it would make new buttons, without the keyboard.
-                                    for g[i] in [
-                                        { name: "Appearance", choices: ["System", "Light", "Dark"] },
-                                        { name: "Steps", choices: ["Summary", "Everything", "File changes"] },
-                                    ]: HorizontalLayout {
-                                        height: 32px;
-                                        spacing: 4px;
-                                        Text { text: g.name; color: Look.ink; vertical-alignment: center; horizontal-stretch: 1; }
-                                        for c[n] in g.choices: LinePress { max-width: self.preferred-width; text: c; name: g.name + ": " + c; on: (i == 0 ? appearance : root.view) == n; clicked => { if (i == 0) { root.set-appearance(n); } else { root.set-view(n); } } }
-                                    }
-                                    Switch { text: "Notifications"; on: !quiet; clicked => { root.set-quiet(!quiet); } }
+                                    OneOf { text: "Appearance"; choices: ["System", "Light", "Dark"]; on: appearance; chosen(n) => { root.set-appearance(n); } }
                                     Text { text: "Theme"; color: Look.ink; height: 32px; vertical-alignment: center; }
                                     HorizontalLayout {
                                         alignment: LayoutAlignment.start;
                                         spacing: 10px;
                                         for n[i] in Look.names: ThemePress {
-                                            width: min(116px, (min(640px, root.width - side - 40px) - 54px) / 5);
+                                            width: min(116px, (min(740px, root.width - side - 40px) - 40px) / 5);
                                             theme: i;
                                             on: root.theme == i;
                                             clicked => { root.set-theme(i); }
                                         }
                                     }
+                                    Rectangle { height: 16px; }
+                                    OneOf { text: "Claude's steps"; choices: ["Summary", "Everything", "File changes"]; on: root.view; chosen(n) => { root.set-view(n); } }
+                                    Switch { text: "Notifications"; on: !quiet; clicked => { root.set-quiet(!quiet); } }
+                                    Rectangle { height: 16px; }
                                     if updates: Switch { text: "Update automatically"; on: !manual-updates; clicked => { root.set-manual-updates(!manual-updates); } }
                                     // Last, because a problem can take more than one line.
                                     HorizontalLayout {
@@ -764,10 +767,9 @@ export component Main inherits Window {
                                     Text { text: "Proven"; font-size: Look.title; font-weight: 600; color: Look.ink; }
                                     Text { text: "An independent window for the Claude command line program. It is not made by Anthropic."; wrap: word-wrap; color: Look.ink; }
                                     Rectangle {
-                                        // Its words follow the computer's colours, whatever was chosen here.
                                         height: 180px;
-                                        border-radius: 12px;
-                                        background: Look.computer ? #1f1e1d : #ffffff;
+                                        border-radius: Look.frame;
+                                        background: Look.raised;
                                         AboutSlint { x: 10px; y: 10px; width: parent.width - 20px; height: 160px; }
                                     }
                                 }
@@ -959,7 +961,8 @@ export component Main inherits Window {
                 TouchArea { } // Between the choices.
                 inside := VerticalLayout {
                     padding: 5px;
-                    spacing: 5px;
+                    // An empty list takes no space.
+                    spacing: list-of-choices.items.length == 0 && menu != "usage" ? 0px : 5px;
                     list-of-choices := Choices {
                         of: menu;
                         // The longest one. What the others say below each choice matters.
@@ -1005,6 +1008,7 @@ export component Main inherits Window {
                     }
                     if menu == "folder": other := Field {
                         height: 32px;
+                        border-radius: Look.inner;
                         name: "Folder path";
                         accepted(t) => { close-menu(); if (t != "") { root.set-folder(t); } }
                         escaped => { close-menu(); }
@@ -1014,6 +1018,7 @@ export component Main inherits Window {
                     }
                     if menu == "move" || menu == "section": Field {
                         height: 32px;
+                        border-radius: Look.inner;
                         name: menu == "move" ? "New section" : "New name";
                         init => { if (menu == "move" && sections.length == 0) { self.start(); } }
                         accepted(t) => { from-menu = menu; close-menu(); if (t != "") { if (from-menu == "move") { root.put(menu-chat, "in/" + t); } else { root.rename-section(menu-section, t); } } }
@@ -1027,7 +1032,7 @@ export component Main inherits Window {
                         spacing: 14px;
                         for u in now.usage: Bar { of: u; }
                     }
-                    if menu == "model" && now.running && now.may-model: Text { text: "Claude restarts in this chat when you change the model."; font-size: Look.small; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+                    if menu == "model" && now.running && now.may-model: HorizontalLayout { padding-left: 10px; padding-right: 10px; padding-bottom: 5px; Text { text: "Claude restarts in this chat when you change the model."; font-size: Look.small; color: Look.faint; wrap: word-wrap; } }
                 }
             }
         }
@@ -1043,10 +1048,11 @@ export component Main inherits Window {
                 height: min(460px, parent.height - 120px);
                 TouchArea { }
                 VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
+                    padding: 5px;
+                    spacing: 5px;
                     Field {
                         height: 38px;
+                        border-radius: Look.inner;
                         name: "Search chats";
                         init => { self.start(); }
                         edited(t) => { result = 0; hurry = false; found-list.content-y = 0; root.search(t); }
@@ -1064,15 +1070,15 @@ export component Main inherits Window {
                         vertical-stretch: 1;
                         for c[i] in results: Rectangle {
                             height: 48px;
-                            border-radius: 8px;
+                            border-radius: Look.inner;
                             background: i == result || hit.has-hover ? Look.hover : transparent;
                             accessible-role: button;
                             accessible-label: c.title + ", " + c.folder;
                             accessible-action-default => { go(c.id); }
-                            hit := TouchArea { clicked => { go(c.id); } }
+                            hit := TouchArea { mouse-cursor: pointer; clicked => { go(c.id); } }
                             VerticalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
+                                padding-left: 10px;
+                                padding-right: 10px;
                                 alignment: center;
                                 spacing: 2px;
                                 Text { accessible-role: none; text: c.title; font-size: Look.main; color: Look.ink; overflow: elide; }

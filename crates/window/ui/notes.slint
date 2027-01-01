@@ -150,7 +150,7 @@ export component SharedNotes inherits Rectangle {
                     asked := Reader {
                         height: min(self.wanted, root.height * 0.25);
                         name: "The note";
-                prose: true;
+                        prose: true;
                         of: waiting.id;
                         text: waiting.text;
                     }

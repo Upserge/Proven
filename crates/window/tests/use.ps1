@@ -171,10 +171,10 @@ try {
   Click 'Conversation: *'; Find 'Weekly limit: 12% used*' | Out-Null; Shot '20-usage'; Keys '{ESC}'
   Click 'Chat: *'; Click 'Pin'
   Find 'Pinned' | Out-Null; Shot '14-pinned'
-  Click 'Settings'; Click 'Appearance: Dark'; Click 'Theme: Forest'; Shot '15-dark'; Click 'Keyboard shortcuts'
+  Click 'Settings'; Click 'Appearance: Dark'; Click 'Theme: Slate'; Shot '15-dark'; Click 'Keyboard shortcuts'
   Keys '^n'; Find 'Model: Default model' | Out-Null; Shot '16-dark-new'
   $kept = Get-Content "$here\home\window.json" -Raw | ConvertFrom-Json
-  if ($kept.look -ne 'dark' -or $kept.theme -ne 'forest') { throw 'The look is not kept' }
+  if ($kept.look -ne 'dark' -or $kept.theme -ne 'slate') { throw 'The look is not kept' }
 
   # A plan is approved before Claude begins. A new chat in the same folder begins in the same mode.
   Find 'Permission mode: Manual' | Out-Null

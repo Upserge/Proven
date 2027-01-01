@@ -711,7 +711,7 @@ export component Main inherits Window {
                                         }
                                     }
                                     Rectangle { height: 16px; }
-                                    OneOf { text: "Claude's steps"; choices: ["Summary", "Everything", "File changes"]; on: root.view; chosen(n) => { root.set-view(n); } }
+                                    OneOf { text: "Steps"; choices: ["Summary", "Everything", "File changes"]; on: root.view; chosen(n) => { root.set-view(n); } }
                                     Switch { text: "Notifications"; on: !quiet; clicked => { root.set-quiet(!quiet); } }
                                     Rectangle { height: 16px; }
                                     if updates: Switch { text: "Update automatically"; on: !manual-updates; clicked => { root.set-manual-updates(!manual-updates); } }

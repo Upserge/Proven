@@ -403,7 +403,8 @@ export component ChatPane inherits Rectangle {
                     min-width: p.choosing ? min(self.preferred-width, 110px) : 0px;
                     max-width: self.visible ? min(self.preferred-width, 260px) : 0px;
                     height: 30px;
-                    draws: Drawn.folder;
+                    // The words need the room more.
+                    draws: roomy ? Drawn.folder : "";
                     text: p.folder == "" ? "Choose a folder" : p.folder-name;
                     name: "Folder: " + p.folder;
                     opens: true;
@@ -411,9 +412,9 @@ export component ChatPane inherits Rectangle {
                     clicked => { open-folders(); }
                 }
                 // What Claude may do stays readable in a narrow window.
-                mode-press := LinePress { height: 30px; min-width: self.preferred-width; max-width: self.preferred-width; draws: Drawn.hand; text: p.mode-name; name: "Permission mode: " + p.mode-name; opens: true; enabled: p.may-mode; clicked => { open-modes(); } }
+                mode-press := LinePress { height: 30px; min-width: self.preferred-width; max-width: self.preferred-width; draws: roomy ? Drawn.hand : ""; text: p.mode-name; name: "Permission mode: " + p.mode-name; opens: true; enabled: p.may-mode; clicked => { open-modes(); } }
                 Rectangle { horizontal-stretch: 1; }
-                model-press := LinePress { height: 30px; min-width: p.choosing ? min(self.preferred-width, 118px) : 0px; max-width: self.preferred-width; text: p.model-name; name: "Model: " + p.model-name; opens: true; enabled: p.may-model || p.may-effort; clicked => { open-models(); } }
+                model-press := LinePress { height: 30px; max-width: self.preferred-width; text: p.model-name; name: "Model: " + p.model-name; opens: true; enabled: p.may-model || p.may-effort; clicked => { open-models(); } }
                 usage-press := Rectangle {
                     width: self.visible || talking ? 30px : 0px;
                     visible: p.usage.length > 0;
@@ -475,6 +476,8 @@ export component PaneHead inherits Rectangle {
     in property <bool> renaming;
     property <bool> start: p.choosing && !p.asking;
     property <bool> roomy: root.width >= 520px;
+    // Room for the long words, with a title still beside them.
+    property <bool> ample: root.width >= 640px;
     callback offer(length, length);
     callback open-chat(string);
     callback open-changes();
@@ -527,8 +530,8 @@ export component PaneHead inherits Rectangle {
             width: self.preferred-width;
             // The title needs the room more.
             draws: !roomy ? "" : Drawn.file;
-            text: p.earlier || roomy ? "Changes" : p.changed-lines;
-            hint: p.earlier || !roomy ? "" : p.changed-lines;
+            text: p.earlier || ample ? "Changes" : p.changed-lines;
+            hint: p.earlier || !ample ? "" : p.changed-lines;
             name: p.earlier ? "Changes" : "Changes: " + p.changed-lines;
             clicked => { mine(); root.open-changes(); }
         }
@@ -537,7 +540,7 @@ export component PaneHead inherits Rectangle {
             width: self.preferred-width;
             draws: !roomy ? "" : Drawn.note;
             alert: p.chat-notes-waiting > 0;
-            text: p.chat-notes-waiting == 0 ? "Notes" : roomy ? "Notes (" + p.chat-notes-waiting + " to approve)" : "Notes (" + p.chat-notes-waiting + ")";
+            text: p.chat-notes-waiting == 0 ? "Notes" : ample ? "Notes (" + p.chat-notes-waiting + " to approve)" : "Notes (" + p.chat-notes-waiting + ")";
             name: p.chat-notes-waiting == 0 ? "Notes" : "Notes (" + p.chat-notes-waiting + " to approve)";
             enabled: connected;
             clicked => { mine(); root.open-notes(); }

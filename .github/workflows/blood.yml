@@ -3,6 +3,9 @@ name: Blood experiment
 on:
   pull_request:
     paths: ["experiments/blood/**", ".github/workflows/blood.yml"]
+  push:
+    branches: [claude/project-thread-p0xonb] # the pull request is closed
+    paths: ["experiments/blood/**", ".github/workflows/blood.yml"]
   workflow_dispatch:
 
 permissions:
@@ -75,9 +78,21 @@ jobs:
         run: |
           (cd experiments/blood && time blood build chat.main -o chat.exe)
           cargo build --locked --release -p proven-window -p proven-engine --bins --example demo-claude
+      - name: Put the programs together
+        run: |
+          mkdir programs
+          cp experiments/blood/chat.exe experiments/blood/window/compare.ps1 target/release/proven-{window,engine}.exe \
+            target/release/examples/demo-claude.exe programs
+          sha256sum programs/*
+      # To try them on a computer with a graphics card. Not a release.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: two-programs
+          path: programs
+          retention-days: 7
       - name: Use both like a person would, and measure them
-        shell: pwsh
-        run: experiments/blood/window/compare.ps1
+        shell: powershell # 5.1, which every Windows has
+        run: programs\compare.ps1 -Programs programs -Yes
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

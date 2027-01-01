@@ -946,12 +946,14 @@ impl Model {
         self.chats.iter().any(|c| c.doomed)
     }
 
-    /// No chat runs, and nothing that was asked for is under way.
+    /// No chat runs or is about to, and nothing that was asked for is under way.
     pub fn at_rest(&self) -> bool {
         self.connected
             && self.waiting.is_empty()
             && self.out.is_empty()
-            && !self.chats.iter().any(|c| c.thread.is_some() || c.starting || c.doomed)
+            && !self.chats.iter().any(|c| {
+                c.thread.is_some() || c.starting || c.doomed || c.look.is_some() || c.first.is_some()
+            })
     }
 
     /// The person wrote something that Claude does not have yet: a message, its files, or a note.

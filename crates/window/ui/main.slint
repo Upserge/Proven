@@ -447,6 +447,8 @@ export component Main inherits Window {
                     Rectangle { height: 4px; }
                     LinePress { text: "New chat"; draws: Drawn.plus; hint: "Ctrl+N"; on: now.choosing && !now.project && !covered; clicked => { begin(false); } }
                     LinePress { text: "New project"; draws: Drawn.project; on: now.choosing && now.project && !covered; clicked => { begin(true); } }
+                    // Up here, so that "Stop everything" at the bottom never moves because of it.
+                    if update-ready: LinePress { draws: Drawn.again; alert: true; text: "Restart to update"; clicked => { root.restart(); } }
                     ListView {
                         vertical-stretch: 1;
                         for c[i] in chats: Rectangle {
@@ -562,8 +564,6 @@ export component Main inherits Window {
                         clicked => { renamed = ""; page = ""; root.open-waiting-notes(); }
                     }
                     if !stopped && active: LinePress { text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
-                    // Below the one that comes and goes with the chats, so that no press meant for this one ends them.
-                    if update-ready: LinePress { draws: Drawn.again; alert: true; text: "Restart to update"; clicked => { root.restart(); } }
                     LinePress { text: "Search"; draws: Drawn.search; hint: "Ctrl+K"; clicked => { open-search(); } }
                     LinePress { text: "Settings"; draws: Drawn.settings; on: setting; clicked => { if (setting) { close-page(); } else { open-page("settings"); } } }
                 }

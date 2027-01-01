@@ -282,8 +282,6 @@ thread_local! {
     static AGAIN: Cell<bool> = const { Cell::new(false) };
     /// When a restart was held up by a question, or first offered.
     static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
-    /// When the restart was first offered, which moves what is above it.
-    static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 fn windows() -> Vec<Rc<App>> {
@@ -384,7 +382,6 @@ fn set_stage(stage: Stage) {
     if stage.ready() && !before.ready() {
         // The restart takes the place of something else, which a press may still be meant for.
         ASKED.set(Some(Instant::now()));
-        MOVED.set(Some(Instant::now()));
     }
     windows().iter().for_each(|a| a.refresh());
 }
@@ -589,13 +586,7 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     });
     w.on_new_project(on(app, |m| m.new_project(Instant::now())));
     act.on_interrupt(on(app, Model::interrupt));
-    let stop = on(app, Model::stop_everything);
-    w.on_stop_everything(move || {
-        // When the restart is first offered, this moves to where something else was.
-        if !MOVED.get().is_some_and(|t| t.elapsed() < SETTLE) {
-            stop();
-        }
-    });
+    w.on_stop_everything(on(app, Model::stop_everything));
     w.on_resume(on(app, |m| m.resume(Instant::now())));
     w.on_uncovered(on(app, |m| m.uncovered(Instant::now())));
     act.on_trust(on(app, |m| m.trust(Instant::now())));
@@ -2052,13 +2043,10 @@ impl App {
         // The last chat from before an update has ended, so the new background process can take over. If
         // the answer is no, the next news asks again.
         // After one more update this window could not start the next one, so then it stays until the restart.
+        // Another window may be about to start a chat.
+        let rest = || self.model.borrow().at_rest() && windows().iter().all(|a| a.model.borrow().at_rest());
         let may = || !update_loop::programs().is_some_and(|p| update_loop::replaced(&p));
-        if self.old.get()
-            && !refused
-            && self.leaving.get().is_none()
-            && self.model.borrow().at_rest()
-            && may()
-        {
+        if self.old.get() && !refused && self.leaving.get().is_none() && rest() && may() {
             let asked = self.sender.borrow().as_ref().and_then(|s| s.send(Request::Quit {}).ok());
             self.leaving.set(asked);
         }

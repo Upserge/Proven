@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Downloads the exact proof tools this project uses into $1 (default: ~/.cache/proven-tools).
+# Downloads the exact proof tools this project uses into $1 (default: $PROVEN_TOOLS, or
+# ~/.cache/proven-tools). `tools.sh --ready` downloads nothing and only tells whether they are there.
 # Linux x86-64 only. Needs about 8 GB of disk.
 set -euo pipefail
-T=${1:-$HOME/.cache/proven-tools}
-mkdir -p "$T"
+ONLY_ASK=
+if [ "${1:-}" = --ready ]; then ONLY_ASK=1; shift; fi
+T=${1:-${PROVEN_TOOLS:-$HOME/.cache/proven-tools}}
 AENEAS=nightly-2026.12.26-b8ec57b
 LEAN=4.38.0-rc2
 SUM_AENEAS=7e66d524375d1f2e6fa2a577891bd81bbdb009dae04f8397f44aa30267858655
@@ -11,6 +13,8 @@ SUM_LEAN=b812fbdacc61221f732a61f451e5a67a334e271a634272d4fca2f537a2e4f84a
 SUM_LIB=d960a565caa96bb4d0eb3e77a07206b41a2439d17f180ae841028acd8b00b328
 READY=$T/ready-$AENEAS-$LEAN
 if [ -f "$READY" ]; then echo "Proof tools are ready in $T"; exit 0; fi
+if [ -n "$ONLY_ASK" ]; then echo "These proof tools are not in $T"; exit 1; fi
+mkdir -p "$T"
 command -v zstd >/dev/null || { echo "This needs zstd. On Ubuntu: sudo apt-get install zstd"; exit 1; }
 
 D=$(mktemp -d "$T.XXXXXX") # next to $T, so big files never land on a small temporary disk

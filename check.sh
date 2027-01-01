@@ -34,11 +34,10 @@ base=$(git merge-base FETCH_HEAD HEAD) || base=FETCH_HEAD
 needs=(crates/core proofs Cargo.toml Cargo.lock)
 if git diff --quiet "$base" -- "${needs[@]}" && [ -z "$(git ls-files -o --exclude-standard "${needs[@]}")" ]; then
   echo "Passed. The proofs were not run, because nothing they depend on changed."
-elif ! compgen -G "${PROVEN_TOOLS:-$HOME/.cache/proven-tools}/ready-*" >/dev/null; then
+elif ! proofs/tools.sh --ready; then
   echo "Passed, but the proofs were NOT run, because their tools are not on this computer. GitHub will"
   echo "run them. On Linux on x86-64, proofs/tools.sh gets the tools. It needs cache.mathlib.org."
 else
-  proofs/tools.sh
   proofs/check.sh
   python3 proofs/mutants.py
   echo "Passed, with the proofs."

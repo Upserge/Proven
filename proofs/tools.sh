@@ -11,6 +11,7 @@ SUM_LEAN=b812fbdacc61221f732a61f451e5a67a334e271a634272d4fca2f537a2e4f84a
 SUM_LIB=d960a565caa96bb4d0eb3e77a07206b41a2439d17f180ae841028acd8b00b328
 READY=$T/ready-$AENEAS-$LEAN
 if [ -f "$READY" ]; then echo "Proof tools are ready in $T"; exit 0; fi
+command -v zstd >/dev/null || { echo "This needs zstd. On Ubuntu: sudo apt-get install zstd"; exit 1; }
 
 D=$(mktemp -d "$T.XXXXXX") # next to $T, so big files never land on a small temporary disk
 trap 'rm -rf -- "$D"' EXIT

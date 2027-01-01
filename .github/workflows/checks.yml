@@ -164,6 +164,7 @@ jobs:
     needs: windows-program
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency: release # one after the other, so that the newest stays the newest
     permissions:
       actions: read
       contents: write
@@ -172,7 +173,12 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - run: gh run download "$GITHUB_RUN_ID" --name proven-setup
-      - name: Publish, unless this version is out already
+      - name: Publish, unless this version or a newer one is out already
         run: |
           version=$(jq -er .version update.json)
+          newest=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' | sed 's/^v//' | sort -V | tail -1)
+          if [ -n "$newest" ] && [ "$(printf '%s\n' "$newest" "$version" | sort -V | tail -1)" = "$newest" ]; then
+            echo "::error::Version $newest is out already. Raise the version in Cargo.toml."
+            exit 1
+          fi
           gh release create "v$version" --target "$GITHUB_SHA" --title "Proven $version" --generate-notes --latest Proven-Setup.exe update.json

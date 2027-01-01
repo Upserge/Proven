@@ -70,6 +70,7 @@ impl Fake {
             r.is_err() && self.ran.get() > 0,
             "only an installer that was cut off is needed again"
         );
+        assert!(!self.root.join("own/download").exists());
         r
     }
 }
@@ -153,6 +154,17 @@ fn nothing_is_installed_once_the_person_says_no() {
     let r = update(&f, "https://here/", &f.programs(), &f.root.join("own"), &|_| {}, &|| false);
     assert_eq!((r, f.ran.get()), (Ok(Outcome::Refused), 0));
     assert!(!f.root.join("own/Proven-Setup.exe").exists());
+}
+
+#[test]
+fn a_failed_download_leaves_the_installer_that_was_cut_off() {
+    let f = Fake::new("1.10.0");
+    std::fs::create_dir_all(f.root.join("own")).unwrap();
+    std::fs::write(f.root.join("own/Proven-Setup.exe"), SETUP).unwrap();
+    *f.setup.borrow_mut() = b"AN INSTALLER".into();
+    let r = update(&f, "https://here/", &f.programs(), &f.root.join("own"), &|_| {}, &|| true);
+    assert!(r.is_err());
+    assert_eq!(std::fs::read(f.root.join("own/Proven-Setup.exe")).unwrap(), SETUP);
 }
 
 #[test]

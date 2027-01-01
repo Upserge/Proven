@@ -60,8 +60,8 @@ Type: files; Name: "{app}\*.old"
 
 [Code]
 var
-  { This one asked to run again at the next sign-in, and what it began could not be undone. }
-  Asked, Broken: Boolean;
+  { This one asked to run again at the next sign-in, what it began could not be undone, and there was no Proven. }
+  Asked, Broken, First: Boolean;
 
 { A virus scanner can hold a new file for a moment. }
 function Rename(const Name, Other: String): Boolean;
@@ -155,9 +155,12 @@ const
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
+  begin
+    First := not FileExists(ExpandConstant('{app}\installed-version.txt'));
     { If this is cut off, by a power failure for example, it runs again when the person signs in next. Between two
       renames the app may have no program that could repair it. }
     Asked := RegWriteStringValue(HKCU, AtSignIn, 'ProvenSetup', '"' + ExpandConstant('{srcexe}') + '" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART');
+  end;
   if CurStep = ssPostInstall then
     if not SwapBoth() then
       SuppressibleMsgBox('The programs in ' + ExpandConstant('{app}') + ' could not be put in place. An earlier version stays as it was. Open the installer again.',
@@ -166,8 +169,11 @@ end;
 
 procedure DeinitializeSetup();
 begin
-  if Asked and not Broken then
-    RegDeleteValue(HKCU, AtSignIn, 'ProvenSetup');
+  if Asked then
+    { Someone who stopped the first installation does not want it. An installed copy has to be whole again. }
+    if First or (not Broken and FileExists(ExpandConstant('{app}\proven-window.exe'))
+      and FileExists(ExpandConstant('{app}\proven-engine.exe'))) then
+      RegDeleteValue(HKCU, AtSignIn, 'ProvenSetup');
 end;
 
 function InitializeUninstall(): Boolean;

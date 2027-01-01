@@ -119,6 +119,7 @@ pub fn update(
     found(version);
 
     let setup = own.join(SETUP);
+    let ran = std::cell::Cell::new(false);
     let result = (|| {
         let mut file = match File::create(&setup) {
             // The installer still runs for a window that has closed meanwhile.
@@ -132,6 +133,7 @@ pub fn update(
         if !same(&checked, &news).map_err(text)? {
             return Err("The download is damaged or not the one that was announced.".into());
         }
+        ran.set(true);
         system.run(&setup, programs)?;
         drop(checked);
         if installed(programs) == Some(version) {
@@ -140,8 +142,11 @@ pub fn update(
             Err("The installer ended without installing it.".into())
         }
     })();
-    // The next download replaces it if this fails.
-    let _ = std::fs::remove_file(&setup);
+    // One that was cut off runs again when the person signs in, so it stays until the next download.
+    if result.is_ok() || !ran.get() {
+        // The next download replaces it if this fails.
+        let _ = std::fs::remove_file(&setup);
+    }
     result
 }
 

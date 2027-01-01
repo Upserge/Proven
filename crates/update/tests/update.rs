@@ -64,7 +64,12 @@ impl Fake {
     }
     fn update(&self) -> Result<Outcome, String> {
         let r = update(self, "https://here/", &self.programs(), &self.root.join("own"), &|_| {});
-        assert!(!self.root.join("own/Proven-Setup.exe").exists(), "the download is not kept");
+        let kept = self.root.join("own/Proven-Setup.exe").exists();
+        assert_eq!(
+            kept,
+            r.is_err() && self.ran.get() > 0,
+            "only an installer that was cut off is needed again"
+        );
         r
     }
 }

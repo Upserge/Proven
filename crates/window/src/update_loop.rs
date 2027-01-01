@@ -72,9 +72,12 @@ pub fn begin(tell: impl Fn(Stage) + Send + 'static) -> Option<std::sync::mpsc::S
                     (_, Err(why)) => Stage::Failed(why),
                 });
                 now = false;
-            } else if !replaced(&programs) {
+            } else {
                 // The person turned it off, maybe while this waited for another window.
-                tell(Stage::Quiet);
+                tell(match proven_update::installed(&programs) {
+                    Some(v) if replaced(&programs) => Stage::Ready(v.to_string()),
+                    _ => Stage::Quiet,
+                });
             }
         }
     };

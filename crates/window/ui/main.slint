@@ -561,8 +561,9 @@ export component Main inherits Window {
                         text: all-notes-waiting == 1 ? "1 note to approve" : all-notes-waiting + " notes to approve";
                         clicked => { renamed = ""; page = ""; root.open-waiting-notes(); }
                     }
-                    if update-ready: LinePress { draws: Drawn.again; alert: true; text: "Restart to update"; clicked => { root.restart(); } }
                     if !stopped && active: LinePress { text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
+                    // Below the one that comes and goes with the chats, so that no press meant for this one ends them.
+                    if update-ready: LinePress { draws: Drawn.again; alert: true; text: "Restart to update"; clicked => { root.restart(); } }
                     LinePress { text: "Search"; draws: Drawn.search; hint: "Ctrl+K"; clicked => { open-search(); } }
                     LinePress { text: "Settings"; draws: Drawn.settings; on: setting; clicked => { if (setting) { close-page(); } else { open-page("settings"); } } }
                 }

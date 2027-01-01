@@ -282,6 +282,8 @@ thread_local! {
     static AGAIN: Cell<bool> = const { Cell::new(false) };
     /// When a restart was held up by a question, or first offered.
     static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// When the restart was first offered, which moves what is above it.
+    static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 fn windows() -> Vec<Rc<App>> {
@@ -382,6 +384,7 @@ fn set_stage(stage: Stage) {
     if stage.ready() && !before.ready() {
         // The restart takes the place of something else, which a press may still be meant for.
         ASKED.set(Some(Instant::now()));
+        MOVED.set(Some(Instant::now()));
     }
     windows().iter().for_each(|a| a.refresh());
 }
@@ -495,7 +498,7 @@ fn connect() -> Result<(Sender, proven_link::Receiver), (String, bool)> {
     }
     open(&home, &engine).map_err(|e| match e {
         OpenError::OtherVersion(why) if why == UNHEARD => {
-            ("A chat from before the update has a reply that its main chat has not got yet. End the chats to go on without that reply.".into(), true)
+            ("A chat from before the update has a reply that its main chat has not got yet. Others may still be running. End them all to go on without that reply.".into(), true)
         }
         OpenError::OtherVersion(_) => {
             ("Chats from before the update are still running. End them to go on. They stay saved.".into(), true)
@@ -586,7 +589,13 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
     });
     w.on_new_project(on(app, |m| m.new_project(Instant::now())));
     act.on_interrupt(on(app, Model::interrupt));
-    w.on_stop_everything(on(app, Model::stop_everything));
+    let stop = on(app, Model::stop_everything);
+    w.on_stop_everything(move || {
+        // When the restart is first offered, this moves to where something else was.
+        if !MOVED.get().is_some_and(|t| t.elapsed() < SETTLE) {
+            stop();
+        }
+    });
     w.on_resume(on(app, |m| m.resume(Instant::now())));
     w.on_uncovered(on(app, |m| m.uncovered(Instant::now())));
     act.on_trust(on(app, |m| m.trust(Instant::now())));

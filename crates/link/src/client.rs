@@ -147,8 +147,19 @@ pub fn join(home: &Path, program: &Path) -> io::Result<(Sender, Receiver)> {
 }
 
 /// Ends the background process that runs `program`, whatever its version, with every chat that runs in it.
-/// Waits until it is gone. Fine if there is none.
+/// Waits until it is gone, but not forever. Fine if there is none.
 pub fn make_way(home: &Path, program: &Path) -> io::Result<()> {
+    let (home, program) = (home.to_owned(), program.to_owned());
+    let (done, wait) = std::sync::mpsc::channel();
+    // One that is stuck may never answer. Then this thread is left behind.
+    std::thread::Builder::new().name("make-way".into()).spawn(move || {
+        let _ = done.send(ask_to_make_way(&home, &program));
+    })?;
+    wait.recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|_| Err(io::Error::other("the background process does not answer")))
+}
+
+fn ask_to_make_way(home: &Path, program: &Path) -> io::Result<()> {
     let (sender, mut receiver, _) = match connect(home) {
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
             return Ok(())

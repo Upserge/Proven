@@ -82,7 +82,9 @@ function Find($text) {
     foreach ($e in Everything) { if ($e.Current.Name -like $text -and $e.Current.IsEnabled) { return $e } }
     Start-Sleep -Milliseconds 250
   }
-  Shot 'missing'; throw "Not found: $text"
+  Shot 'missing'
+  Everything | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName) | $($_.Current.IsEnabled) | $($_.Current.Name)" } | Out-Host
+  throw "Not found: $text"
 }
 function Click($text) {
   $b = (Find $text).Current.BoundingRectangle

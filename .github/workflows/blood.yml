@@ -16,12 +16,20 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh run download 53209190849 -n two-programs -D programs
       - shell: powershell
-        run: experiments\blood\window\compare.ps1 -Programs programs -Yes
-      - if: failure()
+        run: |
+          Copy-Item experiments\blood\window\compare.ps1 programs -Force
+          Get-FileHash programs\* | ForEach-Object { "$($_.Hash) $(Split-Path $_.Path -Leaf)" }
+          programs\compare.ps1 -Programs programs -Yes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: two-programs
+          path: programs
+          retention-days: 7
+      - if: always()
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Drawing
-          foreach ($f in Get-ChildItem shots/missing.png) {
+          foreach ($f in Get-ChildItem shots/*.png) {
             [System.Drawing.Image]::FromFile($f).Save("$PWD/shots/t.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
             "PIC $($f.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD/shots/t.jpg")))"
           }

@@ -141,11 +141,13 @@ try {
       $w = $both[$which]
       if ($round -eq 1) { Begin $w | Out-Null; Start-Sleep 1; End } # The first start reads from the disk.
       foreach ($i in 1..4) { Note $which 'window shows after, ms' (Begin $w); Start-Sleep -Milliseconds 300; End }
+      Remove-Item -Recurse -Force "$here\home" -ErrorAction SilentlyContinue # No chats from before.
       Begin $w | Out-Null; Front; Start-Sleep 3
       Note $which 'memory when new, MB' (Memory)
       Note $which 'processor when idle, % of a core' (Cpu 4)
       if ($which -eq 'proven') { Click 'Folder: *'; Click 'Folder path'; Keys "$project{ENTER}" }
       Click $w.box; Keys 'Why does export fail?{ENTER}'
+      if ($which -eq 'proven') { Click 'Trust and start' }
       Find 'Allow once' | Out-Null; Start-Sleep 1
       if ($round -eq 1) {
         Shot "$which-card"

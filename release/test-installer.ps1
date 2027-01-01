@@ -56,8 +56,12 @@ try {
   if ($p.HasExited -or -not (Get-Process -Id $engine -ErrorAction Ignore)) { throw 'The update ended something' }
   if ((Get-ItemProperty $entry).DisplayVersion -ne $version) { throw 'Windows does not list the new version' }
   if (-not (Same "$folder\proven-window.exe" "$Programs\proven-window.exe")) { throw 'The window was not replaced' }
-  Click 'Restart to update'
-  if (-not $p.WaitForExit(15000)) { throw 'The earlier window is still open' }
+  # The window ignores a press in the first moment after it offers this, because it may be meant for something else.
+  Start-Sleep 1; Click 'Restart to update'
+  if (-not $p.WaitForExit(15000)) {
+    Shot '41-still-open'; Everything | ForEach-Object { $_.Current.Name } | Out-Host
+    throw 'The earlier window is still open'
+  }
   foreach ($i in 1..60) { $new = Running 'proven-window'; if ($new.Count -eq 1 -and $new[0].MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 250 }
   if ($new.Count -ne 1) { throw 'The new window did not open' }
   $p = $new[0]; $h = $p.MainWindowHandle

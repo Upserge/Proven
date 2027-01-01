@@ -2020,7 +2020,9 @@ impl App {
         self.post();
         // The last chat from before an update has ended, so the new background process can take over. If a
         // chat started meanwhile, the answer is no, and the next state asks again.
-        if self.old.get() && !self.leaving.get() && self.model.borrow().at_rest() {
+        // After one more update this window could not start the next one, so then it stays until the restart.
+        let may = || !update_loop::programs().is_some_and(|p| update_loop::replaced(&p));
+        if self.old.get() && !self.leaving.get() && self.model.borrow().at_rest() && may() {
             let asked = self.sender.borrow().as_ref().is_some_and(|s| s.send(Request::Quit {}).is_ok());
             self.leaving.set(asked);
         }

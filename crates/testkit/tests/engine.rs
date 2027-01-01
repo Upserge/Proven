@@ -416,6 +416,35 @@ fn threads_survive_a_killed_window() {
 }
 
 #[test]
+fn it_makes_way_for_another_version_with_its_chats() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let t = w.start(&p);
+    let pid = child(&mut w, t);
+    // A window of another version, as after an update. The first answer to quitting is no.
+    let conn = proven_link::Conn::connect(&p.home).unwrap();
+    let mut lines = proven_link::Lines::new(conn.clone(), 1 << 20);
+    (&conn).write_all(b"{\"version\":0}\n{\"id\":1,\"request\":{\"quit\":{}}}\n").unwrap();
+    assert!(String::from_utf8_lossy(lines.read().unwrap().unwrap()).contains("welcome"));
+    assert!(String::from_utf8_lossy(lines.read().unwrap().unwrap()).contains("Err"));
+    // A program from another folder does not get it to leave.
+    let elsewhere = p.root.join("elsewhere").join("proven-engine");
+    assert!(proven_link::make_way(&p.home, &elsewhere).is_err());
+    w.say(t, "still here");
+    assert_eq!(w.text(t), "echo still here");
+    proven_link::make_way(&p.home, Path::new(ENGINE)).unwrap();
+    assert!(e.0.wait().unwrap().success());
+    goes(pid, "what claude started");
+    // Fine when there is none. And it does not count as stopped by the person.
+    proven_link::make_way(&p.home, Path::new(ENGINE)).unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    assert!(!w.state().stopped);
+    w.start(&p);
+}
+
+#[test]
 fn nothing_is_left_running_when_the_background_process_is_killed() {
     let p = Place::new();
     let mut e = p.engine();
@@ -1750,4 +1779,23 @@ fn a_main_chat_hears_later_what_it_missed_but_not_what_the_person_stopped() {
     let (from, all) = passed(&mut w, again);
     assert_eq!(from, chat);
     assert!(all.starts_with("echo older\n") && all.ends_with("\necho newer"), "{all}");
+}
+
+#[test]
+fn a_reply_that_waits_keeps_the_background_process_until_its_main_chat_is_deleted() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let main = w.main_chat(&folder, Mode::Ask);
+    let (a, _) = w.begin(main, "hi");
+    passed(&mut w, main);
+    passed(&mut w, a);
+    w.close(main);
+    w.turn(a, "later");
+    assert_eq!(w.ask(Request::Quit {}), Err(proven_link::UNHEARD.into()), "said before that it runs");
+    w.close(a);
+    assert_eq!(w.ask(Request::Quit {}), Err(proven_link::UNHEARD.into()));
+    w.ask(Request::DeleteChat { chat: 1 }).unwrap();
+    w.ask(Request::Quit {}).unwrap();
 }

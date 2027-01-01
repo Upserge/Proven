@@ -14,7 +14,7 @@ use proven_harness::text;
 use proven_history::{ChatId, Reopen};
 use proven_link::{
     Card, Effort, Event, Found, Limit, Look, Message, Mode, Reading, Reply, Request, Span, State, Status,
-    Team,
+    Team, RUNNING, UNHEARD,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
@@ -69,11 +69,15 @@ pub struct All {
     history: Keeper,
     /// By the number of the chat that has something to say to its main chat.
     pub reports: BTreeMap<u64, Report>,
+    /// How many are on their way to a main chat. They come back if it has just ended.
+    pub passing: usize,
     limits: BTreeMap<Span, Limit>,
     pub log: Log,
     /// Goes up when something changed that no event tells.
     pub version: u64,
     pub windows: usize,
+    /// Requests under way that wait for a disk.
+    pub slow: usize,
     pub quitting: bool,
 }
 
@@ -379,9 +383,11 @@ impl Engine {
             retell: HashSet::new(),
             history: history.clone(),
             reports: BTreeMap::new(),
+            passing: 0,
             log: Log::new(LOG),
             version: 0,
             windows: 0,
+            slow: 0,
             quitting: false,
         };
         let (all, changed) = (Mutex::new(all), Condvar::new());
@@ -607,13 +613,30 @@ impl Engine {
             }
             Request::RemoveNote { folder, note, status } => self.notes.remove(folder, note, status).and(done),
             Request::Quit {} => {
+                self.drop_lost_reports();
                 let mut all = self.lock();
-                if all.threads.is_empty() {
+                // First, because more is lost with them.
+                if !all.reports.is_empty() || all.passing > 0 {
+                    Err(UNHEARD.into())
+                } else if !all.threads.is_empty() {
+                    Err(RUNNING.into())
+                } else if all.slow > 0 {
+                    Err("Still busy with earlier requests.".into())
+                } else {
                     all.quitting = true;
                     done
-                } else {
-                    Err("Threads are still running.".into())
                 }
+            }
+            Request::MakeWay {} => {
+                // Unlike after "Stop everything", chats can start again as soon as a new one runs.
+                let mut all = self.lock();
+                all.quitting = true;
+                all.reports.clear();
+                for t in all.threads.values_mut() {
+                    t.quiet = true;
+                    t.end();
+                }
+                done
             }
             Request::Bye {} => done,
         };
@@ -794,6 +817,19 @@ impl Engine {
         let (first, runs) = threads.map_or((None, 0), |(first, runs)| (Some(first), runs));
         let (team, title) = (shown_team(saved.team), saved.title);
         Ok(From { chat: Some(chat), resume, tell, first, runs, others, team, title, ..From::default() })
+    }
+
+    /// Forgets what waits for a main chat that was deleted, because nobody can get it any more.
+    fn drop_lost_reports(&self) {
+        let mut mains: Vec<u64> = self.lock().reports.values().map(Report::main).collect();
+        mains.sort_unstable();
+        mains.dedup();
+        for main in mains {
+            // If that cannot be found out, it stays.
+            if self.history.ask(move |h| h.has(ChatId(main))) == Ok(false) {
+                self.lock().reports.retain(|_, r| r.main() != main);
+            }
+        }
     }
 
     fn delete(&self, chat: u64) -> Answer {

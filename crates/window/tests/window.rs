@@ -1817,6 +1817,7 @@ fn choices_about_the_window_are_kept() {
         show_archived: true,
         view: View::Answers,
         quiet: true,
+        manual_updates: true,
     };
     Prefs::change(&home, |k| *k = p.clone()).unwrap();
     assert_eq!(load(), p);
@@ -1824,6 +1825,7 @@ fn choices_about_the_window_are_kept() {
     let both = Prefs::change(&home, |k| k.pin(2, true)).unwrap();
     assert_eq!((both.pins.as_slice(), both.theme), ([4, 2].as_slice(), Theme::Slate));
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1, "nothing else is left there");
+    assert!(!Prefs::may_update(&home));
     // A file from another version, or a broken one, is no reason not to open.
     std::fs::write(home.join("window.json"), r#"{"pins":[1],"new":3}"#).unwrap();
     assert_eq!(load().pins, [1]);
@@ -2629,4 +2631,17 @@ fn a_closed_window_waits_until_the_message_is_sent() {
     t.answer(id, Ok(Reply::Look(look(false))));
     assert!(!t.m.closing());
     assert_eq!(t.m.chat().unwrap().draft, "again");
+}
+
+#[test]
+fn what_was_written_and_not_sent_is_noticed_before_a_restart() {
+    let mut m = Model::default();
+    m.new_chat(Instant::now());
+    assert!(!m.has_unsent());
+    m.draft("half a message");
+    assert!(m.has_unsent());
+    m.draft("");
+    assert!(!m.has_unsent());
+    let id = m.selected.unwrap();
+    assert!(m.attach(id, vec!["/a/file.txt".into()]) && m.has_unsent());
 }

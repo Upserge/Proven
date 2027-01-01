@@ -10,6 +10,7 @@ members = [
     "crates/memory",
     "crates/terminal",
     "crates/testkit",
+    "crates/update",
     "crates/window",
 ]
 

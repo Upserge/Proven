@@ -946,6 +946,23 @@ impl Model {
         self.chats.iter().any(|c| c.doomed)
     }
 
+    /// No chat runs or is about to, and nothing that was asked for is under way.
+    pub fn at_rest(&self) -> bool {
+        self.connected
+            && self.waiting.is_empty()
+            && self.out.is_empty()
+            && !self.chats.iter().any(|c| {
+                c.thread.is_some() || c.starting || c.doomed || c.look.is_some() || c.first.is_some()
+            })
+    }
+
+    /// The person wrote something that Claude does not have yet: a message, its files, or a note.
+    pub fn has_unsent(&self) -> bool {
+        let written = |c: &Chat| !(c.draft.is_empty() && c.files.is_empty() && c.first.is_none());
+        let mut asked = self.waiting.values().chain(self.out.iter().map(|(_, w)| w));
+        self.chats.iter().any(written) || self.notes.unsaved() || asked.any(|w| matches!(w, Why::Say(..)))
+    }
+
     /// The window is closing, so nothing new begins.
     pub fn start_nothing(&mut self) {
         self.out.retain(|(_, why)| !matches!(why, Why::Start(_)));

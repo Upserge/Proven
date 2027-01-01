@@ -1,7 +1,7 @@
 //! Windows: letting them in, answering them, and sending each one what it has not seen.
 use crate::engine::Engine;
 use crate::files::{private_file, private_folder};
-use proven_link::{Ask, Conn, Hello, Lines, Listener, Message, Reply, Request, VERSION};
+use proven_link::{Ask, Conn, Hello, Lines, Listener, Message, Reply, Request, APP, VERSION};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::fs::{OpenOptions, TryLockError};
@@ -17,6 +17,9 @@ const MOST: u64 = 64 << 20;
 const BATCH: usize = 1 << 20;
 /// A window with this many answers waiting is not reading them.
 const ANSWERS: usize = 1000;
+
+/// How long the chats that were told to end have for it. Leaving ends them in any case.
+const ENDING: Duration = Duration::from_secs(10);
 
 /// Requests from one window that may be waiting for a disk at the same time.
 const SLOW: usize = 8;
@@ -58,6 +61,11 @@ pub fn serve(home: &Path, idle: Duration, windows: Option<PathBuf>) -> io::Resul
     let mut all = engine.lock();
     loop {
         if all.quitting {
+            // What the chats said last is still written down.
+            let until = Instant::now() + ENDING;
+            while (!all.threads.is_empty() || all.slow > 0) && Instant::now() < until {
+                all = engine.wait_for(all, Duration::from_millis(50));
+            }
             // Let the answer reach the window.
             drop(all);
             engine.save_all();
@@ -116,13 +124,13 @@ impl Window {
         let mut lines = Lines::new(self.conn.clone(), MOST);
         let Some(hello) = lines.read()? else { return Ok(()) };
         let hello: Hello = serde_json::from_slice(hello)?;
-        self.send(&json(&Message::Welcome { version: VERSION })?)?;
+        self.send(&json(&Message::Welcome { version: VERSION, app: APP.into() })?)?;
         if hello.version != VERSION {
             // All a window of another version can do is ask this process to make way for its own.
             let Some(line) = lines.read()? else { return Ok(()) };
             let ask: Ask = serde_json::from_slice(line)?;
             let result = match ask.request {
-                Request::Quit {} => self.engine.request(Request::Quit {}),
+                r @ (Request::Quit {} | Request::MakeWay {}) => self.engine.request(r),
                 _ => Err("This window is from another version of the app.".into()),
             };
             self.send(&json(&Message::Answer { id: ask.id, result })?)?;
@@ -151,17 +159,27 @@ impl Window {
             let (id, result) = match serde_json::from_slice::<Ask>(line) {
                 Ok(Ask { request: Request::Bye {}, .. }) => return Ok(()),
                 Ok(ask) if slow(&ask.request) => {
+                    let mut all = self.engine.lock();
+                    if all.quitting {
+                        drop(all);
+                        self.answer(ask.id, Err("The background process is ending. Try again.".into()))?;
+                        continue;
+                    }
                     if self.slow.fetch_add(1, Ordering::Relaxed) < SLOW {
-                        let me = Arc::clone(self);
+                        all.slow += 1;
+                        drop(all);
+                        let counted = Slow(Arc::clone(self));
                         std::thread::Builder::new().name("slow-request".into()).spawn(move || {
+                            let me = Arc::clone(&counted.0);
                             let result = me.engine.request(ask.request);
-                            me.slow.fetch_sub(1, Ordering::Relaxed);
+                            drop(counted);
                             if me.answer(ask.id, result).is_err() {
                                 me.conn.hang_up();
                             }
                         })?;
                         continue;
                     }
+                    drop(all);
                     self.slow.fetch_sub(1, Ordering::Relaxed);
                     (ask.id, Err("Still busy with earlier requests. Try again.".into()))
                 }
@@ -228,6 +246,16 @@ impl Window {
     }
 }
 
+/// Counts one slow request, until it is dropped in whatever way.
+struct Slow(Arc<Window>);
+
+impl Drop for Slow {
+    fn drop(&mut self) {
+        self.0.slow.fetch_sub(1, Ordering::Relaxed);
+        self.0.engine.lock().slow -= 1;
+    }
+}
+
 /// Requests that can wait for a disk. The others must never wait behind these.
 fn slow(r: &Request) -> bool {
     match r {
@@ -256,6 +284,7 @@ fn slow(r: &Request) -> bool {
         | Request::StopEverything {}
         | Request::Resume {}
         | Request::Quit {}
+        | Request::MakeWay {}
         | Request::Bye {} => false,
     }
 }

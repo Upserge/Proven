@@ -4,6 +4,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Offer this version to everyone, once every check has passed
+        type: boolean
+        default: false
   schedule:
     - cron: "17 9 * * *" # daily, because new claude versions arrive most days
 
@@ -11,7 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # One that publishes has its own, because a newer run takes the place of one that waits.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.publish && github.run_id || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -85,13 +91,27 @@ jobs:
     if: github.event_name != 'schedule'
     needs: [test, claude, proofs]
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     env:
       RUSTFLAGS: -C target-feature=+crt-static # runs without installing anything from Microsoft
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      # Only for the test of the updates. It looks for them on this computer, so it must never be offered.
+      - name: Build a window to update from
+        env:
+          PROVEN_UPDATES_FROM: http://127.0.0.1:8124/
+          PROVEN_VERSION: 0.0.1
+        run: |
+          cargo build --locked --release --workspace --bins --examples
+          mkdir "$RUNNER_TEMP/before"
+          mv target/release/proven-window.exe target/release/proven-engine.exe "$RUNNER_TEMP/before"
       - run: cargo build --locked --release --workspace --bins --examples
+      - name: Updates come from this repository only
+        run: |
+          grep -q 127.0.0.1:8124 "$RUNNER_TEMP/before/proven-window.exe"
+          ! grep -q 127.0.0.1:8124 target/release/proven-window.exe || exit 1
+          grep -q https://github.com/Upserge/Proven/releases/latest/download/ target/release/proven-window.exe
       - name: Try the finished program
         run: |
           mkdir "$RUNNER_TEMP/project"
@@ -105,7 +125,15 @@ jobs:
         shell: pwsh
         run: crates/window/tests/use.ps1
       - name: Add the licences
-        run: python3 release/licences.py target/release
+        run: |
+          python3 release/licences.py target/release
+          cp target/release/{LICENSE.txt,THIRD-PARTY-LICENCES.txt,RUST-LICENCES.html} "$RUNNER_TEMP/before"
+      - name: Install, update and uninstall like a person would
+        shell: pwsh
+        run: release/test-installer.ps1 -Before "$env:RUNNER_TEMP/before"
+      - name: Build the installer
+        shell: pwsh
+        run: release/installer.ps1
       # Only reviewed code on main is offered for download.
       - if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -120,3 +148,37 @@ jobs:
             target/release/RUST-LICENCES.html
           if-no-files-found: error
           retention-days: 30
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: proven-setup
+          path: |
+            target/installer/Proven-Setup.exe
+            target/installer/update.json
+          if-no-files-found: error
+          retention-days: 30
+
+  # Only when a person asks for it. Installed copies update themselves to what this publishes.
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: windows-program
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: release # one after the other, so that the newest stays the newest
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh run download "$GITHUB_RUN_ID" --name proven-setup
+      - name: Publish, unless this version or a newer one is out already
+        run: |
+          version=$(jq -er .version update.json)
+          newest=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name' | sed 's/^v//' | sort -V | tail -1)
+          if [ -n "$newest" ] && [ "$(printf '%s\n' "$newest" "$version" | sort -V | tail -1)" = "$newest" ]; then
+            echo "::error::Version $newest is out already. Raise the version in Cargo.toml."
+            exit 1
+          fi
+          gh release create "v$version" --target "$GITHUB_SHA" --title "Proven $version" --generate-notes --latest Proven-Setup.exe update.json

@@ -31,6 +31,7 @@ export struct Entry {
 }
 
 export component Main inherits Window {
+    icon: @image-url("icon.png");
     title: solo && window-title != "" ? window-title : "Proven";
     preferred-width: solo ? 760px : 1100px;
     preferred-height: 760px;
@@ -72,6 +73,20 @@ export component Main inherits Window {
     // Some chat runs, so there is something to stop.
     in property <bool> active;
     in property <string> problem;
+    // There is no connection, because chats still run in the background process from before an update.
+    in property <string> older;
+    in property <bool> ending;
+    callback end-older();
+    // This copy was installed, so it can be updated.
+    in property <bool> updates;
+    in property <string> version;
+    in property <string> update-says;
+    in property <bool> update-busy;
+    in property <bool> update-ready;
+    in property <bool> manual-updates;
+    callback look-for-updates();
+    callback set-manual-updates(bool);
+    callback restart();
     in property <string> link;
 
     // The panel on the right, about the chat that was used last: "files", "terminal", "web", or nothing.
@@ -432,6 +447,8 @@ export component Main inherits Window {
                     Rectangle { height: 4px; }
                     LinePress { text: "New chat"; draws: Drawn.plus; hint: "Ctrl+N"; on: now.choosing && !now.project && !covered; clicked => { begin(false); } }
                     LinePress { text: "New project"; draws: Drawn.project; on: now.choosing && now.project && !covered; clicked => { begin(true); } }
+                    // Up here, so that "Stop everything" at the bottom never moves because of it.
+                    if update-ready: LinePress { draws: Drawn.again; alert: true; text: "Restart to update"; clicked => { root.restart(); } }
                     ListView {
                         vertical-stretch: 1;
                         for c[i] in chats: Rectangle {
@@ -617,6 +634,7 @@ export component Main inherits Window {
                     { text: root.stopped ? "Everything is stopped. No chat can start until you press Resume." : "", close: false, open: false },
                     { text: root.problem, close: true, open: false },
                     { text: root.link == "" ? "" : "Open this address in your browser?  " + root.link, close: true, open: true },
+                    { text: root.older, close: false, open: false },
                 ]: Rectangle {
                     height: bar.text == "" ? 0px : inner.preferred-height;
                     visible: bar.text != "";
@@ -627,6 +645,7 @@ export component Main inherits Window {
                         spacing: 10px;
                         Text { text: bar.text; color: Look.ink; font-size: Look.main; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; accessible-role: text; accessible-label: bar.text; }
                         if i == 0: Press { text: "Resume"; strong: true; enabled: may-resume; clicked => { root.resume(); } }
+                        if i == 3: Press { text: "End chats"; strong: true; enabled: !ending; clicked => { root.end-older(); } }
                         if bar.open: Press { text: "Open link"; clicked => { root.follow-link(); } }
                         if bar.close: Press { text: "Close"; quiet: true; clicked => { if (i == 1) { root.close-problem(); } else { root.close-link(); } } }
                     }
@@ -690,6 +709,25 @@ export component Main inherits Window {
                                             theme: i;
                                             on: root.theme == i;
                                             clicked => { root.set-theme(i); }
+                                        }
+                                    }
+                                    if updates: Switch { text: "Update automatically"; on: !manual-updates; clicked => { root.set-manual-updates(!manual-updates); } }
+                                    // Last, because a problem can take more than one line.
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            Text { text: "Version " + version; color: Look.ink; height: 32px; vertical-alignment: center; }
+                                            if updates: Text { text: update-says; font-size: Look.small; color: Look.faint; wrap: word-wrap; min-height: 18px; accessible-role: text; accessible-label: update-says; }
+                                        }
+                                        if updates: VerticalLayout {
+                                            alignment: start;
+                                            Press {
+                                                min-width: 170px;
+                                                text: update-ready ? "Restart to update" : "Look for updates";
+                                                enabled: !update-busy;
+                                                clicked => { if (update-ready) { root.restart(); } else { root.look-for-updates(); } }
+                                            }
                                         }
                                     }
                                 }
@@ -1081,7 +1119,7 @@ export component Main inherits Window {
         }
     }
     // What comes above the page moves it down. What is pressed there has to stand still a moment first.
-    property <string> above: (stopped ? "stopped" : "") + problem + link;
+    property <string> above: (stopped ? "stopped" : "") + problem + link + older;
     changed above => { root.uncovered(); }
     property <length> side: bare ? 0px : 264px;
     property <length> room: root.width - side - dock-room;

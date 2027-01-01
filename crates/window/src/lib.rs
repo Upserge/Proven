@@ -11,4 +11,5 @@ pub mod model;
 pub mod notes;
 pub mod prefs;
 pub mod toast;
+pub mod updates;
 pub mod usage;

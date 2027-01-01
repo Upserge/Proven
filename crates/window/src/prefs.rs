@@ -32,6 +32,8 @@ pub struct Prefs {
     pub view: View,
     /// No notifications.
     pub quiet: bool,
+    /// Look for a newer version only when the person asks.
+    pub manual_updates: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -99,6 +101,14 @@ impl Prefs {
             Ok(file) => Ok(serde_json::from_slice(&file).unwrap_or_default()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
+        }
+    }
+
+    /// Does the person let the app update itself? No, if what they chose cannot be read.
+    pub fn may_update(home: &Path) -> bool {
+        match std::fs::read(home.join(FILE)) {
+            Ok(file) => serde_json::from_slice::<Self>(&file).is_ok_and(|p| !p.manual_updates),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
         }
     }
 

@@ -520,6 +520,12 @@ impl History {
             .ok_or_else(gone)
     }
 
+    /// Is it there, and not deleted?
+    pub fn has(&self, id: ChatId) -> Result<bool> {
+        let q = "SELECT EXISTS (SELECT 1 FROM chats WHERE id = ? AND NOT deleted)";
+        Ok(self.db.query_row(q, [id.0 as i64], |r| r.get(0))?)
+    }
+
     /// The chat a thread belongs to. `None` once the chat is deleted.
     pub fn chat_of(&self, thread: u64) -> Result<Option<ChatId>> {
         let q = "SELECT chat FROM threads JOIN chats ON chats.id = chat WHERE threads.id = ? AND NOT deleted";

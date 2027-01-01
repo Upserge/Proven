@@ -1,5 +1,5 @@
 //! The window's end.
-use crate::{system, Ask, Conn, Hello, Message, Request, VERSION};
+use crate::{system, Ask, Conn, Hello, Message, Request, RUNNING, UNHEARD, VERSION};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -36,8 +36,9 @@ impl<R: Read> Lines<R> {
 
 #[derive(Debug)]
 pub enum OpenError {
-    /// A background process from another version of the app is running, and has threads open.
-    OtherVersion(u32),
+    /// A background process from another version of the app is running, and did not quit because of this:
+    /// `RUNNING` or `UNHEARD`.
+    OtherVersion(String),
     Failed(io::Error),
 }
 
@@ -86,6 +87,8 @@ pub struct Receiver {
     lines: Lines<Conn>,
     /// The background process's own process number.
     pub process: u32,
+    /// The version of the app that it is part of.
+    pub app: String,
 }
 
 impl Receiver {
@@ -109,11 +112,13 @@ pub fn open(home: &Path, program: &Path) -> Result<(Sender, Receiver), OpenError
                 io::Error::other("another program answered instead of the background process")
             }
             Ok((sender, receiver, VERSION)) => return Ok((sender, receiver)),
-            Ok((sender, mut receiver, other)) => {
+            Ok((sender, mut receiver, _)) => {
                 sender.send(Request::Quit {})?;
                 match receiver.receive() {
-                    Ok(Some(Message::Answer { result: Err(_), .. })) => {
-                        return Err(OpenError::OtherVersion(other))
+                    Ok(Some(Message::Answer { result: Err(why), .. }))
+                        if why == RUNNING || why == UNHEARD =>
+                    {
+                        return Err(OpenError::OtherVersion(why))
                     }
                     _ => io::Error::other("the older background process did not end"),
                 }
@@ -132,6 +137,62 @@ pub fn open(home: &Path, program: &Path) -> Result<(Sender, Receiver), OpenError
     }
 }
 
+/// Connects to the background process that runs `program`, if it is there and has the same version. Never
+/// starts one or asks one to end.
+pub fn join(home: &Path, program: &Path) -> io::Result<(Sender, Receiver)> {
+    match connect(home)? {
+        (sender, receiver, VERSION) if beside(program, receiver.process) => Ok((sender, receiver)),
+        _ => Err(io::Error::other("the background process is not the one for this window")),
+    }
+}
+
+/// Ends the background process that runs `program`, whatever its version, with every chat that runs in it.
+/// Waits until it is gone, but not forever. Fine if there is none.
+pub fn make_way(home: &Path, program: &Path) -> io::Result<()> {
+    let (home, program) = (home.to_owned(), program.to_owned());
+    let (done, wait) = std::sync::mpsc::channel();
+    // One that is stuck may never answer. Then this thread is left behind.
+    std::thread::Builder::new().name("make-way".into()).spawn(move || {
+        let _ = done.send(ask_to_make_way(&home, &program));
+    })?;
+    wait.recv_timeout(Duration::from_secs(30))
+        .unwrap_or_else(|_| Err(io::Error::other("the background process does not answer")))
+}
+
+fn ask_to_make_way(home: &Path, program: &Path) -> io::Result<()> {
+    let (sender, mut receiver, _) = match connect(home) {
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+            return Ok(())
+        }
+        r => r?,
+    };
+    if !beside(program, receiver.process) {
+        return Err(io::Error::other("another program answered instead of the background process"));
+    }
+    let asked = sender.send(Request::MakeWay {})?;
+    let mut agreed = false;
+    // Its answer can come after other news. The end of the connection is as good as one.
+    while let Ok(Some(message)) = receiver.receive() {
+        match message {
+            Message::Answer { id, result: Err(why) } if id == asked => return Err(io::Error::other(why)),
+            Message::Answer { id, .. } if id == asked => {
+                agreed = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    // One that hangs up without an answer does not know the request.
+    let until = Instant::now() + Duration::from_secs(if agreed { 20 } else { 2 });
+    while system::program_folder(receiver.process).is_ok() {
+        if Instant::now() > until {
+            return Err(io::Error::other("the background process did not end"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(())
+}
+
 /// Does this process run a program from the same folder as `program`?
 fn beside(program: &Path, process: u32) -> bool {
     let folder = program.parent().and_then(|f| f.canonicalize().ok());
@@ -145,10 +206,11 @@ pub fn connect(home: &Path) -> io::Result<(Sender, Receiver, u32)> {
     let mut hello = serde_json::to_vec(&Hello { version: VERSION })?;
     hello.push(b'\n');
     (&conn).write_all(&hello)?;
-    let mut receiver = Receiver { lines: Lines::new(conn.clone(), MOST), process };
-    let Some(Message::Welcome { version }) = receiver.receive()? else {
+    let mut receiver = Receiver { lines: Lines::new(conn.clone(), MOST), process, app: String::new() };
+    let Some(Message::Welcome { version, app }) = receiver.receive()? else {
         return Err(io::Error::other("the background process refused this window"));
     };
+    receiver.app = app;
     let out = Out { conn, turn: Mutex::new(()), next: AtomicU64::new(1) };
     Ok((Sender(Arc::new(out)), receiver, version))
 }

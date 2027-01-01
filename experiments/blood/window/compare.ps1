@@ -90,3 +90,6 @@ foreach ($which in 'blood', 'proven') {
 $lines = @('| | Blood | Proven today |', '|---|---|---|') + @($found.blood.Keys | ForEach-Object { "| $_ | $($found.blood[$_]) | $($found.proven[$_]) |" })
 $lines | Out-Host
 if ($env:GITHUB_STEP_SUMMARY) { $lines | Add-Content $env:GITHUB_STEP_SUMMARY }
+foreach ($which in 'blood', 'proven') {
+  "What a screen reader is told while $which asks:"; Get-Content "shots\$which-card.txt"
+}

@@ -235,6 +235,7 @@ impl All {
         for (chat, (thread, to)) in ready {
             let Ok(one) = self.message(folder) else { return false };
             if let Some(report) = self.reports.remove(&chat) {
+                self.passing += 1;
                 notes.report(thread, chat, to, one, report);
             }
         }
@@ -480,6 +481,7 @@ impl Engine {
     /// not be written down, so the main chat must not have it.
     pub fn arrive(&self, to: u64, chat: u64, one: MessagePermit, pass: Option<PassPermit>, r: Report) {
         let mut all = self.lock();
+        all.passing = all.passing.saturating_sub(1);
         let Some(pass) = pass else {
             let text = format!("The reply of the chat {} could not be given to Claude here.", line(&r.title));
             all.emit(to, Event::Notice { text });

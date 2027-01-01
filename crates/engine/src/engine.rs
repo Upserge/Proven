@@ -69,6 +69,8 @@ pub struct All {
     history: Keeper,
     /// By the number of the chat that has something to say to its main chat.
     pub reports: BTreeMap<u64, Report>,
+    /// How many are on their way to a main chat. They come back if it has just ended.
+    pub passing: usize,
     limits: BTreeMap<Span, Limit>,
     pub log: Log,
     /// Goes up when something changed that no event tells.
@@ -381,6 +383,7 @@ impl Engine {
             retell: HashSet::new(),
             history: history.clone(),
             reports: BTreeMap::new(),
+            passing: 0,
             log: Log::new(LOG),
             version: 0,
             windows: 0,
@@ -613,7 +616,7 @@ impl Engine {
                 self.drop_lost_reports();
                 let mut all = self.lock();
                 // First, because more is lost with them.
-                if !all.reports.is_empty() {
+                if !all.reports.is_empty() || all.passing > 0 {
                     Err(UNHEARD.into())
                 } else if !all.threads.is_empty() {
                     Err(RUNNING.into())

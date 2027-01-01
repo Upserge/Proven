@@ -8,6 +8,14 @@
 - Windows is the first platform. Code that differs by platform needs a test that runs on both.
 - Write message definitions from observed traffic. Do not copy Anthropic's Agent SDK.
 
+## Using GitHub's computers
+
+The owner gets an email for each run that fails, so a failed run should mean that something is wrong.
+
+- Run `./check.sh` before each push to a pull request, and fix what it finds first. Push finished work, not each step: a newer push cancels the checks of the one before.
+- To try something out on GitHub, such as on its Windows, use a workflow of its own that starts only on pushes to your branch. Give every job `continue-on-error: true`. The run then counts as passed even when the trial fails, so read the result from the job, never from the run. Remove the workflow before the pull request is merged.
+- Never put `continue-on-error` in `checks.yml`, or move a check out of it into a trial.
+
 ## Merging
 
 The owner has asked for pull requests to be merged without waiting for them, once reviewed:

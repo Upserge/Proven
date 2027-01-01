@@ -17,3 +17,15 @@ Proven's Lean proof covers every number of requests, so this is a weaker promise
 
 What `window/` leaves out: everything around one chat (saved chats, several at once, settings, files, the
 terminal, the browser, updates), opening links, copying text from a reply, and dark colours.
+
+What came of it, with Blood 0.0.30 on GitHub's Windows computers, which have no graphics card:
+
+- The two windows look almost the same, and the Blood one needs a tenth of the space on disk (2.4 and 21.8 MB).
+- Without a graphics card the Blood window takes far more memory (about 100 and 8 MB when new) and keeps more
+  than two processor cores busy while a reply comes (about 240% and 9% of one core). It has not been measured on
+  a computer with a graphics card.
+- A screen reader gets a paragraph with bold words or links in pieces, and new parts of the screen out of order.
+  The library does not tell it about news on Windows, such as a new permission card.
+- The library has no text with more than one style, no text that can be selected except in a field, and no
+  command to keep the end of a list in view. `window/screen.blood` and `window/main.blood` work around the first
+  and the last.

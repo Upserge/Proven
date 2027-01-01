@@ -243,6 +243,10 @@ impl All {
 }
 
 impl Report {
+    pub fn main(&self) -> u64 {
+        self.main
+    }
+
     pub fn from(&self) -> Chat {
         self.from
     }

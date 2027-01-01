@@ -1780,3 +1780,21 @@ fn a_main_chat_hears_later_what_it_missed_but_not_what_the_person_stopped() {
     assert_eq!(from, chat);
     assert!(all.starts_with("echo older\n") && all.ends_with("\necho newer"), "{all}");
 }
+
+#[test]
+fn a_reply_that_waits_keeps_the_background_process_until_its_main_chat_is_deleted() {
+    let p = Place::new();
+    let _e = p.engine();
+    let mut w = p.window();
+    let folder = w.trust(&p);
+    let main = w.main_chat(&folder, Mode::Ask);
+    let (a, _) = w.begin(main, "hi");
+    passed(&mut w, main);
+    passed(&mut w, a);
+    w.close(main);
+    w.turn(a, "later");
+    w.close(a);
+    assert_eq!(w.ask(Request::Quit {}), Err(proven_link::UNHEARD.into()));
+    w.ask(Request::DeleteChat { chat: 1 }).unwrap();
+    w.ask(Request::Quit {}).unwrap();
+}

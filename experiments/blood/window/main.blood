@@ -1,0 +1,143 @@
+/// One chat screen of Proven.
+///
+///     chat [PROGRAM [NAME OF THE FOLDER]]
+namespace chat
+
+/// A line longer than this ends the conversation.
+const MAX_LINE: u64 = 268_435_456
+/// How often to look for something from `claude`, in milliseconds, while it works and while it does not. The
+/// library can wait for a pipe on Linux but not on Windows.
+const BUSY_MS: u64 = 15
+const IDLE_MS: u64 = 250
+
+fn starting(program: str) -> std.sys.Command {
+    let args: Vec<str> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
+        "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio",
+        "--permission-mode=default"]
+    std.sys.Command { args, stderr: .Null, ..std.sys.command(program) }
+}
+
+fn shell(c: Chat, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "Proven in Blood", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1100.0, h: 760.0 }, min: .Some(ui.Size { w: 640.0, h: 420.0 }) }
+        theme: .Light
+    })
+    for k in c.cards { if !k.settled { sh.at("card${k.card}", k.since + SETTLE_NS, .Settled { card: k.card }) } }
+}
+
+/// Handles the whole lines that came. Returns false if one of them never ends.
+struct Ear { heard: std.bytes.Bytes, looked: u64 = 0 }
+
+fn Ear.lines(mut e: Ear, mut c: Chat, now: u64) -> bool {
+    let from: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(e.heard, std.num.max(from, e.looked), e.heard.len(), '\n')
+        if end == e.heard.len() { break }
+        c.hear(e.heard.view_of()[from..end], now)
+        from = end + 1
+    }
+    e.heard.consume(from)
+    e.looked = e.heard.len()
+    e.heard.len() <= MAX_LINE
+}
+
+@derive(Copy)
+enum Talked { Nothing, Something, Ended }
+
+/// Tells `claude` what there is to tell, and takes what it said. Never waits for it.
+fn talk(mut claude: std.sys.PipeChild, mut c: Chat, mut ear: Ear, now: u64) -> Talked
+    needs { std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let some = false
+    if !c.out.is_empty() {
+        claude.write_all(c.out)?
+        c.out.clear()
+    }
+    // A few pieces at most, so that the window answers the person during a flood.
+    for _ in 0..16 {
+        match try claude.read_within(mut ear.heard, 0) {
+            .Ok(0) => return .Ended
+            .Ok(_) => some = true
+            .Err(e) => if e.kind == .TimedOut { break } else { return .Ended }
+        }
+    }
+    if some && !ear.lines(mut c, now) { return .Ended }
+    if some { .Something } else { .Nothing }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    let program = if args.len() > 0 && !args[0].starts_with("--") { args[0] } else { "claude" }
+    let folder = if args.len() > 1 && !args[1].starts_with("--") { args[1].clone() } else { "This folder" }
+    let .Some(chat) = Chat.new(folder) else { return 2 }
+    provide { ui.WindowHost } { run(mut chat, program) }
+}
+
+/// Starts `claude` if there is something to tell it, and talks to it. Also says if there is something new.
+fn go_on(move claude: Option<std.sys.PipeChild>, mut c: Chat, mut ear: Ear, program: str, now: u64) -> (Option<std.sys.PipeChild>, bool)
+    needs { std.sys.Process, std.sys.Stdio }
+{
+    match move claude {
+        .None => {
+            if c.out.is_empty() { return (.None, false) }
+            let child = try std.sys.spawn_stdin(starting(program))
+            match move child {
+                .Ok(child) => (.Some(move child), true)
+                .Err(e) => {
+                    c.ended("Claude Code did not start: $e")
+                    (.None, true)
+                }
+            }
+        }
+        .Some(child) => match try talk(mut child, mut c, mut ear, now) {
+            .Ok(.Nothing) => (.Some(move child), false)
+            .Ok(.Something) => (.Some(move child), true)
+            .Ok(.Ended) | .Err(_) => {
+                std.sys.PipeChild.abort(move child)
+                ear = Ear { heard: std.bytes.Bytes.new() }
+                c.ended("Claude Code ended.")
+                (.None, true)
+            }
+        }
+    }
+}
+
+fn run(mut c: Chat, program: str) -> u8 needs { ui.WindowHost, std.sys.Process, std.sys.Stdio } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_fonts(fonts())
+    let claude: Option<std.sys.PipeChild> = .None
+    let ear = Ear { heard: std.bytes.Bytes.new() }
+    let grown: u64 = 0
+    while r.next(mut c, shell, { _, c, mut v => draw(c, mut v) }, { mut c, move m, mut _cmds => update(mut c, move m) }) {
+        let (after, news) = go_on(move claude, mut c, mut ear, program, r.now_ns())
+        claude = move after
+        if news {
+            c.settle()
+            r.invalidate(ui.app.MAIN)
+        }
+        if c.grown != grown {
+            grown = c.grown
+            to_end(mut r)
+        }
+        r.set_idle_wait_ms(if c.busy { BUSY_MS } else { IDLE_MS })
+    }
+    if move claude is .Some(child) { std.sys.PipeChild.abort(move child) }
+    0
+}
+
+/// Keeps the end of the conversation in view, unless the person scrolled up. The library has no command for
+/// this, so it tells the scene what a native scroll view would.
+fn to_end(mut r: ui.app.Runner<ui.app.Main, Msg>) {
+    let .Some(at) = r.find_slot(ui.app.MAIN) else { return }
+    if move r.take_slot(at) is .Some(slot) {
+        let id = talk_id()
+        let most: f32 = if slot.session.scene.scroll_range_of(id) is .Some(s) { s.most } else { 0.0 }
+        if slot.session.scene.scroll_of(id) >= most - 8.0 {
+            let now = slot.session.scene.now_ns
+            let _ = slot.session.scene.set_host_scroll(id, 1.0e7, .Settled, now)
+        }
+        r.restore_slot(at, move slot)
+    }
+}

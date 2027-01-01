@@ -1,0 +1,159 @@
+/// What the screen knows, and what happens when the person does something. It starts nothing and draws
+/// nothing, so the tests can play both the person and `claude`.
+namespace chat
+
+/// A card cannot be allowed in its first moments, so a click that was meant for something else allows nothing.
+pub const SETTLE_NS: u64 = 600_000_000
+
+pub enum Row {
+    Mine { text: str }
+    /// Its place in `replies`.
+    Reply { at: u64 }
+    Tool { tool: str, hint: str }
+    Note { text: str }
+}
+
+pub struct Card { pub card: u64, pub tool: str, pub shown: str, pub since: u64, pub settled: bool = false }
+
+pub struct Chat {
+    pub folder: str
+    pub title: str = ""
+    pub rows: Vec<Row> = []
+    pub replies: Vec<chat.markdown.Reply> = []
+    pub cards: Vec<Card> = []
+    pub draft: ui.SharedDocument
+    pub pane: ui.authority.Owner
+    pub busy: bool = false
+    /// What has to be written to `claude`.
+    pub out: std.bytes.Bytes
+    priv session: slice.session.Session
+    priv started: bool = false
+    priv stops: u64 = 0
+    /// Goes up when there is something new to see at the end of the conversation.
+    pub grown: u64 = 0
+}
+
+pub enum Msg {
+    Edit(ui.EditorChange)
+    Send
+    Stop
+    Answer { card: u64, yes: bool }
+    Settled { card: u64 }
+    Nothing
+}
+
+pub fn Chat.new(move folder: str) -> Option<Chat> {
+    let draft = ui.SharedDocument.new(ui.key("draft"), "", ui.doc.HistoryLimit {}, 1)?
+    let pane = draft.mount(ui.key("box"), 1)?
+    .Some(Chat { folder, draft, pane, out: std.bytes.Bytes.new(), session: slice.session.Session.new() })
+}
+
+fn Chat.empty_draft(mut c: Chat) {
+    // A new document, so that undo cannot bring back what was sent.
+    let fresh = ui.SharedDocument.new(ui.key("draft"), "", ui.doc.HistoryLimit {}, 1)
+    if move fresh is .Some(d) {
+        if d.mount(ui.key("box"), 1) is .Some(pane) {
+            c.draft = move d
+            c.pane = pane
+        }
+    }
+}
+
+pub fn Chat.send(mut c: Chat) {
+    let text = c.draft.text().trim().clone()
+    if text.is_empty() { return }
+    if !c.started {
+        c.out.push_str(slice.protocol.hello("hello"))
+        c.started = true
+        c.title = first_line(text)
+    }
+    c.out.push_str(slice.protocol.user(text))
+    c.rows.push(.Mine { text })
+    c.busy = true
+    c.grown += 1
+    c.empty_draft()
+}
+
+pub fn update(mut c: Chat, move msg: Msg) {
+    match move msg {
+        .Edit(change) => { let _ = c.draft.apply_change(change) }
+        .Send => c.send()
+        .Nothing => {}
+        .Stop => if c.busy {
+            c.stops += 1
+            c.out.push_str(slice.protocol.interrupt("stop-${c.stops}"))
+        }
+        .Settled { card } => for k in mut c.cards { if k.card == card { k.settled = true } }
+        .Answer { card, yes } => {
+            for i in 0..c.cards.len() {
+                if c.cards[i].card == card && (c.cards[i].settled || !yes) {
+                    let _ = try c.cards.remove(i)
+                    let _ = c.session.answer(card, yes, mut c.out)
+                    return
+                }
+            }
+        }
+    }
+}
+
+/// One line from `claude`.
+pub fn Chat.hear(mut c: Chat, line: [u8], now: u64) {
+    match c.session.hear(line, mut c.out) {
+        .Text { text } => {
+            let last = c.rows.len()
+            if last == 0 || !(c.rows[last - 1] is .Reply { .. }) {
+                c.rows.push(.Reply { at: c.replies.len() })
+                c.replies.push(chat.markdown.Reply.new())
+            }
+            c.replies[c.replies.len() - 1].add(text)
+            c.grown += 1
+        }
+        .Card { card, tool, input } => {
+            // A request that was asked again has a new card. The old one goes.
+            c.cards = c.cards.filter { k => c.session.waits_for(k.card) }
+            c.rows.push(.Tool { tool: tool.clone(), hint: hint(input) })
+            c.cards.push(Card { card, tool, shown: pretty(input), since: now })
+            c.grown += 1
+        }
+        .CardGone { card } => c.cards = c.cards.filter { k => k.card != card }
+        .TurnEnded { ok } => {
+            c.busy = false
+            if !ok { c.rows.push(.Note { text: "Claude stopped with an error." }) }
+        }
+        .None => {}
+    }
+}
+
+/// `claude` is not running any more, so nothing can be allowed.
+pub fn Chat.ended(mut c: Chat, move why: str) {
+    c.cards = []
+    c.busy = false
+    c.started = false
+    c.session = slice.session.Session.new()
+    c.out.clear()
+    c.rows.push(.Note { text: why })
+    c.grown += 1
+}
+
+/// Reads the unfinished end of the reply, once for all that came since the last picture.
+pub fn Chat.settle(mut c: Chat) {
+    for r in mut c.replies { r.settle() }
+}
+
+/// The input as it came, with line breaks. If that cannot be done, as it came.
+fn pretty(input: str) -> str { (try std.json.format_pretty(input)).ok() ?? input }
+
+fn hint(input: str) -> str {
+    let c = std.json.Cursor.new(input)
+    for key in ["command", "file_path", "path", "pattern", "url", "description"] {
+        if (c.get_field(key) ?? .None) is .Some(v) && (try v.as_str()).ok() is .Some(s) {
+            return first_line(s)
+        }
+    }
+    ""
+}
+
+fn first_line(s: str) -> str {
+    for l in s.lines() { return l.clone() }
+    ""
+}

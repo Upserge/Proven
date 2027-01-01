@@ -1,0 +1,343 @@
+/// The picture: the same places, sizes and colours as the present window.
+namespace chat
+
+const ITALIC: u8 = 16
+const BOLD_ITALIC: u8 = 17
+const MONO: u8 = 18
+const SIDE: f32 = 264.0
+const MAIN_PT: f32 = 14.0
+const SMALL_PT: f32 = 12.0
+
+fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+fn page() -> ui.Color { rgb(0xfaf9f5) }
+fn side() -> ui.Color { rgb(0xf3f1ea) }
+fn raised() -> ui.Color { rgb(0xffffff) }
+fn mine() -> ui.Color { rgb(0xece8dd) }
+fn code() -> ui.Color { rgb(0xf3f0e8) }
+fn line() -> ui.Color { rgb(0xdcd8cc) }
+fn hover() -> ui.Color { rgb(0xe8e4d8) }
+fn ink() -> ui.Color { rgb(0x1f1e1d) }
+fn faint() -> ui.Color { rgb(0x69665d) }
+fn accent() -> ui.Color { rgb(0xa04623) }
+
+/// The library has no name for a slanted face or for Consolas, so they get numbers of their own.
+pub fn fonts() -> ui.app.FontSet {
+    let all = ui.app.FontSet.new()
+    if std.os.target() is .Windows {
+        all.add(ITALIC, "C:\\Windows\\Fonts\\segoeuii.ttf")
+        all.add(BOLD_ITALIC, "C:\\Windows\\Fonts\\segoeuiz.ttf")
+        all.add(MONO, "Consolas")
+    } else {
+        all.add(ITALIC, "/usr/share/fonts/truetype/freefont/FreeSansOblique.ttf")
+        all.add(BOLD_ITALIC, "/usr/share/fonts/truetype/freefont/FreeSansBoldOblique.ttf")
+        all.add(MONO, "monospace")
+    }
+    all
+}
+
+fn font(size: f32, face: u8) -> ui.Font { ui.Font.sized(size, face) }
+
+fn inked(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: font(size, face), color: .Some(color) })
+}
+
+/// The list of messages, so that it can be moved to its end.
+pub fn talk_id() -> ui.Id { ui.key("all").child("main").child("talk") }
+
+pub fn draw(c: Chat, mut v: ui.View<Msg>) {
+    let all = v.style(ui.Style { bg: .Some(page()) })
+    let wide = std.num.min(740.0, v.width() - SIDE - 40.0)
+    v.row("all", ui.Box { w: .Fill, h: .Fill, style: all }) { mut v =>
+        sidebar(c, mut v)
+        v.col("main", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed(46.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                v.text("title", if c.title.is_empty() { "New chat" } else { c.title }, inked(mut v, MAIN_PT, ui.FACE_REGULAR, ink()))
+                v.describe_heading()
+                v.space()
+                v.text("state", state_of(c), inked(mut v, SMALL_PT, ui.FACE_REGULAR, faint()))
+                v.describe_live_polite()
+            }
+            v.scroll("talk", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("middle", ui.Box { align: .Center, pad: ui.Insets { top: 4.0, bottom: 8.0, left: 0.0, right: 0.0 } }) { mut v =>
+                    v.col("rows", ui.Box { w: .Fixed(wide), gap: 12.0 }) { mut v =>
+                        for i in 0..c.rows.len() { row(c, c.rows[i], i, wide, mut v) }
+                    }
+                }
+            }
+            v.col("foot", ui.Box { w: .Fixed(wide), gap: 10.0, pad: ui.Insets { top: 4.0, bottom: 10.0, left: 0.0, right: 0.0 } }) { mut v =>
+                if c.cards.len() > 0 { card(c, mut v) }
+                message_box(c, mut v)
+                v.row("under", ui.Box { align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    let small = inked(mut v, 13.0, ui.FACE_REGULAR, faint())
+                    v.text("folder", c.folder, small)
+                    v.space()
+                    v.text("model", "Default model", small)
+                }
+            }
+        }
+    }
+}
+
+fn state_of(c: Chat) -> str {
+    if c.cards.len() > 0 { "Needs you" } else if c.busy { "Working" } else { "" }
+}
+
+fn sidebar(c: Chat, mut v: ui.View<Msg>) {
+    let back = v.style(ui.Style { bg: .Some(side()) })
+    v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, gap: 2.0, style: back, pad: ui.Insets { left: 8.0, right: 8.0, top: 12.0, bottom: 12.0 } }) { mut v =>
+        v.row("name", ui.Box { h: .Fixed(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.text("proven", "Proven", inked(mut v, 17.0, ui.FACE_SEMIBOLD, ink()))
+        }
+        v.row("recent", ui.Box { h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.text("recents", "Recents", inked(mut v, SMALL_PT, ui.FACE_REGULAR, faint()))
+        }
+        if !c.title.is_empty() {
+            let on = v.style(ui.Style { bg: .Some(hover()), radius: 8.0, clip_children: true })
+            v.row("chat", ui.Box { h: .Fixed(32.0), gap: 8.0, align: .Center, style: on, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.text_box("title", c.title, .Fill, .Fixed(18.0), inked(mut v, MAIN_PT, ui.FACE_REGULAR, ink()))
+                if c.cards.len() > 0 {
+                    v.text("needs", "Needs you", inked(mut v, SMALL_PT, ui.FACE_REGULAR, accent()))
+                    let dot = v.style(ui.Style { bg: .Some(accent()), radius: 4.0 })
+                    v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+                }
+            }
+        }
+    }
+}
+
+fn row(c: Chat, r: Row, i: u64, wide: f32, mut v: ui.View<Msg>) {
+    match r {
+        .Mine { text } => v.row_ix(i, ui.Box { justify: .End }) { mut v =>
+            let bubble = v.style(ui.Style { bg: .Some(mine()), radius: 14.0 })
+            v.col("bubble", ui.Box { w: .Hug, max_w: wide * 0.85, style: bubble, pad: ui.Insets.xy(14.0, 9.0) }) { mut v =>
+                v.text("text", text, inked(mut v, MAIN_PT, ui.FACE_REGULAR, ink()))
+            }
+        }
+        .Reply { at } => v.col_ix(i, ui.Box { gap: 12.0 }) { mut v =>
+            for n in 0..c.replies[at].done.len() {
+                // A finished block never changes, so it is laid out once.
+                v.col_rev("done$n", wide.to_u64() + 1, ui.Box {}) { mut v => piece(c.replies[at].done[n], wide, mut v) }
+            }
+            for n in 0..c.replies[at].tail.len() {
+                v.col_at("tail", n, ui.Box {}) { mut v => piece(c.replies[at].tail[n], wide, mut v) }
+            }
+        }
+        .Tool { tool, hint } => {
+            let box = v.style(ui.Style { border_w: 1.0, border: .Some(line()), radius: 8.0, clip_children: true })
+            v.row_ix(i, ui.Box { h: .Fixed(34.0), gap: 9.0, align: .Center, style: box, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                v.text("tool", tool, inked(mut v, 13.0, ui.FACE_SEMIBOLD, ink()))
+                v.text_box("hint", hint, .Fill, .Fixed(18.0), inked(mut v, 13.0, ui.FACE_REGULAR, faint()))
+            }
+        }
+        .Note { text } => v.col_ix(i, ui.Box {}) { mut v =>
+            v.text("note", text, inked(mut v, 13.0, ui.FACE_REGULAR, faint()))
+        }
+    }
+}
+
+fn piece(p: chat.markdown.Piece, wide: f32, mut v: ui.View<Msg>) {
+    let in_by = p.depth.to_f32() * 20.0 + (if p.quote { 13.0 } else { 0.0 })
+    v.row("piece", ui.Box { gap: 0.0 }) { mut v =>
+        if p.quote {
+            let bar = v.style(ui.Style { bg: .Some(line()) })
+            v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fixed(20.0), style: bar })
+            v.spacer("gap", .Fixed(10.0), .Fixed(1.0))
+        }
+        if p.depth > 0 {
+            v.row("bullet", ui.Box { w: .Fixed(p.depth.to_f32() * 20.0), justify: .End, pad: ui.Insets { right: 6.0 } }) { mut v =>
+                v.text("mark", p.bullet, inked(mut v, MAIN_PT, ui.FACE_REGULAR, ink()))
+            }
+        }
+        v.col("body", ui.Box { w: .Fill }) { mut v =>
+            match p.kind {
+                .Head { level } => {
+                    let size: f32 = match level { 1 => 22.0, 2 => 19.0, 3 => 16.0, _ => MAIN_PT }
+                    v.text_box("words", p.plain(), .Fill, .Hug, inked(mut v, size, ui.FACE_SEMIBOLD, ink()))
+                    v.describe_heading()
+                }
+                .Para => flow(p, wide - in_by, if p.quote { faint() } else { ink() }, mut v)
+                .Code { lang } => {
+                    let box = v.style(ui.Style { bg: .Some(code()), border_w: 1.0, border: .Some(line()), radius: 10.0, clip_children: true })
+                    v.col("code", ui.Box { style: box, gap: 4.0, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+                        if !lang.is_empty() { v.text("lang", lang, inked(mut v, SMALL_PT, ui.FACE_REGULAR, faint())) }
+                        v.text_box("words", p.plain(), .Fill, .Hug, inked(mut v, 13.0, MONO, ink()))
+                    }
+                }
+                .Rule => {
+                    let bar = v.style(ui.Style { bg: .Some(line()) })
+                    v.rect("rule", ui.Box { h: .Fixed(1.0), style: bar })
+                }
+            }
+        }
+    }
+}
+
+fn font_of(m: chat.markdown.Mark) -> ui.Font {
+    if m.code { return font(13.0, MONO) }
+    let face = match (m.bold, m.slant) {
+        (true, true) => BOLD_ITALIC
+        (true, false) => ui.FACE_SEMIBOLD
+        (false, true) => ITALIC
+        (false, false) => ui.FACE_REGULAR
+    }
+    font(MAIN_PT, face)
+}
+
+struct Run { text: str, mark: chat.markdown.Mark, wide: f32 }
+
+/// A paragraph. The library breaks lines only in text of one style, so a paragraph with bold words, code
+/// or links in it is broken into lines here.
+fn flow(p: chat.markdown.Piece, wide: f32, color: ui.Color, mut v: ui.View<Msg>) {
+    if p.spans.all({ s => s.mark == chat.markdown.Mark {} }) {
+        v.text_box("words", p.plain(), .Fill, .Hug, inked(mut v, MAIN_PT, ui.FACE_REGULAR, color))
+        return
+    }
+    let lines: Vec<Vec<Run>> = [[]]
+    let used: f32 = 0.0
+    // The parts since the last place where the line may break.
+    let word: Vec<Run> = []
+    for s in p.spans {
+        let f = font_of(s.mark)
+        let at: u64 = 0
+        while at < s.text.len() {
+            let end = at
+            while end < s.text.len() && s.text.byte(end) != ' ' && s.text.byte(end) != '\n' { end += 1 }
+            let hard = end < s.text.len() && s.text.byte(end) == '\n'
+            let gap = end < s.text.len()
+            let text = s.text[at..end].clone()
+            if !text.is_empty() {
+                let w = v.measure_text(text, f)
+                word.push(Run { text, mark: s.mark, wide: w })
+            }
+            if gap {
+                place(mut lines, mut used, mut word, wide)
+                if hard {
+                    lines.push([])
+                    used = 0.0
+                } else if used > 0.0 {
+                    let w = v.measure_text("n n", f) - 2.0 * v.measure_text("n", f)
+                    lines[lines.len() - 1].push(Run { text: " ", mark: s.mark, wide: w })
+                    used += w
+                }
+                end += 1
+            }
+            at = end
+        }
+    }
+    place(mut lines, mut used, mut word, wide)
+    v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+        for n in 0..lines.len() {
+            v.row_ix(n, ui.Box { h: .Fixed(18.0), align: .Center }) { mut v => one_line(lines[n], color, mut v) }
+        }
+    }
+}
+
+fn place(mut lines: Vec<Vec<Run>>, mut used: f32, mut word: Vec<Run>, wide: f32) {
+    let w: f32 = 0.0
+    for r in word { w += r.wide }
+    if used > 0.0 && used + w > wide {
+        lines.push([])
+        used = 0.0
+    }
+    for r in word { lines[lines.len() - 1].push(r.clone()) }
+    used += w
+    word.clear()
+}
+
+/// Neighbours of one style become one text, so that there are few of them.
+fn one_line(runs: Vec<Run>, color: ui.Color, mut v: ui.View<Msg>) {
+    let i: u64 = 0
+    while i < runs.len() {
+        let text = ""
+        let w: f32 = 0.0
+        let mark = runs[i].mark
+        let first = i
+        while i < runs.len() && runs[i].mark == mark {
+            text = "$text${runs[i].text}"
+            w += runs[i].wide
+            i += 1
+        }
+        let style = v.style(ui.Style {
+            font: font_of(mark)
+            color: .Some(if mark.link { accent() } else { color })
+            bg: if mark.code { .Some(code()) } else { .None }
+            radius: if mark.code { 4.0 } else { 0.0 }
+        })
+        v.row_at("run", first, ui.Box { w: .Fixed(w), h: .Fixed(18.0), align: .Center }) { mut v => v.text("t", text, style) }
+    }
+}
+
+fn card(c: Chat, mut v: ui.View<Msg>) {
+    let k = c.cards[0]
+    let box = v.style(ui.Style { bg: .Some(raised()), border_w: 1.0, border: .Some(accent()), radius: 12.0 })
+    let more = if c.cards.len() > 1 { "  (1 of ${c.cards.len()})" } else { "" }
+    v.col("card${k.card}", ui.Box { gap: 10.0, style: box, pad: ui.Insets.all(14.0) }) { mut v =>
+        v.text("ask", "Allow Claude to use ${k.tool}?$more", inked(mut v, MAIN_PT, ui.FACE_SEMIBOLD, ink()))
+        v.describe_live_polite()
+        let back = v.style(ui.Style { bg: .Some(code()), radius: 8.0 })
+        v.scroll("input", ui.Box { max_h: 200.0, style: back }) { mut v =>
+            v.col("in", ui.Box { pad: ui.Insets.xy(10.0, 9.0) }) { mut v =>
+                v.text_box("words", k.shown, .Fill, .Hug, inked(mut v, 13.0, MONO, ink()))
+            }
+        }
+        v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            press("deny", "Deny", false, true, .Answer { card: k.card, yes: false }, mut v)
+            press("allow", "Allow once", true, k.settled, .Answer { card: k.card, yes: true }, mut v)
+        }
+    }
+}
+
+fn press(key: str, label: str, strong: bool, ready: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(MAIN_PT, if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, .Center)
+        color: .Some(if strong { raised() } else { ink() })
+        bg: .Some(if strong { accent() } else { raised() })
+        hover_bg: if strong { .None } else { .Some(hover()) }
+        border_w: if strong { 0.0 } else { 1.0 }
+        border: .Some(line())
+        radius: 8.0
+        opacity: if ready { 1.0 } else { 0.45 }
+    })
+    let w = v.measure_text(label, font(MAIN_PT, if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })) + 28.0
+    v.button_box(key, label, .Fixed(w), .Fixed(32.0), style, move msg)
+    // Only the space bar presses it. Enter is what sends a message, so it is easily pressed at the wrong time.
+    v.on_key(.Enter, ui.Mods {}, .Nothing)
+    if !ready { v.describe(ui.DISABLED, "") }
+}
+
+fn message_box(c: Chat, mut v: ui.View<Msg>) {
+    let box = v.style(ui.Style { bg: .Some(raised()), border_w: 1.0, border: .Some(line()), radius: 16.0 })
+    v.row("say", ui.Box { min_h: 56.0, align: .Center, style: box, gap: 8.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        // The library shows the name of an empty box where its text will be.
+        let empty = c.draft.is_empty()
+        let name = if c.rows.is_empty() { "Ask Claude anything" } else { "Reply to Claude" }
+        let plain = v.style(ui.Style {
+            font: font(MAIN_PT, ui.FACE_REGULAR)
+            color: .Some(if empty { faint() } else { ink() })
+            bg: .Some(raised())
+            pad: ui.Insets.all(3.0)
+        })
+        v.col("type", ui.Box { w: .Fill, h: .Hug, max_h: 180.0 }) { mut v =>
+            v.editor("box", name, c.draft, c.pane, ui.EditorSpec { w: .Fill, h: .Hug, style: plain }) { move e => .Edit(move e) }
+            v.on_key(.Enter, ui.Mods {}, .Send)
+        }
+        let stop = c.busy && empty
+        let round = v.style(ui.Style { bg: .Some(accent()), radius: 17.0 })
+        v.stack("go", ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), style: round }) { mut v =>
+            v.canvas_static("sign", ui.Size { w: 34.0, h: 34.0 }) { mut g => sign(stop, mut g) }
+        }
+        v.on_click(if stop { .Stop } else { .Send })
+        v.describe_label(if stop { "Stop" } else { "Send" })
+    }
+}
+
+fn sign(stop: bool, mut g: ui.canvas.Ctx) {
+    if stop {
+        g.line(ui.canvas.Pt.new(12.5, 17.0), ui.canvas.Pt.new(21.5, 17.0), ui.canvas.StrokeStyle { width: 9.0, ink: raised() })
+    } else {
+        let st = ui.canvas.StrokeStyle { width: 1.8, ink: raised() }
+        g.line(ui.canvas.Pt.new(17.0, 24.5), ui.canvas.Pt.new(17.0, 10.5), st)
+        g.line(ui.canvas.Pt.new(11.5, 16.0), ui.canvas.Pt.new(17.0, 10.5), st)
+        g.line(ui.canvas.Pt.new(22.5, 16.0), ui.canvas.Pt.new(17.0, 10.5), st)
+    }
+}

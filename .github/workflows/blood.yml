@@ -36,12 +36,12 @@ jobs:
             -InstallRoot "$(cygpath -w "$RUNNER_TEMP/blood")" -NoPathUpdate
           cygpath -w "$RUNNER_TEMP/blood/bin" >>"$GITHUB_PATH"
       - name: Check and test the Blood version
-        working-directory: experiments/blood/slice
+        working-directory: experiments/blood
         run: |
           blood --version
           time blood check
           time blood test
-          time blood build slice.main -o slice.exe
+          time blood build slice.main -o slice/slice.exe
       - name: Notice deliberate bugs
         run: python experiments/blood/mutants.py
       - name: Build the Rust version and the fake claude
@@ -50,3 +50,37 @@ jobs:
           cargo build --locked --release -p testkit --bin fake-claude
       - name: Try both
         run: python experiments/blood/try.py experiments/blood/slice/slice.exe experiments/blood/rust/target/release/slice-rust.exe target/release/fake-claude.exe
+
+  window:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static # as in checks.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - name: Install Blood 0.0.30
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip
+          curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309/tools/install/install.ps1
+          cat >SHA256SUMS.txt <<'SUMS'
+          cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec  blood-0.0.30-windows-x86_64.zip
+          SUMS
+          sha256sum -c SHA256SUMS.txt
+          pwsh -File install.ps1 -ArchivePath blood-0.0.30-windows-x86_64.zip -ChecksumsPath SHA256SUMS.txt \
+            -InstallRoot "$(cygpath -w "$RUNNER_TEMP/blood")" -NoPathUpdate
+          cygpath -w "$RUNNER_TEMP/blood/bin" >>"$GITHUB_PATH"
+      - name: Build both windows
+        run: |
+          (cd experiments/blood && time blood build chat.main -o chat.exe)
+          cargo build --locked --release -p proven-window -p proven-engine --bins --example demo-claude
+      - name: Use both like a person would, and measure them
+        shell: pwsh
+        run: experiments/blood/window/compare.ps1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: two-windows
+          path: shots
+          retention-days: 7

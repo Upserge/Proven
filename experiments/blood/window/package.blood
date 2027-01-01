@@ -1,0 +1,17 @@
+/// One chat screen of Proven, in Blood's own window library. It runs `claude` with the slice's gate.
+Package {
+    name: "chat"
+    version: "0.1.0"
+    entry: "chat.main"
+    deps: [
+        Dep { name: "slice", source: .Path { path: "../slice" } },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+        Dep { name: "ui.doc", source: .Blood },
+        Dep { name: "ui.authority", source: .Blood },
+        Dep { name: "ui.tokens", source: .Blood },
+        Dep { name: "md", source: .Blood },
+    ]
+    // No console next to the window.
+    ffi: .Some { value: Ffi { symbols: [], windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } } }
+}

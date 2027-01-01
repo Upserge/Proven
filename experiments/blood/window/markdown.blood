@@ -1,0 +1,189 @@
+/// Claude's Markdown as pieces to draw. Finished blocks are read once, so a long reply does not get slower
+/// as it grows. Only the block that is still being written is read again.
+namespace chat.markdown
+
+@derive(Copy, Eq, Hash)
+pub struct Mark { pub bold: bool = false, pub slant: bool = false, pub code: bool = false, pub link: bool = false }
+
+@derive(Eq, Hash)
+pub struct Span { pub text: str, pub mark: Mark = Mark {} }
+
+@derive(Eq, Hash)
+pub enum Kind {
+    Head { level: u64 }
+    Para
+    Code { lang: str }
+    Rule
+}
+
+@derive(Eq, Hash)
+pub struct Piece {
+    pub kind: Kind
+    pub spans: Vec<Span> = []
+    /// What stands before it in a list: "1." or a dot.
+    pub bullet: str = ""
+    pub depth: u64 = 0
+    pub quote: bool = false
+}
+
+pub fn Piece.plain(p: Piece) -> str {
+    let all = ""
+    for s in p.spans { all = "$all${s.text}" }
+    all
+}
+
+pub struct Reply {
+    priv whole: std.bytes.Bytes
+    priv stream: md.EventStream
+    /// How much of `whole` is in `done`.
+    priv read: u64 = 0
+    priv settled: bool = true
+    pub done: Vec<Piece> = []
+    /// The block that is still being written.
+    pub tail: Vec<Piece> = []
+}
+
+pub fn Reply.new() -> Reply {
+    Reply { whole: std.bytes.Bytes.new(), stream: md.EventStream.new(.Gfm) }
+}
+
+pub fn Reply.add(mut r: Reply, text: str) {
+    r.whole.push_str(text)
+    r.settled = false
+    let read = r.read
+    let fresh: Vec<Piece> = []
+    r.stream.feed(std.bytes.of_str(text)) { batch, mut inlines =>
+        for s in batch.sources { read = std.num.max(read, s.end) }
+        pieces(batch, mut inlines, mut fresh)
+    }
+    r.read = read
+    for p in fresh { r.done.push(p.clone()) }
+}
+
+/// Reads the unfinished block again. Once for each picture is enough.
+pub fn Reply.settle(mut r: Reply) {
+    if r.settled { return }
+    r.settled = true
+    let rest = std.text.from_utf8_lossy(r.whole.view_of()[r.read..r.whole.len()])
+    let tail: Vec<Piece> = []
+    md.parse_events(rest, .Gfm) { batch, mut inlines => pieces(batch, mut inlines, mut tail) }
+    r.tail = tail
+}
+
+pub fn read(text: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    md.parse_events(text, .Gfm) { batch, mut inlines => pieces(batch, mut inlines, mut out) }
+    out
+}
+
+fn words(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+fn one(e: md.Inline, mut now: Mark, mut out: Vec<Span>) {
+    match e {
+        .Text { text } => out.push(Span { text: words(text), mark: now })
+        .Code { text } => out.push(Span { text: words(text), mark: Mark { code: true, ..now } })
+        // Never anything but text: the person sees what claude wrote.
+        .Html { text } => out.push(Span { text: words(text), mark: now })
+        .Autolink { text, .. } => out.push(Span { text: words(text), mark: Mark { link: true, ..now } })
+        .Open { tag: .Strong } => now.bold = true
+        .Close { tag: .Strong } => now.bold = false
+        .Open { tag: .Em } => now.slant = true
+        .Close { tag: .Em } => now.slant = false
+        .Link { .. } | .Image { .. } => now.link = true
+        .EndLink | .EndImage => now.link = false
+        .Break { kind: .Soft } => out.push(Span { text: " ", mark: now })
+        .Break { .. } => out.push(Span { text: "\n", mark: now })
+        _ => {}
+    }
+}
+
+fn spans_of(text: [u8], mut inlines: md.Inlines, cell: bool) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let now = Mark {}
+    if cell {
+        inlines.parse_cell(text) { e => one(e, mut now, mut out) }
+    } else {
+        inlines.parse(text) { e => one(e, mut now, mut out) }
+    }
+    out
+}
+
+fn pieces(batch: md.Batch, mut inlines: md.Inlines, mut out: Vec<Piece>) {
+    let depth: u64 = 0
+    let quotes: u64 = 0
+    let bullet = ""
+    for e in batch.events {
+        let quote = quotes > 0
+        match e {
+            .Quote { count } => quotes += count
+            .EndQuote { count } => quotes -= std.num.min(quotes, count)
+            .Item { kind, position, task } => {
+                if position is .First { .. } { depth += 1 }
+                bullet = match task {
+                    .Checked => "☑"
+                    .Unchecked => "☐"
+                    .None => match kind { .Ordered { start } => "$start.", .Bullet => "•" }
+                }
+            }
+            .EndList { count, .. } => depth -= std.num.min(depth, count)
+            .EndItem => bullet = ""
+            .Heading { level, text } => {
+                out.push(Piece { kind: .Head { level }, spans: spans_of(text.slice(batch.text), mut inlines, false), quote })
+            }
+            .Para { text, .. } => {
+                let spans = spans_of(text.slice(batch.text), mut inlines, false)
+                out.push(Piece { kind: .Para, spans, bullet, depth, quote })
+                bullet = ""
+            }
+            .Rule => out.push(Piece { kind: .Rule })
+            .Code { info, text } => {
+                let lang = words(info.slice(batch.text))
+                let text = words(text.slice(batch.text)).trim_end()
+                out.push(Piece { kind: .Code { lang }, spans: [Span { text }], depth, quote })
+            }
+            .Raw { text } => out.push(Piece { kind: .Para, spans: [Span { text: words(text.slice(batch.text)) }], depth, quote })
+            .Table { text, layout } => {
+                let text = table(batch, text.slice(batch.text), layout, mut inlines)
+                out.push(Piece { kind: .Code { lang: "" }, spans: [Span { text }], depth, quote })
+            }
+        }
+    }
+}
+
+/// A table as text with even columns, the way the present window shows it.
+fn table(batch: md.Batch, text: [u8], layout: md.TableLayout, mut inlines: md.Inlines) -> str {
+    let rows: Vec<Vec<str>> = []
+    let head: Vec<str> = []
+    for c in layout.start..layout.end { head.push(cell(batch.columns[c].cell.slice(text), mut inlines)) }
+    rows.push(head)
+    let at = layout.body
+    let cells: Vec<md.Span> = []
+    while at < text.len {
+        let end = std.bytes.find_byte(text, at, text.len, '\n')
+        let line = text[at..end]
+        md.split_table_row(line, mut cells)
+        let row: Vec<str> = []
+        for s in cells { row.push(cell(s.slice(line), mut inlines)) }
+        rows.push(row)
+        at = end + 1
+    }
+    let out = std.bytes.Bytes.new()
+    for r in 0..rows.len() {
+        if r > 0 { out.push_str("\n") }
+        for c in 0..rows[r].len() {
+            let wide: u64 = 0
+            for other in rows { if c < other.len() { wide = std.num.max(wide, other[c].char_count()) } }
+            out.push_str(rows[r][c])
+            if c + 1 < rows[r].len() {
+                for _ in rows[r][c].char_count()..wide + 3 { out.push_str(" ") }
+            }
+        }
+    }
+    out.into_str_lossy()
+}
+
+fn cell(text: [u8], mut inlines: md.Inlines) -> str {
+    let all = ""
+    for s in spans_of(text, mut inlines, true) { all = "$all${s.text}" }
+    all
+}

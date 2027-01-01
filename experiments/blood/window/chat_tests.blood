@@ -1,0 +1,161 @@
+/// Plays both `claude` and the person, on the real screen but without a window.
+namespace chat
+
+struct Play { c: Chat, scene: ui.Scene<Msg>, shell: ui.Window }
+
+fn on(mut c: Chat, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut c, move m)
+    move cmds
+}
+
+fn open() -> Option<Play> {
+    let c = Chat.new("folder")?
+    let p = Play { c: move c, scene: ui.Scene.open_in<Msg>(1, 64, 1100.0, 760.0), shell: ui.Window.headless(.Light) }
+    p.scene.prefer(.Instant)
+    p.show()
+    .Some(move p)
+}
+
+fn Play.show(mut p: Play) {
+    p.c.settle()
+    p.scene.invalidate()
+    let _ = p.scene.step_with(p.c, mut p.shell, ui.OutlineText {}, draw)
+}
+
+fn Play.does(mut p: Play, e: ui.Input) {
+    p.scene.input_with(mut p.c, e, draw, on)
+    p.show()
+}
+
+fn Play.hears(mut p: Play, line: str) {
+    p.c.hear(std.bytes.of_str(line), 5)
+    p.show()
+}
+
+/// What was sent to `claude` since the last look.
+fn Play.sent(mut p: Play) -> str {
+    let s = p.c.out.to_str() ?? "not text"
+    p.c.out.clear()
+    s
+}
+
+fn ask(id: str, command: str) -> str {
+    "{\"type\":\"control_request\",\"request_id\":\"$id\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"$command\"}}}"
+}
+
+fn button(card: u64, name: str) -> ui.Id {
+    ui.key("all").child("main").child("foot").child("card$card").child("answers").child(name)
+}
+
+fn box_id() -> ui.Id { ui.key("all").child("main").child("foot").child("say").child("type").child("box") }
+
+test "the person allows what the card shows, once" {
+    let .Some(p) = open() else { assert false; return }
+    p.hears(ask("r1", "ls"))
+    assert p.c.cards[0].shown == "{\n  \"command\": \"ls\"\n}"
+    p.c.cards[0].settled = true
+    p.show()
+    p.does(.Activate { id: button(1, "allow") })
+    let sent = p.sent()
+    assert sent.contains("\"behavior\":\"allow\"") && sent.contains("\"updatedInput\":{\"command\":\"ls\"}")
+    assert p.c.cards.is_empty()
+    p.does(.Activate { id: button(1, "allow") })
+    assert p.sent().is_empty()
+}
+
+test "a click that comes too early allows nothing, but may say no" {
+    let .Some(p) = open() else { assert false; return }
+    p.hears(ask("r1", "ls"))
+    p.does(.Activate { id: button(1, "allow") })
+    update(mut p.c, .Answer { card: 1, yes: true })
+    assert p.sent().is_empty() && p.c.cards.len() == 1
+    p.does(.Activate { id: button(1, "deny") })
+    assert p.sent().contains("\"behavior\":\"deny\"")
+}
+
+test "a request that was asked again has only its new card" {
+    let .Some(p) = open() else { assert false; return }
+    p.hears(ask("r1", "safe"))
+    update(mut p.c, .Settled { card: 1 })
+    p.hears(ask("r1", "dangerous"))
+    assert p.c.cards.len() == 1 && p.c.cards[0].shown.contains("dangerous") && !p.c.cards[0].settled
+    update(mut p.c, .Answer { card: 1, yes: true })
+    assert p.sent().is_empty()
+}
+
+test "a cancelled request and the end of claude take the card away" {
+    let .Some(p) = open() else { assert false; return }
+    p.hears(ask("r1", "ls"))
+    p.hears("{\"type\":\"control_cancel_request\",\"request_id\":\"r1\"}")
+    assert p.c.cards.is_empty()
+    p.hears(ask("r2", "ls"))
+    update(mut p.c, .Settled { card: 2 })
+    p.c.ended("gone")
+    assert p.c.cards.is_empty()
+    update(mut p.c, .Answer { card: 2, yes: true })
+    assert p.sent().is_empty()
+}
+
+test "Enter sends, and Shift and Enter begins a line" {
+    let .Some(p) = open() else { assert false; return }
+    p.does(.Focus { id: box_id() })
+    p.does(.Key { key: .Char { ch: 'a' } })
+    p.does(.Key { key: .Char { ch: 'b' } })
+    p.does(.Key { key: .Enter, mods: ui.Mods { shift: true } })
+    p.does(.Key { key: .Char { ch: 'c' } })
+    assert p.c.draft.text() == "ab\nc"
+    p.does(.Key { key: .Enter })
+    assert p.sent().contains("\"content\":\"ab\\nc\"")
+    assert p.c.draft.is_empty() && p.c.busy
+    p.does(.Key { key: .Enter })
+    assert p.sent().is_empty()
+    // The box can still be typed in.
+    p.does(.Key { key: .Char { ch: 'd' } })
+    assert p.c.draft.text() == "d"
+}
+
+test "Enter in the message box never allows" {
+    let .Some(p) = open() else { assert false; return }
+    p.does(.Focus { id: box_id() })
+    p.hears(ask("r1", "ls"))
+    p.c.cards[0].settled = true
+    p.show()
+    p.does(.Key { key: .Enter })
+    p.does(.Key { key: .Space })
+    assert p.sent().is_empty() && p.c.cards.len() == 1
+}
+
+test "Enter on the button itself does not allow either" {
+    let .Some(p) = open() else { assert false; return }
+    p.hears(ask("r1", "ls"))
+    p.c.cards[0].settled = true
+    p.show()
+    p.does(.Focus { id: button(1, "allow") })
+    p.does(.Key { key: .Enter })
+    assert p.sent().is_empty()
+    p.does(.Key { key: .Space })
+    assert p.sent().contains("allow")
+}
+
+fn all(r: chat.markdown.Reply) -> Vec<chat.markdown.Piece> {
+    let out = r.done.clone()
+    for p in r.tail { out.push(p.clone()) }
+    out
+}
+
+test "a reply reads the same whatever the pieces it came in" {
+    let text = "# One\n\nA **bold** `code` and [link](https://x.y).\n\n1. a\n2. *b*\n\n```rs\nlet x = 1;\n\nlet y\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> said\n\n<b>raw</b> ok\n"
+    let want = chat.markdown.read(text)
+    assert want.len() == 8
+    for size in [1u64, 3, 7, 50] {
+        let r = chat.markdown.Reply.new()
+        let at: u64 = 0
+        while at < text.len() {
+            let end = std.num.min(at + size, text.len())
+            r.add(text[at..end])
+            r.settle()
+            at = end
+        }
+        assert all(r) == want
+    }
+}

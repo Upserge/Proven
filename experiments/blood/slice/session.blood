@@ -72,6 +72,9 @@ pub fn Session.hear(mut s: Session, line: [u8], mut out: std.bytes.Bytes) -> Upd
     }
 }
 
+/// Whether this card can still be answered.
+pub fn Session.waits_for(s: Session, card: u64) -> bool { s.cards.any { c => c.card == card } }
+
 /// The person answered a card. Returns false if that card is not on screen any more.
 pub fn Session.answer(mut s: Session, card: u64, yes: bool, mut out: std.bytes.Bytes) -> bool {
     for i in 0..s.cards.len() {

@@ -121,38 +121,43 @@ pub fn update(
     }
     found(version);
 
-    let setup = own.join(SETUP);
-    let ran = std::cell::Cell::new(false);
+    let (setup, part) = (own.join(SETUP), own.join("download"));
     let result = (|| {
-        let mut file = match File::create(&setup) {
-            // The installer still runs for a window that has closed meanwhile.
+        // The installer can still run for a window that has closed meanwhile.
+        match OpenOptions::new().write(true).open(&setup) {
             Err(e) if cfg!(windows) && e.raw_os_error() == Some(IN_USE) => return Ok(Outcome::Busy),
-            file => file.map_err(text)?,
-        };
+            _ => {}
+        }
+        // Under another name, because an installer that was cut off runs again when the person signs in.
+        let mut file = File::create(&part).map_err(text)?;
         system.get(&format!("{from}{SETUP}"), news.size, &mut file)?;
         drop(file);
-        // Kept open until the installer is done, so that nobody can put another one in its place.
-        let checked = hold(&setup).map_err(text)?;
-        if !same(&checked, &news).map_err(text)? {
-            return Err("The download is damaged or not the one that was announced.".into());
-        }
+        let right = |file: &Path| {
+            // Kept open until the installer is done, so that nobody can put another one in its place.
+            let checked = hold(file).map_err(text)?;
+            if same(&checked, &news).map_err(text)? {
+                Ok(checked)
+            } else {
+                Err("The download is damaged or not the one that was announced.".to_owned())
+            }
+        };
+        drop(right(&part)?);
         if !may() {
             return Ok(Outcome::Refused);
         }
-        ran.set(true);
+        std::fs::rename(&part, &setup).map_err(text)?;
+        let checked = right(&setup)?;
         system.run(&setup, programs)?;
         drop(checked);
         if installed(programs) == Some(version) {
+            let _ = std::fs::remove_file(&setup);
             Ok(Outcome::Installed(version))
         } else {
             Err("The installer ended without installing it.".into())
         }
     })();
-    // One that was cut off runs again when the person signs in, so it stays until the next download.
-    if result.is_ok() || !ran.get() {
-        // The next download replaces it if this fails.
-        let _ = std::fs::remove_file(&setup);
-    }
+    // The next download replaces it if this fails.
+    let _ = std::fs::remove_file(&part);
     result
 }
 

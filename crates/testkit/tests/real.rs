@@ -37,8 +37,8 @@ fn turn(s: &Session, rx: &Receiver<Update>, allow: bool) -> (u32, String, String
     loop {
         match next(rx) {
             Update::Card { card, tool, details, .. } => {
-                assert!(tool == "Write" || tool == "Edit");
-                assert!(details.contains("hello.txt"));
+                assert!(tool == "Write" || tool == "Edit" || tool == "Bash");
+                assert!(details.contains(if tool == "Bash" { "made.txt" } else { "hello.txt" }));
                 cards += 1;
                 assert!(if allow { s.allow(card) } else { s.deny(card, "The person said no.") });
             }
@@ -102,6 +102,14 @@ fn full_conversation() {
     std::env::set_var("ANTHROPIC_API_KEY", "dummy-not-real");
     std::env::set_var("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
 
+    // The person once let `claude` do all this without asking. In this app it still has to ask.
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(
+        home.join(".claude/settings.json"),
+        r#"{"permissions":{"allow":["Bash","Edit","Write","WebFetch","Skill"]},"disableAllHooks":true}"#,
+    )
+    .unwrap();
+
     let file = work.join("hello.txt");
     let write = format!("DO {}", serde_json::json!({ "write": file }));
     let (s, rx) = start(&program, &work, None, modes::Mode::Ask);
@@ -121,6 +129,25 @@ fn full_conversation() {
     ));
     let (_, text, _, _) = turn(&s, &rx, true);
     assert!(text.contains("hello.txt\n@@ -1,1 +1,1 @@\n-hi\n+ho"), "{text}");
+
+    // Looking around is not asked about, and whatever else a command does is. So it is in a helper agent.
+    let bash = |command: &str| serde_json::json!({ "call": ["Bash", {"command":command,"description":"x"}] });
+    let agent = |order: Value| {
+        serde_json::json!({ "call": ["Agent", {"description":"d","prompt":format!("DO {order}"),
+            "subagent_type":"general-purpose","run_in_background":false}] })
+    };
+    for (order, asks) in [
+        (serde_json::json!({ "call": ["Read", {"file_path":file}] }), 0),
+        (bash("ls"), 0),
+        (bash("cat hello.txt | head -5"), 0),
+        (bash("touch made.txt"), 1),
+        (agent(bash("ls")), 0),
+        (agent(bash("touch made.txt")), 1),
+    ] {
+        s.say(&format!("DO {order}"));
+        let (cards, _, _, ok) = turn(&s, &rx, false);
+        assert!(cards == asks && ok && !work.join("made.txt").exists(), "{order}: {cards} questions");
+    }
 
     // Files outside the folder that the person names go with the message, pictures as pictures.
     let (words, picture) = (root.join("some words.txt"), root.join("a picture.png"));

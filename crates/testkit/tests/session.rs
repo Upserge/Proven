@@ -438,3 +438,71 @@ fn a_project_cannot_supply_what_claude_runs() {
     assert!(!project.join("ran").exists());
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// What `claude` hears when it is about to use this tool.
+fn hears(r: &Run, tool: &str, input: &serde_json::Value) -> &'static str {
+    r.s.say(&format!("use {tool} {input}"));
+    let answer = r.text();
+    for (decision, word) in [("ask", "ask"), ("deny", "deny")] {
+        if answer.contains(&format!(r#""permissionDecision":"{decision}""#)) {
+            return word;
+        }
+    }
+    assert!(answer.contains(r#""response":{}"#) && answer.contains(r#""subtype":"success""#), "{answer}");
+    "go on"
+}
+
+#[test]
+fn every_tool_is_decided_before_it_runs() {
+    let at = folder("guarded").canonicalize().unwrap();
+    let at = proven_harness::locate::folder(&at).unwrap();
+    for (mode, edit) in [(Mode::Plan, "ask"), (Mode::Ask, "ask"), (Mode::Edits, "go on")] {
+        let r = Run::start(None, at.clone(), mode);
+        for (tool, input, want) in [
+            ("Read", serde_json::json!({"file_path":at.join("guarded")}), "go on"),
+            ("Write", serde_json::json!({"file_path":at.join("new.txt"),"content":"x"}), edit),
+            ("Write", serde_json::json!({"file_path":at.join("../new.txt"),"content":"x"}), "ask"),
+            ("Bash", serde_json::json!({"command":"cargo test"}), "ask"),
+            ("SomethingNew", serde_json::json!({}), "ask"),
+        ] {
+            assert_eq!(hears(&r, tool, &input), want, "{mode:?} {tool} {input}");
+        }
+        r.s.say("odd-use");
+        assert!(matches!(r.next(), Update::Unknown(_)));
+        assert!(r.text().contains(r#""permissionDecision":"deny""#));
+    }
+    // The newest choice counts.
+    let r = Run::start(None, at.clone(), Mode::Edits);
+    assert!(r.s.set_mode(Mode::Ask));
+    while r.next() != Update::Mode(Mode::Ask) {}
+    while r.next() != Update::Mode(Mode::Ask) {}
+    assert_eq!(hears(&r, "Write", &serde_json::json!({"file_path":at.join("new.txt")})), "ask");
+}
+
+#[test]
+fn a_tool_that_nobody_let_through_ends_claude() {
+    let ends = |r: Run, tool: &str| {
+        assert_eq!(r.next(), Update::Unasked(tool.into()));
+        while !matches!(r.next(), Update::Ended { .. }) {}
+    };
+    // It said nothing at all, or it was told to ask and did not.
+    let r = Run::new();
+    r.s.say("finish u1");
+    ends(r, "");
+    let r = Run::new();
+    assert_eq!(hears(&r, "Bash", &serde_json::json!({"command":"cargo test"})), "ask");
+    r.s.say("finish u1");
+    ends(r, "Bash");
+
+    // With the person's answer it may run, once.
+    let r = Run::new();
+    assert_eq!(hears(&r, "Bash", &serde_json::json!({"command":"cargo test"})), "ask");
+    r.s.say("ask-use cargo test");
+    let (card, _) = r.card();
+    assert!(r.s.allow(card));
+    r.text();
+    r.s.say("finish u1");
+    while !matches!(r.next(), Update::TurnEnded { .. }) {}
+    r.s.say("finish u1");
+    ends(r, "Bash");
+}

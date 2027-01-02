@@ -2,7 +2,7 @@
 //! Lean proves the rules about the source. This would catch a compiler or translation mistake.
 //! Each expected answer is worked out from the whole history, not from the core's own state.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-use proven_core::{approval, chats, facts, history, memory, modes, project};
+use proven_core::{approval, chats, facts, history, memory, modes, project, tools};
 
 struct Rng(u64);
 impl Rng {
@@ -287,4 +287,54 @@ fn a_started_chat_does_no_more_than_the_person_chose() {
             assert_eq!(permit.mode(), all[last.map_or(most, |n| n.min(most))]);
         }
     }
+}
+
+#[test]
+fn tools_are_guarded() {
+    use modes::Mode;
+    use tools::{step, Action, Event as E, Kind};
+    let (mut went, mut ended) = (0, 0);
+    sequences(|r| {
+        let mut t = tools::new();
+        let mut may = std::collections::HashSet::new();
+        for _ in 0..30 {
+            let (what, id) = (r.below(8), r.below(3));
+            let (kind, mode) = (r.below(3), [Mode::Plan, Mode::Ask, Mode::Edits][r.below(3) as usize]);
+            let free = kind == 0 || (kind == 1 && mode == Mode::Edits);
+            let ran = r.below(3) > 0;
+            let (e, want) = match what {
+                0..=3 => {
+                    let (m, _) = modes::step(modes::new(), modes::Event::UserChose { mode, change: 1 });
+                    let (_, modes::Action::Share(permit)) = modes::step(m, modes::Event::StartsChat) else {
+                        panic!("a chat always passes on its mode");
+                    };
+                    let kind =
+                        [Kind::Looks, Kind::Edits, Kind::Other].into_iter().nth(kind as usize).unwrap();
+                    (E::Uses { id, kind, permit }, if free { 1 } else { 2 })
+                }
+                4 => (E::UserAllowed { id }, 0),
+                _ => (E::Finished { id, ran }, if ran && !may.contains(&id) { 3 } else { 0 }),
+            };
+            let (t2, a) = step(t, e);
+            t = t2;
+            let got = match a {
+                Action::Nothing => 0,
+                Action::Go(p) => {
+                    assert_eq!(p.id(), id);
+                    1
+                }
+                Action::Ask => 2,
+                Action::End => 3,
+            };
+            assert_eq!(got, want);
+            if want == 1 || what == 4 {
+                may.insert(id);
+            } else {
+                may.remove(&id);
+            }
+            went += u32::from(want == 1);
+            ended += u32::from(want == 3);
+        }
+    });
+    assert!(went > 10_000 && ended > 10_000, "the test must reach these decisions");
 }

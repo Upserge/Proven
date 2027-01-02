@@ -1306,6 +1306,12 @@ impl Engine {
                 let text = format!("claude was in a mode that you did not choose ({mode}), so it was ended.");
                 Event::Notice { text }
             }
+            Update::Unasked(tool) => {
+                t.end();
+                let text =
+                    format!("claude used a tool ({tool}) without asking this app first, so it was ended.");
+                Event::Notice { text }
+            }
             // Nobody can answer it any more.
             Update::Card { .. } if t.ending => return,
             Update::Card { card, tool, details, call, plan } => {

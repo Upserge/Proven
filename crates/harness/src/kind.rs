@@ -1,0 +1,843 @@
+//! What a tool would do, as far as its name and input say. This decides nothing: the proven core decides
+//! what follows from it. Whatever is not written plainly and known here is `Kind::Other`, which asks the
+//! person, so a mistake in what is left out costs a question and never lets something through.
+use crate::command::{parts, Part, Word};
+use proven_core::tools::Kind;
+use serde_json::Value;
+use std::path::{Component, Path, PathBuf};
+
+/// Tools that only keep `claude`'s own lists and timers, or whose every step is a use of a tool again.
+/// Not `Skill`: the commands written inside a skill run without another word (seen with 2.1.358).
+const INTERNAL: &[&str] = &[
+    "Agent",
+    "AskUserQuestion",
+    "BashOutput",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "EnterPlanMode",
+    "ExitPlanMode",
+    "KillBash",
+    "KillShell",
+    "ListAgents",
+    "ReportFindings",
+    "ScheduleWakeup",
+    "Task",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskOutput",
+    "TaskStop",
+    "TaskUpdate",
+    "TodoWrite",
+    "ToolSearch",
+];
+
+/// Names in a project folder that can make another program run something. Small letters.
+const GUARDED: &[&str] = &[
+    ".bash_profile",
+    ".bashrc",
+    ".cargo",
+    ".claude",
+    ".claude.json",
+    ".devcontainer",
+    ".envrc",
+    ".git",
+    ".gitconfig",
+    ".gitmodules",
+    ".husky",
+    ".idea",
+    ".lsp.json",
+    ".mcp.json",
+    ".profile",
+    ".vscode",
+    ".zprofile",
+    ".zshrc",
+];
+
+/// Shell programs that only look, whatever their options.
+const LOOK: &[&str] =
+    &["basename", "cat", "cmp", "cut", "diff", "dirname", "head", "ls", "pwd", "stat", "tail", "wc"];
+const LOOK_POWERSHELL: &[&str] = &[
+    "cat",
+    "dir",
+    "gc",
+    "gci",
+    "get-childitem",
+    "get-content",
+    "get-location",
+    "ls",
+    "pwd",
+    "select-string",
+    "sls",
+    "test-path",
+    "type",
+];
+/// These do nothing with files that they name.
+const TALK: &[&str] = &["echo", "false", "true", "which", "whoami", "write-host", "write-output"];
+const CHANGE: &[&str] = &["cp", "mkdir", "mv", "rm", "rmdir", "touch"];
+const CHANGE_POWERSHELL: &[&str] = &["copy-item", "move-item", "remove-item"];
+/// Options of programs that only look. Short ones are letters, and long ones never name a file.
+const LONG: &[&str] = &["--all", "--brief", "--bytes", "--color", "--human-readable", "--lines"];
+const LONG_GREP: &[&str] = &[
+    "--color",
+    "--context",
+    "--count",
+    "--exclude",
+    "--exclude-dir",
+    "--extended-regexp",
+    "--files-with-matches",
+    "--fixed-strings",
+    "--glob",
+    "--hidden",
+    "--ignore-case",
+    "--include",
+    "--line-number",
+    "--no-heading",
+    "--no-ignore",
+    "--only-matching",
+    "--recursive",
+    "--type",
+    "--word-regexp",
+];
+/// Small letters.
+const OPTIONS_POWERSHELL: &[&str] = &[
+    "-casesensitive",
+    "-context",
+    "-depth",
+    "-destination",
+    "-directory",
+    "-encoding",
+    "-file",
+    "-force",
+    "-literalpath",
+    "-name",
+    "-path",
+    "-pathtype",
+    "-pattern",
+    "-raw",
+    "-recurse",
+    "-simplematch",
+    "-tail",
+    "-totalcount",
+];
+const GIT: &[&str] = &["blame", "diff", "log", "ls-files", "merge-base", "rev-parse", "show", "status"];
+
+/// A chat's folder, and where `claude` is now.
+#[derive(Clone)]
+pub struct Places {
+    /// The project folder, with every link followed.
+    folder: PathBuf,
+    now: PathBuf,
+    /// The folder in which `claude` keeps what belongs to this project.
+    own: Option<PathBuf>,
+    /// The name that this session has there.
+    session: std::ffi::OsString,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    Project,
+    /// In the project, where a change can make another program run something.
+    Guarded,
+    /// `claude`'s own notes and plans, which it may write.
+    Notes,
+    /// What else `claude` keeps for itself, which it may read.
+    Kept,
+    Elsewhere,
+}
+
+impl Places {
+    /// `transcript` is the file in which `claude` keeps this session.
+    pub fn new(folder: &Path, now: &str, transcript: &str) -> Option<Self> {
+        let folder = folder.canonicalize().ok()?;
+        let own = || {
+            let own = Path::new(transcript).parent()?;
+            let projects = own.parent()?;
+            (own.is_absolute() && projects.file_name()? == "projects").then(|| own.canonicalize().ok())?
+        };
+        let own = plain(transcript).and_then(|_| own());
+        let session = Path::new(transcript).file_stem().unwrap_or_default().to_owned();
+        Some(Self { now: folder.join(plain(now)?), folder, own, session })
+    }
+
+    fn place(&self, path: &str) -> Place {
+        let Some(path) = plain(path) else { return Place::Elsewhere };
+        let Some(real) = real(&self.now.join(&path)) else { return Place::Elsewhere };
+        if let Some(own) = &self.own {
+            let plans = own.ancestors().nth(2).map(|home| home.join("plans"));
+            if real.starts_with(own.join("memory")) || plans.is_some_and(|p| real.starts_with(p)) {
+                return Place::Notes;
+            }
+            if real.starts_with(own) {
+                return Place::Kept;
+            }
+            if let Some(place) = scratch(&real, own, &self.session) {
+                return place;
+            }
+        }
+        let Ok(inside) = real.strip_prefix(&self.folder) else { return Place::Elsewhere };
+        let mut names: Vec<_> = inside.iter().map(|n| n.to_string_lossy().to_lowercase()).collect();
+        // Where helper agents work on a copy of the project.
+        if names.len() > 3 && names[0] == ".claude" && names[1] == "worktrees" {
+            names.drain(..3);
+        }
+        if names.iter().any(|n| GUARDED.contains(&n.as_str())) {
+            Place::Guarded
+        } else {
+            Place::Project
+        }
+    }
+
+    fn can_read(&self, path: &str) -> bool {
+        self.place(path) != Place::Elsewhere
+    }
+
+    /// Can this be changed or deleted? Never the whole folder.
+    fn can_change(&self, path: &str) -> bool {
+        let whole = || plain(path).and_then(|p| real(&self.now.join(p))).is_none_or(|p| p == self.folder);
+        self.place(path) == Place::Project && !whole()
+    }
+}
+
+/// Files that `claude` keeps for this project while it runs, such as what a command in the background said.
+fn scratch(real: &Path, own: &Path, session: &std::ffi::OsStr) -> Option<Place> {
+    let temp = [std::env::temp_dir(), PathBuf::from("/tmp")];
+    let inside = temp.iter().filter_map(|t| real.strip_prefix(t.canonicalize().ok()?).ok()).next()?;
+    let names: Vec<_> = inside.iter().collect();
+    match &names[..] {
+        [app, project, of, rest @ ..]
+            if app.to_string_lossy().starts_with("claude")
+                && Some(*project) == own.file_name()
+                && *of == session =>
+        {
+            let scratchpad = rest.first().is_some_and(|n| *n == "scratchpad");
+            Some(if scratchpad { Place::Notes } else { Place::Kept })
+        }
+        _ => None,
+    }
+}
+
+/// A path that means the same to everyone. `None` for a path on the network, because only looking at one can
+/// send the person's sign-in to a stranger's server, and for everything that Windows reads in its own way.
+fn plain(path: &str) -> Option<PathBuf> {
+    let slash = |c: Option<char>| matches!(c, Some('/' | '\\'));
+    let mut c = path.chars();
+    if path.is_empty() || path.contains('\0') || (slash(c.next()) && slash(c.next())) || path.starts_with('~')
+    {
+        return None;
+    }
+    let path = Path::new(path);
+    let mut all = path.components();
+    let usual = |name: &std::ffi::OsStr| {
+        let name = name.to_string_lossy();
+        // `.git.` and `.git::$INDEX_ALLOCATION` are `.git`.
+        !cfg!(windows) || !(name.contains(':') || name.ends_with(['.', ' ']))
+    };
+    let known = all.all(|part| match part {
+        Component::ParentDir => false,
+        Component::Normal(name) => usual(name),
+        Component::Prefix(_) | Component::RootDir | Component::CurDir => true,
+    });
+    // `C:a` and `\a` depend on more than the folder.
+    let whole = path.is_absolute()
+        || !(path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))));
+    (known && whole).then(|| path.to_path_buf())
+}
+
+/// Where this really is, or would be once it is made.
+fn real(path: &Path) -> Option<PathBuf> {
+    let mut missing = vec![];
+    for at in path.ancestors() {
+        if let Ok(mut real) = at.canonicalize() {
+            real.extend(missing.iter().rev());
+            return Some(real);
+        }
+        // A link that leads to nothing yet can be made to lead somewhere.
+        if at.symlink_metadata().is_ok() {
+            return None;
+        }
+        missing.push(at.file_name()?);
+    }
+    None
+}
+
+/// `ours` are the tools that this app carries itself.
+pub fn kind(tool: &str, input: &Value, ours: bool, at: &Places) -> Kind {
+    if ours {
+        return Kind::Looks;
+    }
+    // `None` when it is there but not text.
+    let text = |name: &str| match input.get(name) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => Some(Some(s.as_str())),
+        Some(_) => None,
+    };
+    let reads = |path: Option<Option<&str>>, needed: bool| match path {
+        Some(Some(p)) if at.can_read(p) => Kind::Looks,
+        Some(None) if !needed && at.can_read(".") => Kind::Looks,
+        _ => Kind::Other,
+    };
+    let edits = |name: &str| match text(name).flatten().map(|p| at.place(p)) {
+        Some(Place::Project) => Kind::Edits,
+        Some(Place::Notes) => Kind::Looks,
+        _ => Kind::Other,
+    };
+    match tool {
+        "Read" => reads(text("file_path"), true),
+        "LSP" => reads(text("filePath"), true),
+        "LS" => reads(text("path"), true),
+        "Grep" => reads(text("path"), false),
+        "Glob" => match text("pattern") {
+            Some(Some(p)) if !p.contains("..") && !p.starts_with(['/', '\\', '~']) && !p.contains(':') => {
+                reads(text("path"), false)
+            }
+            _ => Kind::Other,
+        },
+        "Edit" | "MultiEdit" | "Write" => edits("file_path"),
+        "NotebookEdit" => edits("notebook_path"),
+        // This starts it on another computer.
+        "Agent" | "Task" if input.get("isolation").is_some_and(|i| i != "worktree") => Kind::Other,
+        "Bash" | "PowerShell" if input.get("dangerouslyDisableSandbox").is_none_or(|v| v == false) => {
+            text("command").flatten().map_or(Kind::Other, |c| command(c, tool == "PowerShell", at))
+        }
+        _ if INTERNAL.contains(&tool) => Kind::Looks,
+        _ => Kind::Other,
+    }
+}
+
+fn command(command: &str, powershell: bool, at: &Places) -> Kind {
+    let Some(parts) = parts(command, powershell) else { return Kind::Other };
+    // Where the next program may be. After `cd a` that can still be the folder before, as in `cd a | rm b`.
+    let mut places = vec![at.clone()];
+    let mut all = Kind::Looks;
+    for part in &parts {
+        for at in &places {
+            match one(part, powershell, at) {
+                Kind::Looks => {}
+                Kind::Edits => all = Kind::Edits,
+                Kind::Other => return Kind::Other,
+            }
+        }
+        if let [program, to] = &part.words[..] {
+            if matches!(program.text.to_lowercase().as_str(), "cd" | "set-location") {
+                let Some(to) = path(to, powershell) else { return Kind::Other };
+                let next: Vec<_> =
+                    places.iter().map(|at| Places { now: at.now.join(&to), ..at.clone() }).collect();
+                places.extend(next);
+                if places.len() > 16 {
+                    return Kind::Other;
+                }
+            }
+        }
+    }
+    all
+}
+
+/// The path that the shell makes of this word.
+fn path(word: &Word, powershell: bool) -> Option<String> {
+    let text = &word.text;
+    // PowerShell looks for patterns in quotes too, and a comma makes two paths of one word there.
+    let odd: &[char] = if powershell { &['*', '?', '[', ']', ','] } else { &['*', '?', '[', ']'] };
+    if (powershell || !word.quoted) && text.contains(odd) {
+        return None;
+    }
+    // `alias:a` is not a file there.
+    if powershell && text.char_indices().any(|(at, c)| c == ':' && at != 1) {
+        return None;
+    }
+    // Git Bash writes `C:\a` as `/c/a`.
+    if cfg!(windows) && !powershell && text.starts_with('/') {
+        let mut c = text[1..].chars();
+        let (drive, rest) = (c.next()?, c.as_str());
+        return (drive.is_ascii_alphabetic() && (rest.is_empty() || rest.starts_with('/')))
+            .then(|| format!("{drive}:/{}", rest.trim_start_matches('/')));
+    }
+    Some(text.clone())
+}
+
+fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
+    let can_read = |w: &&Word| path(w, powershell).is_some_and(|p| at.can_read(&p));
+    let can_change = |w: &&Word| path(w, powershell).is_some_and(|p| at.can_change(&p));
+    if !at.can_read(".") {
+        return Kind::Other;
+    }
+    let writes = part.writes.iter().filter(|w| w.text != "/dev/null").collect::<Vec<_>>();
+    if !writes.iter().all(can_change) {
+        return Kind::Other;
+    }
+    let kind = if writes.is_empty() { Kind::Looks } else { Kind::Edits };
+    let Some((program, rest)) = part.words.split_first() else { return kind };
+    let small = program.text.to_lowercase();
+    let program = if powershell { small.as_str() } else { program.text.as_str() };
+    // After `--`, a file can begin with a dash.
+    if rest.iter().any(|w| w.text == "--") && program != "git" {
+        return Kind::Other;
+    }
+    let (options, files): (Vec<_>, Vec<_>) = rest.iter().partition(|w| w.text.starts_with('-'));
+    let simple = |w: &Word| !w.text.contains(['/', '\\', '~', ':', '*', '?', '[']) && !w.text.contains("..");
+    let from = |w: &Word, long: &[&str]| long.contains(&w.text.split('=').next().unwrap_or_default());
+    // Short options, all in one word.
+    let short = |w: &Word, letters: &str| {
+        !w.text.starts_with("--") && w.text.chars().skip(1).all(|c| c.is_ascii_digit() || letters.contains(c))
+    };
+    let usual = |w: &&Word| {
+        if powershell {
+            OPTIONS_POWERSHELL.contains(&w.text.to_lowercase().as_str())
+        } else if w.text.starts_with("--") {
+            from(w, LONG)
+        } else {
+            simple(w)
+        }
+    };
+    if program == "git" {
+        return if git(rest, at) { kind } else { Kind::Other };
+    }
+    let looks = if powershell { LOOK_POWERSHELL } else { LOOK };
+    let changes = if powershell { CHANGE_POWERSHELL } else { CHANGE };
+    let good = if TALK.contains(&program) {
+        true
+    } else if changes.contains(&program) {
+        let known = |w: &&Word| if powershell { usual(w) } else { short(w, "Radfinprv") };
+        let good = !files.is_empty()
+            && options.iter().all(known)
+            && files.iter().all(can_change)
+            && (!matches!(program, "cp" | "copy-item") || copies(&files, powershell, at));
+        return if good { Kind::Edits } else { Kind::Other };
+    } else if program == "cut" && !powershell {
+        // `-d/`
+        files.iter().all(can_read)
+    } else if looks.contains(&program) {
+        // This goes through folders, and follows the links in them.
+        let deep = program == "diff" && options.iter().any(|w| w.text.contains('r'));
+        !deep && options.iter().all(usual) && files.iter().all(can_read)
+    } else if powershell {
+        matches!((program, rest), ("cd" | "set-location", [to]) if can_read(&to))
+    } else {
+        match program {
+            "cd" => matches!(rest, [to] if can_read(&to)),
+            "date" => rest.iter().all(|w| w.text.starts_with('+') || w.text == "-u"),
+            // The first word is what to look for.
+            "grep" | "rg" => {
+                let known = |w: &&Word| from(w, LONG_GREP) || short(w, "ABCEFHPacghilmnoqrstvwx");
+                // Otherwise a file could be in its place.
+                let pattern = files.first().is_some_and(|w| w.quoted || simple(w));
+                pattern && options.iter().all(known) && files[1..].iter().all(can_read)
+            }
+            "find" => {
+                let known = [
+                    "-name",
+                    "-iname",
+                    "-type",
+                    "-maxdepth",
+                    "-mindepth",
+                    "-not",
+                    "-o",
+                    "-path",
+                    "-size",
+                    "-print",
+                ];
+                let starts = rest.iter().position(|w| w.text.starts_with('-')).unwrap_or(rest.len());
+                let after_option = |i: usize| i > starts;
+                options.iter().all(|w| known.contains(&w.text.as_str()))
+                    && rest.iter().enumerate().all(|(i, w)| {
+                        w.text.starts_with('-')
+                            || if after_option(i) { w.quoted || simple(w) } else { can_read(&w) }
+                    })
+            }
+            // Only printing lines, as in `sed -n '1,50p' file`.
+            "sed" => matches!(rest, [n, lines, files @ ..] if n.text == "-n"
+                && lines.text.ends_with('p')
+                && lines.text.chars().all(|c| c.is_ascii_digit() || ",$p".contains(c))
+                && files.iter().all(|w| !w.text.starts_with('-') && can_read(&w))),
+            "sort" => options.iter().all(|w| short(w, "MVbfhknrsu,")) && files.iter().all(can_read),
+            // A second file would be written to.
+            "uniq" => {
+                options.iter().all(|w| short(w, "cdiu")) && files.len() < 2 && files.iter().all(can_read)
+            }
+            "tr" => true,
+            _ => false,
+        }
+    };
+    if good {
+        kind
+    } else {
+        Kind::Other
+    }
+}
+
+/// Does every file that this copies go to a place that can be changed? There, a link with the name of the
+/// file can lead somewhere else.
+fn copies(files: &[&Word], powershell: bool, at: &Places) -> bool {
+    let Some((to, from)) = files.split_last() else { return false };
+    let Some(to) = path(to, powershell) else { return false };
+    let into = at.now.join(&to);
+    from.iter().all(|f| {
+        let Some(f) = path(f, powershell) else { return false };
+        let target = match Path::new(&f).file_name() {
+            Some(name) if into.is_dir() => Path::new(&to).join(name),
+            Some(_) => PathBuf::from(&to),
+            None => return false,
+        };
+        // A folder that is copied into another one can meet such links anywhere in it.
+        let meets = at.now.join(&f).is_dir() && at.now.join(&target).symlink_metadata().is_ok();
+        !meets && target.to_str().is_some_and(|t| at.can_change(t))
+    })
+}
+
+/// Only looks at the repository. Other options could name a program or a file to write to.
+fn git(rest: &[Word], at: &Places) -> bool {
+    let rest = match rest {
+        [no_pager, rest @ ..] if no_pager.text == "--no-pager" => rest,
+        _ => rest,
+    };
+    let Some((action, rest)) = rest.split_first() else { return false };
+    let known = |w: &str| {
+        let name = w.split('=').next().unwrap_or(w);
+        let digits = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit());
+        digits(&w[1..])
+            || ["-n", "-U", "-L"].iter().any(|o| w.strip_prefix(o).is_some_and(digits))
+            || [
+                "-1",
+                "-a",
+                "-b",
+                "-n",
+                "-p",
+                "-s",
+                "-u",
+                "-w",
+                "--",
+                "--abbrev-commit",
+                "--abbrev-ref",
+                "--all",
+                "--author",
+                "--branch",
+                "--cached",
+                "--date",
+                "--decorate",
+                "--format",
+                "--graph",
+                "--is-inside-work-tree",
+                "--name-only",
+                "--name-status",
+                "--no-color",
+                "--no-merges",
+                "--numstat",
+                "--oneline",
+                "--others",
+                "--exclude-standard",
+                "--patch",
+                "--porcelain",
+                "--pretty",
+                "--reverse",
+                "--short",
+                "--shortstat",
+                "--show-current",
+                "--show-toplevel",
+                "--since",
+                "--staged",
+                "--stat",
+                "--summary",
+                "--until",
+                "--verify",
+            ]
+            .contains(&name)
+    };
+    // `git diff` compares any two files when one is outside the repository.
+    let inside = |w: &Word| {
+        let text = w.text.replace("...", "..");
+        if text.contains("..") {
+            // `main..feature/a`, and not `../a`
+            return text != ".."
+                && text.split("..").all(|end| !end.starts_with(['/', '\\', '.']) && !end.contains(':'));
+        }
+        // `HEAD:src/a.rs` is a file in the repository.
+        match text.split_once(':') {
+            Some((_, file)) => file.is_empty() || plain(file).is_some_and(|f| f.is_relative()),
+            None => at.can_read(&text),
+        }
+    };
+    GIT.contains(&action.text.as_str())
+        && at.can_read(".")
+        && rest.iter().all(|w| if w.text.starts_with('-') { known(&w.text) } else { inside(w) })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    struct Home {
+        root: PathBuf,
+        at: Places,
+    }
+
+    impl Home {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("proven-kind-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for d in ["work/src", "work/.git/hooks", "work/new", "away", "home/.claude/projects/-work"] {
+                std::fs::create_dir_all(root.join(d)).unwrap();
+            }
+            for f in ["work/a.txt", "work/src/b.rs", "away/c.txt"] {
+                std::fs::write(root.join(f), "x").unwrap();
+            }
+            let root = root.canonicalize().unwrap();
+            let transcript = root.join("home/.claude/projects/-work/s1.jsonl");
+            let work = crate::locate::folder(&root.join("work")).unwrap();
+            let transcript = transcript.to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
+            let at = Places::new(&work, work.to_str().unwrap(), &transcript).unwrap();
+            Self { root, at }
+        }
+        /// A path in the test folder, as `claude` would write it.
+        fn path(&self, p: &str) -> String {
+            let p = p.split('/').fold(self.root.clone(), |r, n| r.join(n));
+            p.to_str().unwrap().trim_start_matches(r"\\?\").to_owned()
+        }
+        fn is(&self, tool: &str, input: &Value) -> char {
+            match kind(tool, input, false, &self.at) {
+                Kind::Looks => 'l',
+                Kind::Edits => 'e',
+                Kind::Other => 'o',
+            }
+        }
+    }
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn tools() {
+        let h = Home::new("tools");
+        for (tool, key, path, want) in [
+            ("Read", "file_path", "work/a.txt", 'l'),
+            ("Read", "file_path", "work/.git/config", 'l'),
+            ("Read", "file_path", "away/c.txt", 'o'),
+            ("Read", "file_path", "home/.claude/projects/-work/s1/tool-results/a.txt", 'l'),
+            ("Read", "file_path", "home/.claude/settings.json", 'o'),
+            ("Read", "path", "work/a.txt", 'o'),
+            ("Grep", "path", "work/src", 'l'),
+            ("Grep", "path", "away", 'o'),
+            ("LS", "path", "work", 'l'),
+            ("Edit", "file_path", "work/a.txt", 'e'),
+            ("Write", "file_path", "work/new/deep/er.txt", 'e'),
+            ("Write", "file_path", "work/.git/hooks/pre-commit", 'o'),
+            ("Write", "file_path", "work/.GIT/hooks/pre-commit", 'o'),
+            ("Write", "file_path", "work/.claude/settings.json", 'o'),
+            ("Write", "file_path", "work/.mcp.json", 'o'),
+            ("Write", "file_path", "work/src/.vscode/tasks.json", 'o'),
+            ("Write", "file_path", "work/.claude/worktrees/one/a.txt", 'e'),
+            ("Write", "file_path", "work/.claude/worktrees/one/.claude/a.txt", 'o'),
+            ("Write", "file_path", "away/new.txt", 'o'),
+            ("Write", "file_path", "home/.claude/projects/-work/memory/MEMORY.md", 'l'),
+            ("Write", "file_path", "home/.claude/plans/a.md", 'l'),
+            ("Write", "file_path", "home/.claude/projects/-work/s1.jsonl", 'o'),
+            ("Write", "file_path", "home/.claude/settings.json", 'o'),
+            ("NotebookEdit", "notebook_path", "work/n.ipynb", 'e'),
+            ("NotebookEdit", "file_path", "work/n.ipynb", 'o'),
+        ] {
+            assert_eq!(h.is(tool, &json!({key: h.path(path)})), want, "{tool} {path}");
+        }
+        for (tool, input, want) in [
+            ("Read", json!({"file_path":"src/b.rs"}), 'l'),
+            ("Read", json!({"file_path":"src/../../away/c.txt"}), 'o'),
+            ("Read", json!({"file_path":"~/a"}), 'o'),
+            ("Read", json!({"file_path":"//server/share/a"}), 'o'),
+            ("Read", json!({"file_path":"\\\\server\\share\\a"}), 'o'),
+            ("Read", json!({"file_path":["a.txt"]}), 'o'),
+            ("Read", json!({}), 'o'),
+            ("Grep", json!({"pattern":"x"}), 'l'),
+            ("Grep", json!({"pattern":"x","path":7}), 'o'),
+            ("Glob", json!({"pattern":"**/*.rs"}), 'l'),
+            ("Glob", json!({"pattern":"../*"}), 'o'),
+            ("Glob", json!({"pattern":"/etc/*"}), 'o'),
+            ("Agent", json!({"prompt":"x"}), 'l'),
+            ("Agent", json!({"prompt":"x","isolation":"remote"}), 'o'),
+            ("TodoWrite", json!({}), 'l'),
+            ("Skill", json!({"skill":"a"}), 'o'),
+            ("WebFetch", json!({"url":"http://a"}), 'o'),
+            ("WebSearch", json!({"query":"a"}), 'o'),
+            ("mcp__github__get_issue", json!({}), 'o'),
+            ("Monitor", json!({"command":"ls"}), 'o'),
+            ("SomethingNew", json!({}), 'o'),
+            ("read", json!({"file_path":"a.txt"}), 'o'),
+            ("", json!({}), 'o'),
+            ("Bash", json!({}), 'o'),
+            ("Bash", json!({"command":"ls","dangerouslyDisableSandbox":true}), 'o'),
+            ("Bash", json!({"command":"ls","run_in_background":true}), 'l'),
+        ] {
+            assert_eq!(h.is(tool, &input), want, "{tool} {input}");
+        }
+        assert!(matches!(kind("mcp__ours__a", &json!({}), true, &h.at), Kind::Looks));
+    }
+
+    #[test]
+    fn commands() {
+        let h = Home::new("commands");
+        for command in [
+            "ls",
+            "ls -la src",
+            "pwd && ls --color=auto",
+            "cat a.txt src/b.rs | head -20",
+            "head -n 5 a.txt; tail -n 5 a.txt",
+            "cd src && ls && git status",
+            "git status --short",
+            "git log --oneline -5",
+            "git --no-pager log -n5 --format='%h %s'",
+            "git diff main...feature/a -- src",
+            "git diff HEAD~1 --stat",
+            "git show HEAD:src/b.rs",
+            "grep -rn 'fn \\(a\\)' src 2>/dev/null",
+            "grep -rn --include=*.rs foo .",
+            "grep '/api/v1' a.txt",
+            "rg -n foo -g '*.rs'",
+            "find . -name '*.rs' -type f",
+            "find src -maxdepth 2",
+            "sed -n '1,50p' a.txt",
+            "wc -l a.txt > /dev/null",
+            "sort -u a.txt | uniq -c | sort -rn",
+            "cut -d/ -f1 a.txt | tr a-z A-Z",
+            "echo /etc/passwd",
+        ] {
+            assert_eq!(h.is("Bash", &json!({ "command": command })), 'l', "{command}");
+        }
+        for command in [
+            "touch b.txt",
+            "mkdir -p new/a/b",
+            "rm -rf src",
+            "rm a.txt && ls",
+            "mv a.txt new",
+            "cp a.txt new/b.txt",
+            "cp -r src new",
+            "echo hi > out.txt",
+            "cat a.txt >> src/b.rs",
+            "cd src && rm b.rs",
+        ] {
+            assert_eq!(h.is("Bash", &json!({ "command": command })), 'e', "{command}");
+        }
+        let away = h.path("away/c.txt");
+        let cat = format!("cat '{away}'");
+        for command in [
+            cat.as_str(),
+            "cat /etc/passwd",
+            "cat ~/.ssh/id",
+            "cat ../away/c.txt",
+            "cat -- -a",
+            "cat *.txt",
+            "cat $HOME/a",
+            "cat `ls`",
+            "cd .. && ls",
+            "cd /etc && cat passwd",
+            "cd",
+            "touch ../x",
+            "touch /tmp/x",
+            "touch -r ../away/c.txt a",
+            "rm -rf .",
+            "rm -rf *",
+            "rm -rf .git",
+            "cd .git && rm -rf hooks",
+            "cd .git | rm -rf hooks",
+            "echo x > .git/hooks/pre-commit",
+            "echo x > ../x",
+            "mkdir .claude",
+            "cp -t../away a.txt",
+            "cp --target-directory=../away a.txt",
+            "mv a.txt .git/hooks/pre-commit",
+            "git commit -m x",
+            "git -c core.pager=x log",
+            "git -C .. status",
+            "git diff --output=a",
+            "git diff --ext-diff",
+            "git diff --no-index a.txt ../away/c.txt",
+            "git diff a.txt /etc/passwd",
+            "git log ../x",
+            "git push",
+            "git",
+            "grep -f a.txt /etc/passwd",
+            "grep -ex /etc/passwd",
+            "grep -e x /etc/passwd",
+            "grep --reg=x /etc/passwd",
+            "grep x /etc/passwd",
+            "grep -R x .",
+            "rg --pre sh x",
+            "rg --files /etc",
+            "find . -delete",
+            "find . -exec rm a",
+            "find . -fprint a",
+            "find /etc -name a",
+            "find -L . -name a",
+            "sort -o a.txt b",
+            "sort --output=a b",
+            "sort --compress-program=sh a",
+            "uniq a.txt b.txt",
+            "diff -r src new",
+            "wc --files0-from=a.txt",
+            "sed -i s/a/b/ a.txt",
+            "sed -n '1e x' a.txt",
+            "sed -n '1,5w' a.txt",
+            "date -s 1",
+            "cargo test",
+            "python3 a.py",
+            "curl example.com",
+            "ls && curl example.com",
+            "X=1 ls",
+            "./ls",
+            "ls & rm a",
+        ] {
+            assert_eq!(h.is("Bash", &json!({ "command": command })), 'o', "{command}");
+        }
+        for (command, want) in [
+            ("Get-ChildItem -Path src -Recurse", 'l'),
+            ("gc a.txt -TotalCount 5", 'l'),
+            ("Select-String -Path a.txt -Pattern x", 'l'),
+            ("git status", 'l'),
+            ("Remove-Item src -Recurse -Force", 'e'),
+            ("Copy-Item a.txt -Destination new", 'e'),
+            ("Set-Location .git; Remove-Item hooks", 'o'),
+            ("Remove-Item '*'", 'o'),
+            ("Remove-Item a.txt,../b", 'o'),
+            ("gc env:PATH", 'o'),
+            ("Remove-Item alias:ls", 'o'),
+            ("New-Item -ItemType SymbolicLink a", 'o'),
+            ("Invoke-Expression ls", 'o'),
+        ] {
+            assert_eq!(h.is("PowerShell", &json!({ "command": command })), want, "{command}");
+        }
+    }
+
+    /// A project can come with links that lead out of it.
+    #[test]
+    #[cfg(unix)]
+    fn links() {
+        let h = Home::new("links");
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(h.root.join(to), h.root.join(at)).unwrap();
+        link("away", "work/out");
+        link("away/none", "work/nowhere");
+        link("away/c.txt", "work/new/a.txt");
+        link("work/src", "work/in");
+        for (tool, path, want) in [
+            ("Read", "work/out/c.txt", 'o'),
+            ("Write", "work/out/new.txt", 'o'),
+            ("Write", "work/nowhere", 'o'),
+            ("Write", "work/new/a.txt", 'o'),
+            ("Write", "work/in/b.rs", 'e'),
+        ] {
+            assert_eq!(h.is(tool, &json!({"file_path": h.path(path)})), want, "{tool} {path}");
+        }
+        for command in [
+            "cat out/c.txt",
+            "cd out && ls",
+            "cp a.txt new",
+            "cp a.txt new/a.txt",
+            "echo x > nowhere",
+            "rm -r out/x",
+        ] {
+            assert_eq!(h.is("Bash", &json!({ "command": command })), 'o', "{command}");
+        }
+        std::fs::create_dir_all(h.root.join("work/new/src")).unwrap();
+        assert_eq!(h.is("Bash", &json!({ "command": "cp -r src new" })), 'o');
+    }
+}

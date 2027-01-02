@@ -1,5 +1,6 @@
 //! One running `claude` program.
 use crate::change::asked;
+use crate::kind::{kind, Places};
 use crate::locate;
 use crate::process::Family;
 use crate::protocol::{self, Incoming, Limit};
@@ -8,6 +9,7 @@ use proven_core::approval::{self, Action, Approval, Event, Gate};
 use proven_core::facts::PassPermit;
 use proven_core::modes::{self, Mode, ModePermit, Modes, SharePermit};
 use proven_core::project::{MessagePermit, StartPermit};
+use proven_core::tools;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -194,6 +196,8 @@ pub enum Update {
     Mode(Mode),
     /// `claude` was in a mode that the person did not choose, so it was ended.
     WrongMode(String),
+    /// `claude` used a tool that neither this app nor the person let through, so it was ended.
+    Unasked(String),
     /// A tool changed a file. Says what, as in `change`. Safe to show.
     Changed {
         call: String,
@@ -232,6 +236,7 @@ struct Card {
     id: u64,
     request: String,
     input: Map<String, Value>,
+    call: String,
     plan: bool,
 }
 
@@ -248,6 +253,10 @@ struct State {
     gate: Option<Gate>,
     /// The same.
     modes: Option<Modes>,
+    /// The same.
+    tools: Option<tools::Tools>,
+    /// Our own number for each use of a tool, and the name of the tool.
+    uses: HashMap<String, (u64, String)>,
     /// How often the person chose a mode.
     changes: u64,
     /// Our own number for each request ID that claude uses.
@@ -268,6 +277,7 @@ struct State {
 
 struct Shared {
     tools: Option<Arc<Tools>>,
+    folder: PathBuf,
     state: Mutex<State>,
     family: Mutex<Family>,
     updates: Sender<Update>,
@@ -313,6 +323,18 @@ impl State {
         let (modes, action) = modes::step(modes, e);
         self.modes = Some(modes);
         action
+    }
+
+    fn decide_tool(&mut self, e: tools::Event) -> tools::Action {
+        let Some(tools) = self.tools.take() else { return tools::Action::End };
+        let (tools, action) = tools::step(tools, e);
+        self.tools = Some(tools);
+        action
+    }
+
+    fn use_number(&mut self, call: &str, tool: &str) -> u64 {
+        let next = self.uses.len() as u64 + 1;
+        self.uses.entry(call.to_owned()).or_insert_with(|| (next, tool.to_owned())).0
     }
 
     /// The person chose this mode.
@@ -373,6 +395,8 @@ impl State {
                     // A plan can also ask for commands to be allowed from now on. That is never given.
                     c.input.remove("allowedPrompts");
                 }
+                let id = self.use_number(&c.call, "");
+                self.decide_tool(tools::Event::UserAllowed { id });
                 self.send(&protocol::allow(permit, &c.request, c.input));
                 true
             }
@@ -397,11 +421,34 @@ impl Shared {
                 let gone = s.drop_cards(Some(id));
                 s.next_card += 1;
                 let card = s.next_card;
-                s.cards.insert(card, Card { id, request, input, plan });
+                s.cards.insert(card, Card { id, request, input, call: call.clone(), plan });
                 s.decide(Event::Request { id, card });
                 drop(s);
                 gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
                 self.tell(Update::Card { card, tool: line(&tool), details, call: line(&call), plan });
+            }
+            Incoming::ToolUse { request, tool, input, call, now, transcript } => {
+                let ours = self.tools.as_ref().is_some_and(|t| t.has(&tool));
+                let kind = match Places::new(&self.folder, &now, &transcript) {
+                    Some(at) => kind(&tool, &input, ours, &at),
+                    None => tools::Kind::Other,
+                };
+                let mut s = lock(&self.state);
+                let id = s.use_number(&call, &tool);
+                let modes::Action::Share(permit) = s.decide_mode(modes::Event::StartsChat) else {
+                    s.send(&protocol::refuse_use(&request));
+                    return;
+                };
+                let answer = match s.decide_tool(tools::Event::Uses { id, kind, permit }) {
+                    tools::Action::Go(permit) => protocol::go_on(permit, &request),
+                    tools::Action::Ask => protocol::ask_first(&request),
+                    tools::Action::Nothing | tools::Action::End => protocol::refuse_use(&request),
+                };
+                s.send(&answer);
+            }
+            Incoming::OddUse { request } => {
+                lock(&self.state).send(&protocol::refuse_use(&request));
+                self.tell(Update::Unknown("a tool that it does not describe".into()));
             }
             Incoming::RequestCancelled { request } => {
                 let mut s = lock(&self.state);
@@ -449,6 +496,7 @@ impl Shared {
             Incoming::Text(t) => self.tell(Update::Text(reveal(&t))),
             Incoming::Tools(calls) => {
                 for c in calls {
+                    lock(&self.state).use_number(&c.call, &c.tool);
                     let details = match &c.input {
                         Value::Object(input) if c.tool == protocol::PLAN => plan_details(input),
                         input => pretty(input),
@@ -462,6 +510,16 @@ impl Shared {
             }
             Incoming::ToolsDone(done) => {
                 for d in done {
+                    let mut s = lock(&self.state);
+                    let id = s.use_number(&d.call, "");
+                    if matches!(s.decide_tool(tools::Event::Finished { id, ran: d.ok }), tools::Action::End) {
+                        let tool = s.uses.get(&d.call).map(|(_, tool)| line(tool)).unwrap_or_default();
+                        drop(s);
+                        lock(&self.family).kill();
+                        self.tell(Update::Unasked(tool));
+                    } else {
+                        drop(s);
+                    }
                     let edit = lock(&self.state).edits.remove(&d.call).filter(|_| d.ok);
                     let result = reveal(&short(&d.result, MAX_RESULT));
                     let call = line(&d.call);
@@ -652,9 +710,12 @@ impl Session {
 
         let shared = Arc::new(Shared {
             tools: o.tools.clone(),
+            folder: o.folder.clone(),
             state: Mutex::new(State {
                 gate: Some(approval::new()),
                 modes: Some(modes),
+                tools: Some(tools::new()),
+                uses: HashMap::new(),
                 changes: 0,
                 ids: HashMap::new(),
                 next_card: 0,

@@ -2,6 +2,7 @@
 use crate::change::change;
 use proven_core::approval::Approval;
 use proven_core::modes::{Mode, ModePermit};
+use proven_core::tools::UsePermit;
 use serde_json::{json, Map, Value};
 
 /// One line from `claude`.
@@ -14,6 +15,21 @@ pub enum Incoming {
         input: Map<String, Value>,
         /// Which use of a tool this is about. Empty if claude did not say.
         call: String,
+    },
+    /// `claude` is about to use a tool, whether or not it would ask, and waits to hear if it may go on.
+    ToolUse {
+        request: String,
+        tool: String,
+        input: Value,
+        call: String,
+        /// The folder it is in.
+        now: String,
+        /// The file in which it keeps this session.
+        transcript: String,
+    },
+    /// The same, but it does not say enough about it.
+    OddUse {
+        request: String,
     },
     /// `claude` no longer needs an answer.
     RequestCancelled {
@@ -158,6 +174,24 @@ pub fn parse(line: &str) -> Incoming {
             {
                 return Incoming::ServerMessage { request, server, message: message.clone() };
             }
+            if kind == "hook_callback" {
+                let about = body.get("input").unwrap_or(&Value::Null);
+                let before = field(body, "callback_id").as_deref() == Some(BEFORE)
+                    && field(about, "hook_event_name").as_deref() == Some("PreToolUse");
+                let input = about.get("tool_input").filter(|i| i.is_object());
+                let call = field(about, "tool_use_id").filter(|c| !c.is_empty());
+                return match (field(about, "tool_name"), input, call) {
+                    (Some(tool), Some(input), Some(call)) if before => Incoming::ToolUse {
+                        request,
+                        tool,
+                        input: input.clone(),
+                        call,
+                        now: text(about, "cwd"),
+                        transcript: text(about, "transcript_path"),
+                    },
+                    _ => Incoming::OddUse { request },
+                };
+            }
             // Anything incomplete is refused, never shown as a half-filled card.
             match (kind.as_str(), field(body, "tool_name"), body.get("input").and_then(Value::as_object)) {
                 ("can_use_tool", Some(tool), Some(input)) => {
@@ -277,8 +311,15 @@ pub fn parse(line: &str) -> Incoming {
     }
 }
 
+/// What we call the question that `claude` asks before every tool.
+const BEFORE: &str = "proven-before-tool";
+
+/// Also tells `claude` to ask before every tool, whatever its settings allow. Seen with 2.1.128, 2.1.352 and
+/// 2.1.358: it does so for the tools of helper agents too, no setting turns it off, and without an answer
+/// the tool does not run.
 pub fn hello(id: &str) -> Value {
-    json!({"type":"control_request","request_id":id,"request":{"subtype":"initialize"}})
+    json!({"type":"control_request","request_id":id,"request":{"subtype":"initialize",
+        "hooks":{"PreToolUse":[{"matcher":"","hookCallbackIds":[BEFORE]}]}}})
 }
 
 pub fn interrupt(id: &str) -> Value {
@@ -404,6 +445,31 @@ fn response(request: &str, body: Value) -> Value {
 /// can make. The input is sent back exactly as it arrived, so what runs is what the card showed.
 pub(crate) fn allow(_permit: Approval, request: &str, input: Map<String, Value>) -> Value {
     response(request, json!({"behavior":"allow","updatedInput":input}))
+}
+
+/// The app does not object to this use of a tool, so `claude` goes on as if it had not asked: its own rules
+/// can still ask the person or refuse. It uses up a permit, which only the proven core can make.
+pub(crate) fn go_on(_permit: UsePermit, request: &str) -> Value {
+    response(request, json!({}))
+}
+
+fn before_tool(request: &str, decision: &str, why: &str) -> Value {
+    response(
+        request,
+        json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":decision,
+            "permissionDecisionReason":why}}),
+    )
+}
+
+/// `claude` has to ask the person about this use, also when its settings allow it.
+pub fn ask_first(request: &str) -> Value {
+    before_tool(request, "ask", "Proven asks the person first.")
+}
+
+/// This use must not happen. `claude` reads an answer that it does not understand as "go on", so this says it
+/// in full.
+pub fn refuse_use(request: &str) -> Value {
+    before_tool(request, "deny", "Proven could not tell what this would do.")
 }
 
 pub fn deny(request: &str, why: &str) -> Value {

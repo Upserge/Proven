@@ -25,6 +25,6 @@ Then look around: pin or rename a chat with the **⋯** next to it, search with 
 
 ## Tell us
 
-What did not match the table, and what `claude --version` says. If no card appeared before the file was made, say so: your Claude settings may already allow it.
+What did not match the table, and what `claude --version` says. A card has to appear before the file is made, whatever your Claude settings allow, so say so if none did.
 
 To remove it, uninstall **Proven** in the Windows settings under **Apps**. It asks whether your chats, notes and settings go too. Then delete the `proven-test` folder.

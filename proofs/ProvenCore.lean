@@ -891,4 +891,101 @@ def project.step
   | project.Event.Resume =>
     ok ({ p with stopped := false }, project.Action.Nothing)
 
+/-- [proven_core::tools::Tools]
+    Source: 'crates/core/src/tools.rs', lines 5:0-8:1
+    Visibility: public -/
+structure tools.Tools where
+  may : pairs.Pairs
+
+/-- [proven_core::tools::Kind]
+    Source: 'crates/core/src/tools.rs', lines 11:0-17:1
+    Visibility: public -/
+@[discriminant isize]
+inductive tools.Kind where
+| Looks : tools.Kind
+| Edits : tools.Kind
+| Other : tools.Kind
+
+/-- [proven_core::tools::Event]
+    Source: 'crates/core/src/tools.rs', lines 19:0-26:1
+    Visibility: public -/
+@[discriminant isize]
+inductive tools.Event where
+| Uses : Std.U64 → tools.Kind → modes.SharePermit → tools.Event
+| UserAllowed : Std.U64 → tools.Event
+| Finished : Std.U64 → Bool → tools.Event
+
+/-- [proven_core::tools::UsePermit]
+    Source: 'crates/core/src/tools.rs', lines 29:0-31:1
+    Visibility: public -/
+structure tools.UsePermit where
+  id : Std.U64
+
+/-- [proven_core::tools::{proven_core::tools::UsePermit}::id]:
+    Source: 'crates/core/src/tools.rs', lines 34:4-36:5
+    Visibility: public -/
+def tools.UsePermit.impl.id (self : tools.UsePermit) : Result Std.U64 := do
+  ok self.id
+
+/-- [proven_core::tools::Action]
+    Source: 'crates/core/src/tools.rs', lines 39:0-47:1
+    Visibility: public -/
+@[discriminant isize]
+inductive tools.Action where
+| Nothing : tools.Action
+| Go : tools.UsePermit → tools.Action
+| Ask : tools.Action
+| End : tools.Action
+
+/-- [proven_core::tools::free]:
+    Source: 'crates/core/src/tools.rs', lines 50:0-59:1 -/
+def tools.free (kind : tools.Kind) (mode : modes.Mode) : Result Bool := do
+  match kind with
+  | tools.Kind.Looks => ok true
+  | tools.Kind.Edits =>
+    match mode with
+    | modes.Mode.Plan => ok false
+    | modes.Mode.Ask => ok false
+    | modes.Mode.Edits => ok true
+  | tools.Kind.Other => ok false
+
+/-- [proven_core::tools::new]:
+    Source: 'crates/core/src/tools.rs', lines 61:0-63:1
+    Visibility: public -/
+def tools.new : Result tools.Tools := do
+  ok { may := pairs.Pairs.Nil }
+
+/-- [proven_core::tools::step]:
+    Source: 'crates/core/src/tools.rs', lines 65:0-83:1
+    Visibility: public -/
+def tools.step
+  (t : tools.Tools) (e : tools.Event) :
+  Result (tools.Tools × tools.Action)
+  := do
+  match e with
+  | tools.Event.Uses id kind permit =>
+    let rest ← pairs.remove_first t.may id
+    let m ← modes.SharePermit.impl.mode permit
+    let b ← tools.free kind m
+    if b
+    then
+      let p ← pairs.add rest id 0#u64
+      ok ({ may := p }, tools.Action.Go { id })
+    else ok ({ may := rest }, tools.Action.Ask)
+  | tools.Event.UserAllowed id =>
+    let p ← pairs.add t.may id 0#u64
+    ok ({ may := p }, tools.Action.Nothing)
+  | tools.Event.Finished id ran =>
+    let action ←
+      if ran
+      then
+        do
+        let b ← pairs.has_first t.may id
+        if b
+        then ok tools.Action.Nothing
+        else ok tools.Action.End
+      else ok tools.Action.Nothing
+    let p ← pairs.remove_first t.may id
+    ok ({ may := p }, action)
+
 end proven_core

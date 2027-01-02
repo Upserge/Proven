@@ -26,3 +26,7 @@ modes.never_fails
 modes.used_iff
 modes.ended_iff
 modes.shared_iff
+tools.never_fails
+tools.goes_iff
+tools.asks_iff
+tools.ended_iff

@@ -15,6 +15,18 @@ fn ask(id: &str, command: &str) {
         "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":command,"b":1,"a":2}}}));
 }
 
+/// Says that it is about to use a tool and does not wait for the answer.
+fn about_to(id: &str, tool: &str, input: &Value) {
+    let about = json!({"hook_event_name":"PreToolUse","tool_name":tool,"tool_input":input,"tool_use_id":id,
+        "cwd":std::env::current_dir().unwrap(),"transcript_path":""});
+    out(json!({"type":"control_request","request_id":format!("before-{id}"),"request":{
+        "subtype":"hook_callback","callback_id":"proven-before-tool","input":about}}));
+}
+
+fn finished(id: &str) {
+    out(json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":"x"}]}}));
+}
+
 fn say(t: &str) {
     out(json!({"type":"stream_event","parent_tool_use_id":null,
         "event":{"type":"content_block_delta","delta":{"type":"text_delta","text":t}}}));
@@ -121,6 +133,10 @@ fn main() {
             }
             Some("control_response") => {
                 let r = &v["response"];
+                // Most tests only want to see what a tool did.
+                if r["request_id"].as_str().unwrap().starts_with("before-quiet") {
+                    continue;
+                }
                 if r["response"]["behavior"] == "allow" {
                     allowed.push(r["response"]["updatedInput"].to_string());
                 }
@@ -276,18 +292,35 @@ fn main() {
                         );
                         say("used");
                     }
+                    // Is about to use this tool, and says what it hears.
+                    "use" => {
+                        let (tool, input) = rest.split_once(' ').unwrap();
+                        about_to("u1", tool, &serde_json::from_str(input).unwrap());
+                    }
+                    // Asks about that use, as it is told to.
+                    "ask-use" => out(json!({"type":"control_request","request_id":"r1","request":{
+                        "subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"u1","input":{"command":rest}}})),
+                    "odd-use" => out(json!({"type":"control_request","request_id":"o1","request":{
+                        "subtype":"hook_callback","callback_id":"proven-before-tool",
+                        "input":{"hook_event_name":"PreToolUse","tool_name":"Read"}}})),
+                    "finish" => {
+                        finished(rest);
+                        say("finished");
+                    }
                     // A tool that the app carries itself has answered.
                     "called" => {
+                        about_to("quiet-m2", "TodoWrite", &json!({}));
                         let name = "mcp__proven-memory__message_chat";
                         out(json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[
-                            {"type":"tool_use","id":"m2","name":name,"input":{}}]}}));
+                            {"type":"tool_use","id":"quiet-m2","name":name,"input":{}}]}}));
                         out(json!({"type":"user","message":{"content":[
-                            {"type":"tool_result","tool_use_id":"m2","content":"sent"}]}}));
+                            {"type":"tool_result","tool_use_id":"quiet-m2","content":"sent"}]}}));
                         say("called");
                     }
                     // A helper agent, about which it says less.
                     "helper" => {
-                        for (id, bad) in [("h1", true), ("h2", false)] {
+                        for (id, bad) in [("quiet-h1", true), ("quiet-h2", false)] {
+                            about_to(id, "TodoWrite", &json!({}));
                             let input = json!({"file_path":rest,"old_string":"old","new_string":id});
                             out(json!({"type":"assistant","parent_tool_use_id":"a","message":{"content":[
                                 {"type":"tool_use","id":id,"name":"Edit","input":input}]}}));
@@ -297,10 +330,11 @@ fn main() {
                         say("helped");
                     }
                     "edit" => {
+                        about_to("quiet-t2", "TodoWrite", &json!({}));
                         let patch = json!([{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-old","+new"]}]);
                         out(
                             json!({"type":"user","tool_use_result":{"filePath":rest,"structuredPatch":patch},
-                            "message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"done"}]}}),
+                            "message":{"content":[{"type":"tool_result","tool_use_id":"quiet-t2","content":"done"}]}}),
                         );
                         say("edited");
                     }

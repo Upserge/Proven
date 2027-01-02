@@ -184,6 +184,10 @@ fn run() -> Result<(), String> {
                         "claude went into a mode that you did not choose ({}), so it was ended.",
                         text::short(&m, 60)
                     ),
+                    Update::Unasked(tool) => println!(
+                        "claude used a tool without asking ({}), so it was ended.",
+                        text::short(&tool, 60)
+                    ),
                     Update::Card { card, tool, details, .. } => {
                         open.insert(card);
                         println!("--- Card {card}: Claude wants to use ---\n{}{}--- y {card} to allow, n {card} to deny ---", text::block("  ", &tool), text::block("  ", &details));

@@ -40,13 +40,15 @@ The harness can only tell `claude` "allowed" by using up an `Approval`, and only
 
 You choose how much Claude may do without asking. **Manual** asks before it changes files or runs commands. **Accept edits** lets it change and delete files in the project folder, and asks for the rest. **Plan** lets it look around and write a plan, which you approve before it begins. `claude` itself decides what falls under each mode. The core decides which mode it is told to use, in the same way as above, and ends it if it says that it is in another one that asks less. The modes in which Claude or a check at the model service decides instead of you are not offered.
 
+Before every tool, `claude` tells Proven what it is about to do, whatever its own settings allow. The core lets it go on without a question only if the tool just looks around in the project folder, or changes files there in Accept edits. Everything else has to ask you, also what you once allowed in `claude`'s settings. What is not written plainly enough to tell counts as everything else. Git's, `claude`'s and an editor's settings in the project are never changed without a question. What `claude` keeps for itself, such as its plans and its own notes about the project, it may read and write. If `claude` says that a tool ran which neither Proven nor you let through, it is ended.
+
 The rules are in `proofs/Proofs.lean`; search for "RULE". **A change to a rule, or to the shared vocabulary above it, needs a person to agree with it.** Proofs show that the code follows the rules, not that the rules are the right ones.
 
 A window can only report what the person pressed. The background process refuses a connection from another person's programs, and from `claude` or anything `claude` started, so that Claude cannot press Allow. It also only accepts programs installed next to it.
 
 These checks stop scripts and accidents, not a determined attack: a program you allow Claude to run has all the rights of your account. On Windows it could ask a system service to start something outside the group that gets cleaned up. On Linux it can leave that group by itself, and ordinary programs can also stay behind there if the background process is killed.
 
-Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
+Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. So it is assumed that `claude` tells Proven about each tool and waits for the answer. That is tested with three versions of the real one. Which tools only look around is worked out by tested code, not by the core. Commands that run without being a tool are not seen: hooks, tool servers, and those written inside a skill that you start yourself.
 
 A ring next to the model shows how full the conversation is and how much of your plan is used, as `claude` reports it. The menu of the model also chooses how much Claude thinks before it answers.
 
@@ -89,7 +91,7 @@ When every check has passed, the installer is published as a release, and instal
 ./check.sh                              # before a push: everything below that applies here
 cargo test
 proofs/tools.sh && proofs/check.sh      # Linux
-python3 proofs/mutants.py               # breaks the core 60 ways and fakes a rule in 8 ways; all must be caught
+python3 proofs/mutants.py               # breaks the core 71 ways and fakes a rule in 8 ways; all must be caught
 CLAUDE_BIN=/path/to/claude cargo test -p testkit -p proven-history --test real -- --ignored
 ```
 

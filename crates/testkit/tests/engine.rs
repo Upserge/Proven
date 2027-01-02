@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
+use testkit::alive;
 
 const ENGINE: &str = env!("CARGO_BIN_EXE_test-engine");
 const CLAUDE: &str = env!("CARGO_BIN_EXE_fake-claude");
@@ -82,7 +83,11 @@ struct Window {
 
 impl Window {
     fn new(home: &Path) -> Self {
-        let (s, mut r) = open(home, Path::new(ENGINE)).unwrap();
+        Self::at(home, Path::new(ENGINE))
+    }
+
+    fn at(home: &Path, engine: &Path) -> Self {
+        let (s, mut r) = open(home, engine).unwrap();
         let (tx, rx) = channel();
         let process = r.process;
         std::thread::spawn(move || {
@@ -217,16 +222,6 @@ impl Window {
             _ => None,
         })
     }
-}
-
-#[cfg(unix)]
-fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
-}
-#[cfg(windows)]
-fn alive(pid: u32) -> bool {
-    let o = Command::new("tasklist").args(["/NH", "/FI", &format!("PID eq {pid}")]).output().unwrap();
-    String::from_utf8_lossy(&o.stdout).contains(&pid.to_string())
 }
 
 fn goes(pid: u32, what: &str) {
@@ -442,6 +437,58 @@ fn it_makes_way_for_another_version_with_its_chats() {
     let mut w = p.window();
     assert!(!w.state().stopped);
     w.start(&p);
+}
+
+/// On Windows, the program of a running process cannot be deleted, and the installer ends it first.
+#[cfg(unix)]
+#[test]
+fn it_makes_way_for_a_copy_that_was_put_in_its_place() {
+    let p = Place::new();
+    for thrown_away in [true, false] {
+        let app = p.root.join("Proven.app");
+        let engine = app.join("proven-engine");
+        // Copied by another program, because Linux does not start a file that is open for writing.
+        let install = || {
+            std::fs::create_dir_all(&app).unwrap();
+            assert!(Command::new("cp").arg(ENGINE).arg(&engine).status().unwrap().success());
+        };
+        let start = || {
+            let mut c = Command::new(&engine);
+            p.settle(&mut c);
+            let e = Engine(c.stdin(Stdio::null()).spawn().unwrap());
+            let until = Instant::now() + PATIENCE;
+            while proven_link::Conn::connect(&p.home).is_err() {
+                assert!(Instant::now() < until, "the background process did not start");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            e
+        };
+        install();
+        let mut old = start();
+        let mut w = Window::at(&p.home, &engine);
+        let t = w.start(&p);
+        let pid = child(&mut w, t);
+        if thrown_away {
+            std::fs::create_dir_all(p.root.join(".Trash")).unwrap();
+            std::fs::rename(&app, p.root.join(".Trash/Proven.app")).unwrap();
+        } else {
+            std::fs::remove_dir_all(&app).unwrap();
+        }
+        install();
+        // The chat goes on until the person says otherwise.
+        let refused = open(&p.home, &engine).err().unwrap();
+        assert!(
+            matches!(&refused, proven_link::OpenError::OtherVersion(why) if why == proven_link::RUNNING),
+            "{refused:?}"
+        );
+        w.say(t, "still here");
+        assert_eq!(w.text(t), "echo still here");
+        proven_link::make_way(&p.home, &engine).unwrap();
+        assert!(old.0.wait().unwrap().success());
+        goes(pid, "what claude started");
+        let new = start();
+        assert_eq!(Window::at(&p.home, &engine).process, new.0.id());
+    }
 }
 
 #[test]
@@ -1860,4 +1907,44 @@ fn pictures_that_cannot_be_read_are_left_alone() {
     let t = w.start(&p);
     w.turn(t, "edit a.rs");
     assert_eq!(std::fs::read_to_string(p.home.join("pictures.json")).unwrap(), "{");
+}
+
+/// An app that is opened on a Mac does not know where the person's programs are, but their shell does.
+#[cfg(unix)]
+#[test]
+fn the_shell_says_what_it_sets_up() {
+    use proven_link::shell::environment;
+    let p = Place::new();
+    let say = |text: &str| {
+        let shell = p.root.join("it's a shell");
+        // Written by another program, because Linux does not start a file that is open for writing.
+        let write = "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod 755 \"$0\"";
+        assert!(Command::new("sh").arg("-c").arg(write).arg(&shell).arg(text).status().unwrap().success());
+        environment(&shell, Path::new(ENGINE), Duration::from_secs(5))
+    };
+    let get = |all: &[(std::ffi::OsString, std::ffi::OsString)], k: &str| {
+        all.iter().find(|(name, _)| name == k).map(|(_, v)| v.to_str().unwrap().to_owned())
+    };
+    // It prints something first, and leaves something running that keeps its output open.
+    let found =
+        say("echo Hello; sleep 30 & export TOLD='two\nlines=1' PATH=\"/mine:$PATH\"; shift 2; eval \"$1\"");
+    assert_eq!(get(&found, "TOLD").unwrap(), "two\nlines=1");
+    assert!(get(&found, "PATH").unwrap().starts_with("/mine:"));
+    for own in ["PROVEN_TELLS", "PROVEN_MARK", "PWD"] {
+        assert_eq!(get(&found, own), None);
+    }
+    // The real ones that are here. A Mac has all of them but fish.
+    for shell in ["sh", "bash", "zsh", "tcsh", "csh", "fish"].map(|s| Path::new("/bin").join(s)) {
+        if shell.exists() {
+            let found = environment(&shell, Path::new(ENGINE), Duration::from_secs(10));
+            assert!(get(&found, "PATH").is_some(), "{}", shell.display());
+        }
+    }
+    // One that fails, and one that waits for the person, which is not left behind.
+    assert_eq!(say("exit 1"), []);
+    let begun = Instant::now();
+    assert_eq!(say(&format!("echo $$ > '{}'; sleep 60", p.root.join("pid").display())), []);
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    let pid = std::fs::read_to_string(p.root.join("pid")).unwrap().trim().parse().unwrap();
+    goes(pid, "the shell");
 }

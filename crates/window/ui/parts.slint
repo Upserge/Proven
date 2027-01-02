@@ -63,6 +63,8 @@ export global Look {
     out property <color> added: dark ? #1d3b28 : #dcf2df;
     out property <color> removed: dark ? #4a2629 : #fbe2e0;
     in property <string> mono: "Consolas";
+    // On a Mac, "control" in these files is the Command key, and "meta" is the Control key.
+    out property <bool> mac: Platform.os == OperatingSystemType.macos;
     // The only sizes of text: titles, what is read, and what goes with it.
     out property <length> title: 22px;
     out property <length> main: 14px;

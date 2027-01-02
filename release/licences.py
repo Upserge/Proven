@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the licence files that go into the Windows download, into the folder given.
+"""Writes the licence files that go into a download, into the folder given. With `mac`, into the one for the Mac.
 
 Looks up every library that ends up in the programs, whatever system this runs on, and takes its
 licence files and the copyright notices in its source. Stops if one comes without its licence text:
@@ -13,18 +13,32 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TARGET = "x86_64-pc-windows-msvc"
-# Published without their licence text. These copies come from their repositories.
+TARGET = "aarch64-apple-darwin" if "mac" in sys.argv[2:] else "x86_64-pc-windows-msvc"
+# Published without their licence text. These copies come from their repositories. The one of dispatch has none
+# either, so that is the licence that it names, with its author.
 MISSING = {
     "accesskit": "accesskit",
     "accesskit_consumer": "accesskit",
+    "accesskit_macos": "accesskit",
     "accesskit_windows": "accesskit",
     "accesskit_winit": "accesskit",
+    "block2": "objc2",
     "clipboard-win": "clipboard-win",
+    "dispatch": "dispatch",
+    "dispatch2": "objc2",
     "lyon_algorithms": "lyon",
     "lyon_extra": "lyon",
     "lyon_geom": "lyon",
     "lyon_path": "lyon",
+    "objc-sys": "objc2",
+    "objc2": "objc2",
+    "objc2-app-kit": "objc2",
+    "objc2-core-foundation": "objc2",
+    "objc2-core-graphics": "objc2",
+    "objc2-core-text": "objc2",
+    "objc2-encode": "objc2",
+    "objc2-foundation": "objc2",
+    "objc2-quartz-core": "objc2",
     "taffy": "taffy",
     "webview2-com": "webview2-rs",
     "webview2-com-macros": "webview2-rs",

@@ -145,7 +145,34 @@ impl Family {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+fn parent_and_group(pid: u32) -> Option<(u32, u32)> {
+    /// `proc_bsdshortinfo` in <sys/proc_info.h>. The longer one is refused for programs of other people,
+    /// and the one that starts a shell in a terminal window belongs to the system.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Short {
+        pid: u32,
+        parent: u32,
+        group: u32,
+        status: u32,
+        name: [u8; 16],
+        flags: u32,
+        people: [u32; 6],
+        unused: u32,
+    }
+    const PROC_PIDT_SHORTBSDINFO: i32 = 13;
+    let mut info = Short::default();
+    let size = i32::try_from(std::mem::size_of_val(&info)).ok()?;
+    let pid = i32::try_from(pid).ok()?;
+    // SAFETY: the pointer and size describe `info`, which is plain data and outlives the call.
+    let got = unsafe {
+        libc::proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, std::ptr::from_mut(&mut info).cast(), size)
+    };
+    (got == size).then_some((info.parent, info.group))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn parent_and_group(pid: u32) -> Option<(u32, u32)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The name comes first, in brackets, and may itself contain brackets and spaces.

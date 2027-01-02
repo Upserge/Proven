@@ -10,8 +10,10 @@ mod system;
 mod system;
 
 mod client;
+#[cfg(unix)]
+pub mod shell;
 pub use client::{connect, join, make_way, open, Lines, OpenError, Receiver, Sender};
-pub use system::{program_folder, Conn, Listener};
+pub use system::{program_folder, uninstalled, Conn, Listener};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -43,6 +45,8 @@ pub fn home() -> Option<PathBuf> {
     set("PROVEN_HOME").or_else(|| {
         if cfg!(windows) {
             Some(set("LOCALAPPDATA")?.join("Proven"))
+        } else if cfg!(target_os = "macos") {
+            Some(set("HOME")?.join("Library/Application Support/Proven"))
         } else {
             let state = set("XDG_STATE_HOME").or_else(|| Some(set("HOME")?.join(".local/state")));
             Some(state?.join("proven"))

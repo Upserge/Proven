@@ -5,6 +5,7 @@ use proven_harness::session::{First, Options, Session, Tool, Tools, Update};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
+use testkit::alive;
 
 fn permit() -> StartPermit {
     let (p, _) = project::step(project::new(1, 0), Event::TrustFolder);
@@ -320,27 +321,14 @@ fn closing_ends_the_program_cleanly() {
     assert_eq!(r.next(), Update::Ended { code: Some(0) });
 }
 
-#[cfg(unix)]
-fn alive(pid: &str) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
-}
-#[cfg(windows)]
-fn alive(pid: &str) -> bool {
-    let o = std::process::Command::new("tasklist")
-        .args(["/NH", "/FI", &format!("PID eq {pid}")])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&o.stdout).contains(pid)
-}
-
 fn child_goes_away(kind: &str, end: impl FnOnce(Run)) {
     let r = Run::new();
     r.s.say(kind);
-    let pid = r.text().trim_start_matches("child ").to_string();
-    assert!(alive(&pid));
+    let pid = r.text().trim_start_matches("child ").parse().unwrap();
+    assert!(alive(pid));
     end(r);
     let until = Instant::now() + Duration::from_secs(10);
-    while alive(&pid) {
+    while alive(pid) {
         assert!(Instant::now() < until, "a program started by claude was left running");
         std::thread::sleep(Duration::from_millis(20));
     }

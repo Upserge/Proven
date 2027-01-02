@@ -25,6 +25,11 @@ rfd = { version = "0.15", default-features = false }
 windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 windows-registry = "0.6"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rfd = { version = "0.15", default-features = false }
+# The same version that Slint brings along. To be asked before the app quits.
+objc2 = "0.6"
+
 [dev-dependencies]
 proven-history = { path = "../history" }
 

@@ -97,6 +97,12 @@ fn a_project_cannot_supply_claude() {
     ));
     assert!(locate::check(&tools.join(name), &project).is_ok());
     assert_eq!(locate::check(&tools.join("missing"), &project), Err(locate::Problem::NotFound));
+    // Windows and macOS usually find a file by its name in other letters too.
+    let shouted = d.join("PROJECT").join("bin").join(name);
+    if shouted.exists() {
+        assert!(matches!(locate::check(&shouted, &project), Err(locate::Problem::InsideProject(_))));
+        assert_eq!(locate::folder(&d.join("PROJECT")).unwrap(), locate::folder(&project).unwrap());
+    }
     let path = std::env::join_paths(["relative".into(), tools.clone()]).unwrap();
     assert_eq!(locate::on_path(&path), Some(tools.join(name)));
 

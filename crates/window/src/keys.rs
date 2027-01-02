@@ -84,6 +84,20 @@ pub fn sends(text: &str, held: Held, keypad: bool) -> Vec<u8> {
     .into_bytes()
 }
 
+/// The same on a Mac. Option writes other characters there, and moves by words.
+pub fn sends_on_mac(text: &str, held: Held, keypad: bool) -> Vec<u8> {
+    match text.chars().next() {
+        Some(LEFT) if held.alt && !held.control && !held.shift => b"\x1bb".to_vec(),
+        Some(RIGHT) if held.alt && !held.control && !held.shift => b"\x1bf".to_vec(),
+        Some(c)
+            if held.alt && !held.control && !c.is_control() && !('\u{F700}'..='\u{F7FF}').contains(&c) =>
+        {
+            text.as_bytes().to_vec()
+        }
+        _ => sends(text, held, keypad),
+    }
+}
+
 /// The first 16, which programs use for text. On a light page the usual ones could not be read.
 const LIGHT: [u32; 16] = [
     0x1f1e1d, 0xa8261c, 0x2c7044, 0x8a5a00, 0x2459a8, 0x8a3f93, 0x0f6f7c, 0x69665d, 0x57544c, 0xb93a26,

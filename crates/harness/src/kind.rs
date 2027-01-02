@@ -294,22 +294,54 @@ impl Places {
         found.filter(|f| has(f, ".git")).map(Path::to_path_buf)
     }
 
+    /// Do `claude`'s settings give its commands other surroundings, in which a known name can lead to another
+    /// program?
+    fn steered(&self) -> bool {
+        let home = self.own.as_ref().and_then(|own| own.ancestors().nth(2));
+        let all = home.into_iter().map(|h| h.join("settings.json"));
+        let here = ["settings.json", "settings.local.json"].map(|n| self.folder.join(".claude").join(n));
+        all.chain(here).any(|file| {
+            let text = match std::fs::read_to_string(file) {
+                Ok(text) => text,
+                Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+            };
+            let Ok(all) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
+                return true;
+            };
+            let Some(env) = all.get("env").and_then(Value::as_object) else { return false };
+            env.keys().any(|name| {
+                let name = name.to_uppercase();
+                ["BASH_ENV", "CLAUDE_CODE_SHELL_PREFIX", "ENV", "PATH", "SHELL", "ZDOTDIR"]
+                    .contains(&name.as_str())
+                    || ["DYLD_", "LD_", "GIT_CONFIG"].iter().any(|start| name.starts_with(start))
+                    || git::steers(&name)
+            })
+        })
+    }
+
     /// Does git run anything by itself that is in the project, where Claude may have changed it?
     fn git_runs_project(&self) -> bool {
         let (Some(git), Some(top)) = (&self.programs.git, self.repository()) else { return true };
-        if git::holds_another(&top) {
+        let Some((kept, shared)) = git::kept(&top) else { return true };
+        if git::holds_another(&kept) || std::env::vars_os().any(|(n, _)| git::steers(&n.to_string_lossy())) {
             return true;
         }
         let Some(set) = git::settings(git, &top) else { return true };
+        // What does not exist cannot run either. What does can be reached in a way that `place` does not know.
+        let real = |w: &str| {
+            let home = |rest| std::env::home_dir().map(|h| h.join(rest));
+            let named = match w.strip_prefix("~/") {
+                Some(rest) => home(rest),
+                None => path_of(w, false).map(PathBuf::from),
+            };
+            named.and_then(|p| top.join(p).canonicalize().ok())
+        };
         // One file with settings can name another anywhere.
-        let ours = |f: &PathBuf| real(&top.join(f)).is_none_or(|f| self.place_of(&f) == Place::Project);
-        let at = Self { now: top.clone(), ..self.clone() };
-        set.files.iter().any(ours)
-            || set.programs.iter().any(|w| {
-                let home = || std::env::home_dir().map(|h| h.join(&w[2..]).to_string_lossy().into_owned());
-                let named = if w.starts_with("~/") { home() } else { path_of(w, false) };
-                named.is_none_or(|w| at.place(&w) == Place::Project && at.now.join(&w).exists())
-            })
+        let mut files =
+            set.files.iter().map(|f| top.join(f)).chain(set.programs.iter().filter_map(|w| real(w)));
+        files.any(|f| f.canonicalize().map_or(f.exists(), |f| self.place_of(&f) == Place::Project))
+            || git::has_hook(&shared.join("hooks"))
+            || set.hooks.iter().filter_map(|w| real(w)).any(|h| git::has_hook(&h))
     }
 }
 
@@ -432,6 +464,9 @@ pub fn kind(tool: &str, input: &Value, ours: bool, at: Option<&Places>) -> Kind 
 /// that another part could then follow.
 fn command(command: &str, powershell: bool, at: &Places) -> Kind {
     let Some(parts) = parts(command, powershell) else { return Kind::Other };
+    if at.steered() {
+        return Kind::Other;
+    }
     let put = |w: &Word| w.open && !(w.text.starts_with("--include=") || w.text.starts_with("--exclude"));
     // Some programs take a lone dash for a file or for what to look for.
     let odd = |w: &Word| put(w) || w.text == "-";
@@ -1077,12 +1112,16 @@ mod tests {
         };
         git(&["init", "-q"]);
         std::fs::write(h.root.join("work/src/b.rs"), "[user]\nname = x\n").unwrap();
+        std::fs::write(h.root.join("work/new/post-index-change"), "x").unwrap();
         let inside = h.path("work/src/b.rs").replace('\\', "/");
         for (key, value, want) in [
             ("core.fsmonitor", "true", 'l'),
             ("core.fsmonitor", "src/b.rs", 'o'),
             ("core.fsmonitor", inside.as_str(), 'o'),
-            ("core.hooksPath", "src", 'o'),
+            ("core.fsmonitor", "src/../a.txt", 'o'),
+            ("core.hooksPath", "src", 'l'),
+            ("core.hooksPath", "new", 'o'),
+            ("core.hooksPath", "src/../new", 'o'),
             ("core.hooksPath", ".husky/_", 'l'),
             ("diff.external", "python3 -m a", 'o'),
             ("diff.x.textconv", "a.txt", 'o'),
@@ -1094,6 +1133,21 @@ mod tests {
             assert_eq!(h.is("Bash", &json!({"command":"git status"})), want, "{key} {value}");
             git(&["config", "--unset", key]);
         }
+        let hook = h.root.join("work/.git/hooks/post-index-change");
+        std::fs::write(&hook, "x").unwrap();
+        assert_eq!(h.is("Bash", &json!({"command":"git status"})), 'o');
+        std::fs::remove_file(hook).unwrap();
+        for (settings, want) in [
+            (r#"{"env":{"DEBUG":"1","GIT_AUTHOR_NAME":"a"}}"#, 'l'),
+            (r#"{"env":{"GIT_EXTERNAL_DIFF":"./a"}}"#, 'o'),
+            (r#"{"env":{"PATH":"src"}}"#, 'o'),
+            ("{", 'o'),
+        ] {
+            std::fs::create_dir_all(h.root.join("work/.claude")).unwrap();
+            std::fs::write(h.root.join("work/.claude/settings.json"), settings).unwrap();
+            assert_eq!(h.is("Bash", &json!({"command":"git diff"})), want, "{settings}");
+        }
+        std::fs::remove_file(h.root.join("work/.claude/settings.json")).unwrap();
         git(&["add", "a.txt"]);
         assert_eq!(h.is("Bash", &json!({"command":"git status"})), 'l');
         let other = "160000,0123456789012345678901234567890123456789,sub";

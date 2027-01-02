@@ -7,8 +7,9 @@ use std::process::{Command, Stdio};
 pub struct Settings {
     /// The files that the settings are in.
     pub files: Vec<PathBuf>,
-    /// Programs, and folders with programs.
     pub programs: Vec<String>,
+    /// Folders with programs that git runs when it has done something.
+    pub hooks: Vec<String>,
 }
 
 /// Git's settings in this folder. `None` if they cannot be read, or if they hold anything but plain names and
@@ -62,23 +63,64 @@ fn read(said: &str) -> Option<Settings> {
         if !value.chars().all(|c| c.is_alphanumeric() || "-_./\\:~".contains(c)) {
             return None;
         }
-        all.programs.push(value.to_owned());
+        if last == "hookspath" { &mut all.hooks } else { &mut all.programs }.push(value.to_owned());
     }
     Some(all)
 }
 
-/// Could there be a repository in this one? Git goes into it and follows its settings too. This looks for how
-/// git's list of files marks one, which something else in it can look like by chance.
-pub fn holds_another(top: &Path) -> bool {
+/// Can this name in the surroundings of git make it run something, or look at another repository? The settings
+/// that come from there are in `settings`.
+pub fn steers(name: &str) -> bool {
+    let known = [
+        "ASKPASS",
+        "AUTHOR_",
+        "COMMITTER_",
+        "CONFIG_",
+        "EDITOR",
+        "HTTP_",
+        "LFS_",
+        "OPTIONAL_LOCKS",
+        "PAGER",
+        "PS1",
+        "SEQUENCE_EDITOR",
+        "SSH",
+        "SSL_",
+        "TERMINAL_PROMPT",
+        "TRACE",
+    ];
+    let name = name.to_uppercase();
+    name.strip_prefix("GIT_").is_some_and(|rest| !known.iter().any(|k| rest.starts_with(k)))
+}
+
+/// Does git run something in this folder after it only looked? It can do so when it notes down what it saw.
+pub fn has_hook(hooks: &Path) -> bool {
+    match std::fs::read_dir(hooks) {
+        Ok(files) => files.flatten().any(|f| {
+            let name = f.file_name().to_string_lossy().to_lowercase();
+            name.starts_with("post-index-change") && !name.ends_with(".sample")
+        }),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Where a repository keeps its own files, and those that it shares with its other copies.
+pub fn kept(top: &Path) -> Option<(PathBuf, PathBuf)> {
     let at = top.join(".git");
     let at = match std::fs::read_to_string(&at) {
-        Ok(text) => match text.strip_prefix("gitdir:") {
-            Some(to) => top.join(to.trim()),
-            None => return true,
-        },
+        Ok(text) => top.join(text.strip_prefix("gitdir:")?.trim()),
         Err(_) => at,
     };
-    let Ok(files) = std::fs::read_dir(&at) else { return true };
+    let shared = match std::fs::read_to_string(at.join("commondir")) {
+        Ok(to) => at.join(to.trim()),
+        Err(_) => at.clone(),
+    };
+    Some((at, shared))
+}
+
+/// Could there be a repository in the one that keeps its files here? Git goes into it and follows its settings
+/// too. This looks for how git's list of files marks one, which something else in it can look like by chance.
+pub fn holds_another(at: &Path) -> bool {
+    let Ok(files) = std::fs::read_dir(at) else { return true };
     // A list in two parts.
     if files.flatten().any(|f| f.file_name().to_string_lossy().starts_with("sharedindex.")) {
         return true;
@@ -98,11 +140,12 @@ mod tests {
     #[test]
     fn only_plain_names_are_understood() {
         let value = |key: &str, v: &str| read(&format!("file:a\0{key}\n{v}\0")).map(|s| s.programs);
+        assert_eq!(read("file:a\0core.hookspath\nb\0").unwrap().hooks, ["b"]);
         for v in ["true", "", "git-lfs filter-process", "git-lfs smudge --skip -- %f"] {
             assert_eq!(value("filter.x.process", v), Some(vec![]), "{v}");
         }
         for v in ["astextplain", "C:/a/b.exe", "~/hooks", ".husky/_"] {
-            assert_eq!(value("core.hookspath", v), Some(vec![v.to_owned()]), "{v}");
+            assert_eq!(value("core.fsmonitor", v), Some(vec![v.to_owned()]), "{v}");
         }
         for v in ["python3 -m a", "'a b/c'", "$HOME/a", "sh a", "git-lfs clean -- %f; a", "a\nb"] {
             assert_eq!(value("diff.external", v), None, "{v}");

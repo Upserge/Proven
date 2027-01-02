@@ -31,6 +31,8 @@ pub enum Incoming {
     OddUse {
         request: String,
     },
+    /// `claude` has read the message with this id from the person.
+    Heard(String),
     /// `claude` no longer needs an answer.
     RequestCancelled {
         request: String,
@@ -267,7 +269,10 @@ pub fn parse(line: &str) -> Incoming {
                 one.change = v.get("tool_use_result").filter(|_| one.ok).and_then(change);
             }
             if done.is_empty() {
-                Incoming::Other(kind)
+                match field(&v, "uuid") {
+                    Some(id) if v.get("isReplay") == Some(&Value::Bool(true)) => Incoming::Heard(id),
+                    _ => Incoming::Other(kind),
+                }
             } else {
                 Incoming::ToolsDone(done)
             }

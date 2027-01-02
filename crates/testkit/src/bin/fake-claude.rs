@@ -145,6 +145,7 @@ fn main() {
             }
             Some("user") => {
                 said += 1;
+                out(json!({"type":"user","uuid":v["uuid"],"isReplay":true,"message":v["message"]}));
                 if std::path::Path::new("tells").exists() {
                     let start = |parent: Value, n: u64| {
                         out(

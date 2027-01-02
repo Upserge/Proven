@@ -11,7 +11,7 @@ use proven_core::modes::{self, Mode, ModePermit, Modes, SharePermit};
 use proven_core::project::{MessagePermit, StartPermit};
 use proven_core::tools;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -271,8 +271,12 @@ struct State {
     knows: bool,
     /// The newest answer of the model service, and how long it is.
     read: Option<(protocol::Read, u64)>,
+    /// What the person said and `claude` has not read yet, as far as known. The oldest is first.
+    said: VecDeque<String>,
     /// `claude` is answering something.
     busy: bool,
+    /// It has repeated something that it read for this answer.
+    heard: bool,
     /// The person has left, and nobody can be asked any more.
     closing: bool,
     /// Lines for `claude`. `None` once closed.
@@ -395,6 +399,13 @@ impl State {
         gone
     }
 
+    /// Lets `claude` end, if the person has left and there is nothing more to answer.
+    fn finish(&mut self) {
+        if self.closing && !self.busy && self.said.is_empty() {
+            self.out = None;
+        }
+    }
+
     fn deny(&mut self, card: u64, why: &str) -> bool {
         let Some(c) = self.cards.remove(&card) else { return false };
         self.decide(Event::UserDeny { id: c.id });
@@ -506,7 +517,12 @@ impl Shared {
             Incoming::Limits(limits) => self.tell(Update::Limits(limits)),
             Incoming::Init { session, version, mode } => {
                 self.in_mode(&mode);
-                lock(&self.state).knows = protocol::knows_summary(&version);
+                {
+                    let mut s = lock(&self.state);
+                    // It says this whenever it begins to answer.
+                    s.busy = true;
+                    s.knows = protocol::knows_summary(&version);
+                }
                 self.tell(Update::Loaded { session, version, mode });
             }
             Incoming::Mode(mode) => self.in_mode(&mode),
@@ -556,15 +572,27 @@ impl Shared {
                     *written = n;
                 }
             }
+            Incoming::Heard(id) => {
+                let mut s = lock(&self.state);
+                if let Some(at) = s.said.iter().position(|said| *said == id) {
+                    s.said.drain(..=at);
+                    (s.busy, s.heard) = (true, true);
+                }
+            }
             Incoming::TurnEnded { session, ok, reason, room } => {
+                {
+                    let mut s = lock(&self.state);
+                    s.busy = false;
+                    // An older one does not repeat a command such as "/clear".
+                    if !std::mem::take(&mut s.heard) {
+                        s.said.pop_front();
+                    }
+                }
                 self.tell(Update::TurnEnded { session, ok, reason });
                 let mut s = lock(&self.state);
                 // A command can have changed the effort too.
                 s.send(&protocol::applied(ABOUT));
-                s.busy = false;
-                if s.closing {
-                    s.out = None;
-                }
+                s.finish();
                 let read = s.read.take();
                 if s.knows {
                     // It can use less than the model could take, so only it knows how much fits.
@@ -677,7 +705,13 @@ impl Session {
     pub fn start(_permit: StartPermit, o: Options, updates: Sender<Update>) -> io::Result<Self> {
         let mut cmd = Command::new(&o.program);
         cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
-        cmd.args(["--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"]);
+        cmd.args([
+            "--verbose",
+            "--include-partial-messages",
+            "--replay-user-messages",
+            "--permission-prompt-tool",
+            "stdio",
+        ]);
         if let Some(id) = &o.resume {
             // One argument, so an ID that starts with a dash cannot become an option.
             cmd.arg(format!("--resume={id}"));
@@ -747,7 +781,9 @@ impl Session {
                 edits: HashMap::new(),
                 knows: false,
                 read: None,
+                said: VecDeque::new(),
                 busy: false,
+                heard: false,
                 closing: false,
                 out: Some(out),
             }),
@@ -809,7 +845,9 @@ impl Session {
         let id = protocol::message_id(time, COUNT.fetch_add(1, Ordering::Relaxed));
         let mut s = lock(&self.shared.state);
         let sent = !s.closing && s.send(&protocol::user(&id, before, text));
-        s.busy |= sent;
+        if sent {
+            s.said.push_back(id);
+        }
         sent
     }
 
@@ -914,9 +952,7 @@ impl Session {
         for card in cards {
             s.deny(card, LEFT);
         }
-        if !s.busy {
-            s.out = None;
-        }
+        s.finish();
     }
 }
 

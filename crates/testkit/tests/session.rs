@@ -321,6 +321,18 @@ fn closing_ends_the_program_cleanly() {
 }
 
 #[test]
+fn a_closed_chat_answers_what_was_said_before() {
+    let r = Run::new();
+    // The second is not read yet when the first has its answer.
+    r.s.say("hello");
+    r.s.say("ask rm -rf build");
+    r.s.close();
+    let _ = r.text();
+    assert!(r.text().contains(r#""behavior":"deny""#));
+    assert_eq!(r.next(), Update::Ended { code: Some(0) });
+}
+
+#[test]
 fn a_closed_chat_finishes_its_answer_but_nobody_is_asked() {
     let r = Run::new();
     r.s.say("ask rm -rf build");

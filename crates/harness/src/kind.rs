@@ -364,10 +364,16 @@ impl Places {
 
     /// Does the project bring along the program that this name leads to, or something that it links to?
     fn supplies(&self, program: &str) -> bool {
-        let ends: &[&str] = if cfg!(windows) { &["", ".com", ".exe", ".bat", ".cmd", ".ps1"] } else { &[""] };
+        let known = ".com;.exe;.bat;.cmd;.ps1;.vbs;.vbe;.js;.jse;.wsf;.wsh;.msc;.py;.pyw;.cpl";
+        let more = std::env::var("PATHEXT").unwrap_or_default();
+        let ends: Vec<&str> =
+            if cfg!(windows) { known.split(';').chain(more.split(';')).collect() } else { vec![] };
         // Shells differ in what they pass over, so every one of that name counts.
-        let mut all =
-            self.programs.all.iter().flat_map(|d| ends.iter().map(move |e| d.join(format!("{program}{e}"))));
+        let mut all = self
+            .programs
+            .all
+            .iter()
+            .flat_map(|d| ends.iter().chain([&""]).map(move |e| d.join(format!("{program}{e}"))));
         all.any(|p| p.is_file() && p.canonicalize().map_or(true, |p| p.starts_with(&self.folder)))
     }
 
@@ -540,7 +546,7 @@ pub fn leaves(path: &Path) -> bool {
     let away = |path: &Path| {
         let text = path.to_string_lossy().replace('\\', "/");
         let text = text.strip_prefix("//?/").unwrap_or(&text);
-        text.starts_with("//") || text.to_uppercase().starts_with("UNC/")
+        text.starts_with("//") || text.starts_with("/?") || text.to_uppercase().starts_with("UNC/")
     };
     if away(path) {
         return true;

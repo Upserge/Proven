@@ -320,6 +320,17 @@ fn closing_ends_the_program_cleanly() {
     assert_eq!(r.next(), Update::Ended { code: Some(0) });
 }
 
+#[test]
+fn a_closed_chat_finishes_its_answer_but_nobody_is_asked() {
+    let r = Run::new();
+    r.s.say("ask rm -rf build");
+    let (card, _) = r.card();
+    r.s.close();
+    assert!(!r.s.allow(card) && !r.s.say("more"));
+    let _ = r.text();
+    assert_eq!(r.next(), Update::Ended { code: Some(0) });
+}
+
 #[cfg(unix)]
 fn alive(pid: &str) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))

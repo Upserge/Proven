@@ -247,8 +247,12 @@ fn modes_work(program: &Path, work: &Path) {
     let (card, ..) = until(&rx, Mode::Ask).expect("it must ask after the plan");
     s.deny(card, "no");
     turn(&s, &rx, false);
+    // A closed chat still finishes what it was doing, with the tools that need nobody.
+    s.set_mode(Mode::Edits);
+    s.say(&write("last.txt"));
     s.close();
     while !matches!(next(&rx), Update::Ended { .. }) {}
+    assert!(work.join("last.txt").exists());
 }
 
 fn ask(s: &proven_link::Sender, r: &mut proven_link::Receiver, what: Request) -> Reply {

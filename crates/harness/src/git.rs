@@ -154,7 +154,10 @@ pub fn kept(top: &Path) -> Option<(PathBuf, PathBuf)> {
         None => at.clone(),
     };
     // Nothing there is a link, and no files are borrowed from another repository, which can borrow in turn.
-    if holds_links(&at) || holds_links(&shared) || shared.join("objects/info/alternates").exists() {
+    if holds_links(&at)
+        || (shared != at && holds_links(&shared))
+        || shared.join("objects/info/alternates").exists()
+    {
         return None;
     }
     // Git reads these before anyone can look at what it found, and every file that they name.
@@ -191,7 +194,11 @@ fn included(text: &str) -> Option<Vec<&str>> {
         let (key, value) = line.split_once('=').unwrap_or((line, ""));
         let (key, value) = (key.trim(), value.trim());
         let plain = key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-        if !plain || value.contains(['"', '\\', '#', ';']) || value.starts_with("//") {
+        if !plain
+            || value.contains(['"', '\\', '#', ';'])
+            || value.starts_with("//")
+            || value.starts_with("/?")
+        {
             return None;
         }
         if key.eq_ignore_ascii_case("path") {
@@ -229,6 +236,7 @@ mod tests {
             "[includeIf \"onbranch:a=b\"] path = //server/a",
             "[core]\n excludesFile = /\"/server/a\"",
             "[core]\n excludesFile = //server/a",
+            "[include]\n path = /??/UNC/server/a",
             "[core]\n excludesFile = a\\",
             "[a] b = c",
             "[a]b]",

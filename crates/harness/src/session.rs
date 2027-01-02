@@ -271,9 +271,15 @@ struct State {
     knows: bool,
     /// The newest answer of the model service, and how long it is.
     read: Option<(protocol::Read, u64)>,
+    /// `claude` is answering something.
+    busy: bool,
+    /// The person has left, and nobody can be asked any more.
+    closing: bool,
     /// Lines for `claude`. `None` once closed.
     out: Option<Sender<String>>,
 }
+
+const LEFT: &str = "The person has closed this chat.";
 
 struct Shared {
     tools: Option<Arc<Tools>>,
@@ -389,6 +395,13 @@ impl State {
         gone
     }
 
+    fn deny(&mut self, card: u64, why: &str) -> bool {
+        let Some(c) = self.cards.remove(&card) else { return false };
+        self.decide(Event::UserDeny { id: c.id });
+        self.send(&protocol::deny(&c.request, why));
+        true
+    }
+
     fn grant(&mut self, permit: Approval) -> bool {
         match self.cards.remove(&permit.card()) {
             Some(mut c) if c.id == permit.id() => {
@@ -424,6 +437,10 @@ impl Shared {
                 let card = s.next_card;
                 s.cards.insert(card, Card { id, request, input, call: call.clone(), plan });
                 s.decide(Event::Request { id, card });
+                if s.closing {
+                    s.deny(card, LEFT);
+                    return;
+                }
                 drop(s);
                 gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
                 self.tell(Update::Card { card, tool: line(&tool), details, call: line(&call), plan });
@@ -438,10 +455,11 @@ impl Shared {
                     s.send(&protocol::refuse_use(&request));
                     return;
                 };
+                let closing = s.closing;
                 let answer = match s.decide_tool(tools::Event::Uses { id, kind, permit }) {
                     tools::Action::Go(permit) => protocol::go_on(permit, &request),
-                    tools::Action::Ask => protocol::ask_first(&request),
-                    tools::Action::Nothing | tools::Action::End => protocol::refuse_use(&request),
+                    tools::Action::Ask if !closing => protocol::ask_first(&request),
+                    _ => protocol::refuse_use(&request),
                 };
                 s.send(&answer);
             }
@@ -543,6 +561,10 @@ impl Shared {
                 let mut s = lock(&self.state);
                 // A command can have changed the effort too.
                 s.send(&protocol::applied(ABOUT));
+                s.busy = false;
+                if s.closing {
+                    s.out = None;
+                }
                 let read = s.read.take();
                 if s.knows {
                     // It can use less than the model could take, so only it knows how much fits.
@@ -725,6 +747,8 @@ impl Session {
                 edits: HashMap::new(),
                 knows: false,
                 read: None,
+                busy: false,
+                closing: false,
                 out: Some(out),
             }),
             family: Mutex::new(family),
@@ -783,7 +807,10 @@ impl Session {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
         let id = protocol::message_id(time, COUNT.fetch_add(1, Ordering::Relaxed));
-        lock(&self.shared.state).send(&protocol::user(&id, before, text))
+        let mut s = lock(&self.shared.state);
+        let sent = !s.closing && s.send(&protocol::user(&id, before, text));
+        s.busy |= sent;
+        sent
     }
 
     /// Gives `claude` something that another chat wrote. The first permit is one of the few that a project has
@@ -846,11 +873,7 @@ impl Session {
 
     /// The person pressed Deny on this card.
     pub fn deny(&self, card: u64, why: &str) -> bool {
-        let mut s = lock(&self.shared.state);
-        let Some(c) = s.cards.remove(&card) else { return false };
-        s.decide(Event::UserDeny { id: c.id });
-        s.send(&protocol::deny(&c.request, why));
-        true
+        lock(&self.shared.state).deny(card, why)
     }
 
     /// The person chose how much `claude` may do without asking. `Update::Mode` follows. Returns false if it
@@ -882,9 +905,18 @@ impl Session {
         lock(&self.shared.family).owns(pid)
     }
 
-    /// Let `claude` finish writing its transcript and end by itself.
+    /// Lets `claude` finish its answer and its transcript, and end by itself. It waits for this app before each
+    /// tool, so it is heard until then. Whatever needs the person is refused.
     pub fn close(&self) {
-        lock(&self.shared.state).out = None;
+        let mut s = lock(&self.shared.state);
+        s.closing = true;
+        let cards: Vec<u64> = s.cards.keys().copied().collect();
+        for card in cards {
+            s.deny(card, LEFT);
+        }
+        if !s.busy {
+            s.out = None;
+        }
     }
 }
 

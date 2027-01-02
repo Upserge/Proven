@@ -54,6 +54,16 @@ fn guarded(name: &std::ffi::OsStr) -> bool {
     (name.starts_with('.') && !HARMLESS.contains(&name.as_str())) || name.ends_with(".code-workspace")
 }
 
+/// Is one of these, which are the names in a path from the project folder on, a name of settings?
+fn settings(mut names: Vec<&std::ffi::OsStr>) -> bool {
+    // Where helper agents work on a copy of the project.
+    let named = |at: usize, name: &str| names[at].eq_ignore_ascii_case(name);
+    if names.len() > 3 && named(0, ".claude") && named(1, "worktrees") {
+        names.drain(..3);
+    }
+    names.iter().any(|n| guarded(n))
+}
+
 /// Is there a link in this folder, however deep?
 fn holds_links(folder: &Path) -> bool {
     any_in(folder, |_, link| link)
@@ -218,7 +228,22 @@ impl Places {
 
     fn place(&self, path: &str) -> Place {
         let Some(path) = plain(path) else { return Place::Elsewhere };
-        let Some(real) = real(&self.now.join(&path)) else { return Place::Elsewhere };
+        let written = self.now.join(&path);
+        let Some(real) = real(&written) else { return Place::Elsewhere };
+        let place = self.place_of(&real);
+        // Settings can be a link to an ordinary file, and are still settings.
+        let up = written.ancestors().take_while(|a| a.canonicalize().ok().as_ref() != Some(&self.folder));
+        let mut names: Vec<_> = up.filter_map(Path::file_name).collect();
+        names.reverse();
+        if place == Place::Project && settings(names) {
+            Place::Guarded
+        } else {
+            place
+        }
+    }
+
+    /// `real` has every link followed.
+    fn place_of(&self, real: &Path) -> Place {
         if let Some(own) = &self.own {
             let plans = own.ancestors().nth(2).map(|home| home.join("plans"));
             if real.starts_with(own.join("memory")) || plans.is_some_and(|p| real.starts_with(p)) {
@@ -227,21 +252,15 @@ impl Places {
             if real.starts_with(own) {
                 return Place::Kept;
             }
-            if let Some(place) = scratch(&real, own, &self.session) {
+            if let Some(place) = scratch(real, own, &self.session) {
                 return place;
             }
         }
         let Ok(inside) = real.strip_prefix(&self.folder) else { return Place::Elsewhere };
-        let mut names: Vec<_> = inside.iter().collect();
-        // Where helper agents work on a copy of the project.
-        let named = |at: usize, name: &str| names[at].eq_ignore_ascii_case(name);
-        if names.len() > 3 && named(0, ".claude") && named(1, "worktrees") {
-            names.drain(..3);
-        }
         // Putting another folder around one of these changes what is in it too.
-        let real = small(&real);
+        let real = small(real);
         let program = |p: &PathBuf| real.starts_with(p) || p.starts_with(&real);
-        if names.iter().any(|n| guarded(n)) || self.programs.inside.iter().any(program) {
+        if settings(inside.iter().collect()) || self.programs.inside.iter().any(program) {
             Place::Guarded
         } else {
             Place::Project
@@ -264,9 +283,9 @@ impl Places {
         self.can_change(path) && (!at.is_dir() || !holds(&at, links))
     }
 
-    /// The repository that git will find, if it is in the project, as others above it can hold files from elsewhere? And is it
-    /// one that nobody could have made by changing ordinary files? Git also takes a
-    /// folder with a `HEAD` and a few more files for one, and runs programs that are named in it.
+    /// The repository that git will find. Not one above the project, which can hold files from elsewhere, and
+    /// not one that changing ordinary files can have made: git also takes a folder with a `HEAD` and a few
+    /// more files for one, and runs programs that are named in it.
     fn repository(&self) -> Option<PathBuf> {
         let has = |folder: &Path, name: &str| folder.join(name).symlink_metadata().is_ok();
         let now = real(&self.now)?;
@@ -278,13 +297,19 @@ impl Places {
     /// Does git run anything by itself that is in the project, where Claude may have changed it?
     fn git_runs_project(&self) -> bool {
         let (Some(git), Some(top)) = (&self.programs.git, self.repository()) else { return true };
-        let Some(words) = git::runs(git, &top) else { return true };
-        let at = Self { now: top, ..self.clone() };
-        words.iter().any(|w| {
-            let home = || std::env::home_dir().map(|h| h.join(&w[2..]).to_string_lossy().into_owned());
-            let named = if w.starts_with("~/") { home() } else { path_of(w, false) };
-            named.is_none_or(|w| at.place(&w) == Place::Project && at.now.join(&w).exists())
-        })
+        if git::holds_another(&top) {
+            return true;
+        }
+        let Some(set) = git::settings(git, &top) else { return true };
+        // One file with settings can name another anywhere.
+        let ours = |f: &PathBuf| real(&top.join(f)).is_none_or(|f| self.place_of(&f) == Place::Project);
+        let at = Self { now: top.clone(), ..self.clone() };
+        set.files.iter().any(ours)
+            || set.programs.iter().any(|w| {
+                let home = || std::env::home_dir().map(|h| h.join(&w[2..]).to_string_lossy().into_owned());
+                let named = if w.starts_with("~/") { home() } else { path_of(w, false) };
+                named.is_none_or(|w| at.place(&w) == Place::Project && at.now.join(&w).exists())
+            })
     }
 }
 
@@ -1051,6 +1076,7 @@ mod tests {
             assert!(run.unwrap().status.success(), "{args:?}");
         };
         git(&["init", "-q"]);
+        std::fs::write(h.root.join("work/src/b.rs"), "[user]\nname = x\n").unwrap();
         let inside = h.path("work/src/b.rs").replace('\\', "/");
         for (key, value, want) in [
             ("core.fsmonitor", "true", 'l'),
@@ -1058,16 +1084,21 @@ mod tests {
             ("core.fsmonitor", inside.as_str(), 'o'),
             ("core.hooksPath", "src", 'o'),
             ("core.hooksPath", ".husky/_", 'l'),
-            ("diff.external", "sh -c 'src/b.rs; true'", 'o'),
-            ("diff.x.textconv", "sh a.txt", 'o'),
+            ("diff.external", "python3 -m a", 'o'),
+            ("diff.x.textconv", "a.txt", 'o'),
+            ("include.path", "../src/b.rs", 'o'),
             ("filter.lfs.process", "git-lfs filter-process", 'l'),
-            ("filter.x.clean", "$HOME/a", 'o'),
             ("user.name", "src", 'l'),
         ] {
             git(&["config", key, value]);
             assert_eq!(h.is("Bash", &json!({"command":"git status"})), want, "{key} {value}");
             git(&["config", "--unset", key]);
         }
+        git(&["add", "a.txt"]);
+        assert_eq!(h.is("Bash", &json!({"command":"git status"})), 'l');
+        let other = "160000,0123456789012345678901234567890123456789,sub";
+        git(&["update-index", "--add", "--cacheinfo", other]);
+        assert_eq!(h.is("Bash", &json!({"command":"git status"})), 'o');
     }
 
     /// A project can come with links that lead out of it.
@@ -1080,6 +1111,7 @@ mod tests {
         link("away/none", "work/nowhere");
         link("away/c.txt", "work/new/a.txt");
         link("work/src", "work/in");
+        link("work/a.txt", "work/.mcp.json");
         std::fs::create_dir(h.root.join("work/d")).unwrap();
         link("away/c.txt", "work/d/l");
         for (tool, path, want) in [
@@ -1088,6 +1120,8 @@ mod tests {
             ("Write", "work/nowhere", 'o'),
             ("Write", "work/new/a.txt", 'o'),
             ("Write", "work/in/b.rs", 'e'),
+            ("Write", "work/.mcp.json", 'o'),
+            ("Read", "work/.mcp.json", 'l'),
         ] {
             assert_eq!(h.is(tool, &json!({"file_path": h.path(path)})), want, "{tool} {path}");
         }
@@ -1098,6 +1132,7 @@ mod tests {
             "cp a.txt new/a.txt",
             "echo x > nowhere",
             "rm -r out/x",
+            "rm .mcp.json",
             "mv d e && echo x > e/l",
             "cat e/l | mv d e",
             "cp -r d e",

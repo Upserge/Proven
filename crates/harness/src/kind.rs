@@ -72,18 +72,20 @@ fn holds_links(folder: &Path) -> bool {
 /// Is there something in this folder, however deep, that the person has to be asked about before it is
 /// deleted, moved or copied with it? A link would lead somewhere else from its new place.
 fn holds(folder: &Path, links: bool) -> bool {
-    any_in(folder, |name, link| guarded(name) || (links && link))
+    any_in(folder, |file, link| {
+        guarded(file.file_name().unwrap_or_default()) || (links && (link || !one_name(file)))
+    })
 }
 
-/// Is this so for the name of anything in this folder, and whether it is a link? Also if it cannot be told.
-fn any_in(folder: &Path, so: impl Fn(&std::ffi::OsStr, bool) -> bool) -> bool {
+/// Is this so for anything in this folder, and whether it is a link? Also if it cannot be told.
+fn any_in(folder: &Path, so: impl Fn(&Path, bool) -> bool) -> bool {
     let mut folders = vec![folder.to_path_buf()];
     while let Some(folder) = folders.pop() {
         let Ok(files) = std::fs::read_dir(folder) else { return true };
         for file in files {
             let Ok(file) = file else { return true };
             let Ok(kind) = file.file_type() else { return true };
-            if so(&file.file_name(), kind.is_symlink()) {
+            if so(&file.path(), kind.is_symlink()) {
                 return true;
             }
             if kind.is_dir() {
@@ -192,6 +194,8 @@ pub struct Places {
     now: PathBuf,
     /// The folder in which `claude` keeps what belongs to this project.
     own: Option<PathBuf>,
+    /// The project folder is itself one with settings, such as `~/.claude`.
+    settings: bool,
     /// `claude`'s own folder, as it writes it.
     home: Option<PathBuf>,
     /// Folders in the project in which the shell looks for programs. A program made there, such as `git`, would
@@ -223,7 +227,14 @@ impl Places {
         let own = own.and_then(|o| o.canonicalize().ok());
         let session = Path::new(transcript).file_stem().unwrap_or_default().to_owned();
         let programs = programs.clone();
-        Some(Self { now: folder.join(plain(now)?), folder, own, home, programs, session })
+        let names: Vec<_> = folder.iter().collect();
+        let settings = names.last().is_some_and(|n| guarded(n))
+            || names.iter().enumerate().any(|(i, n)| {
+                let n = n.to_string_lossy().to_lowercase();
+                let copy = n == ".claude" && names.len() > i + 2 && names[i + 1] == "worktrees";
+                [".claude", ".git", ".husky", ".idea", ".vscode"].contains(&n.as_str()) && !copy
+            });
+        Some(Self { now: folder.join(plain(now)?), folder, settings, own, home, programs, session })
     }
 
     fn place(&self, path: &str) -> Place {
@@ -260,7 +271,7 @@ impl Places {
         // Putting another folder around one of these changes what is in it too.
         let real = small(real);
         let program = |p: &PathBuf| real.starts_with(p) || p.starts_with(&real);
-        if settings(inside.iter().collect()) || self.programs.inside.iter().any(program) {
+        if self.settings || settings(inside.iter().collect()) || self.programs.inside.iter().any(program) {
             Place::Guarded
         } else {
             Place::Project
@@ -303,6 +314,12 @@ impl Places {
     /// program?
     fn steered(&self) -> bool {
         let Some(home) = &self.home else { return true };
+        // These load a file, and can come from where this app was started.
+        let loaded = ["BASH_ENV", "CLAUDE_ENV_FILE", "ENV", "RIPGREP_CONFIG_PATH"];
+        let mut loaded = loaded.iter().filter_map(std::env::var_os).filter(|v| !v.is_empty());
+        if loaded.any(|f| real(&self.now.join(f)).is_none_or(|f| self.place_of(&f) == Place::Project)) {
+            return true;
+        }
         // A linked git worktree uses some of those of the main one.
         let Ok(mut folders) = trust::main_checkout(&self.folder) else { return true };
         folders.push(self.folder.clone());
@@ -311,7 +328,7 @@ impl Places {
             files.extend(["settings.json", "settings.local.json"].map(|name| f.join(".claude").join(name)));
         }
         files.iter().any(|file| {
-            let text = match std::fs::read_to_string(file) {
+            let text = match trust::read(file) {
                 Ok(text) => text,
                 Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
             };
@@ -319,8 +336,25 @@ impl Places {
                 return true;
             };
             let Some(env) = all.get("env").and_then(Value::as_object) else { return false };
-            env.iter().any(|(name, value)| redirects(name, value.as_str()))
+            let names_file = |v: &Value| {
+                v.as_str().is_some_and(|v| {
+                    !v.is_empty()
+                        && [&self.folder, &self.now].iter().any(|f| f.join(v).symlink_metadata().is_ok())
+                })
+            };
+            env.iter().any(|(name, value)| redirects(name, value.as_str()) || names_file(value))
         })
+    }
+
+    /// Is this a helper that `claude` brings along? Others can start programs, and have hooks and a folder of
+    /// their own. They can also have the name of a known one.
+    fn knows_helper(&self, name: &str) -> bool {
+        let known = ["claude", "claude-code-guide", "Explore", "general-purpose", "Plan", "statusline-setup"];
+        let Some(home) = &self.home else { return false };
+        // `claude` also looks for them in the folders above.
+        let folders = self.folder.ancestors().chain(self.now.ancestors()).map(|f| f.join(".claude"));
+        let mut folders = folders.chain([home.clone()]).map(|f| f.join("agents"));
+        known.contains(&name) && !folders.any(|f| f.symlink_metadata().is_ok() && describes(&f, name))
     }
 
     /// Does git run anything by itself that is in the project, where Claude may have changed it?
@@ -359,10 +393,12 @@ fn redirects(name: &str, value: Option<&str>) -> bool {
         "CDPATH",
         "CLAUDE_CODE_GIT_BASH_PATH",
         "CLAUDE_CONFIG_DIR",
+        "CLAUDE_ENV_FILE",
         "ENV",
         "HOME",
         "PATH",
         "PATHEXT",
+        "RIPGREP_CONFIG_PATH",
         "USERPROFILE",
         "ZDOTDIR",
     ];
@@ -378,6 +414,16 @@ fn redirects(name: &str, value: Option<&str>) -> bool {
         v.starts_with("https://") || v.chars().all(|c| c.is_alphanumeric() || " +,-.:=@_".contains(c))
     };
     !starts(&["ANTHROPIC_", "CLAUDE_CODE_", "HTTPS_PROXY", "HTTP_PROXY"]) && !value.is_some_and(plain)
+}
+
+/// Could a file in this folder describe the helper with this name?
+fn describes(folder: &Path, name: &str) -> bool {
+    any_in(folder, |file, link| {
+        // It is named between two lines of dashes at the top.
+        let top = |t: &str| t.split("\n---").next().unwrap_or_default().to_lowercase();
+        let text = || trust::read(file).map(|t| top(&t).contains(&name.to_lowercase()));
+        link || (file.is_file() && text().unwrap_or(true))
+    })
 }
 
 /// Is this the only name of a file, or nothing yet?
@@ -455,8 +501,40 @@ fn plain(path: &str) -> Option<PathBuf> {
     (known && whole).then(|| path.to_path_buf())
 }
 
+/// Does a link on the way lead to another computer? Found out without following it, because that already sends
+/// the person's sign-in there.
+fn leaves(path: &Path) -> bool {
+    let mut at = PathBuf::new();
+    let mut rest: Vec<_> = path.components().rev().map(|c| PathBuf::from(c.as_os_str())).collect();
+    let mut links = 0;
+    while let Some(part) = rest.pop() {
+        if part.as_os_str() == ".." {
+            at.pop();
+            continue;
+        }
+        at.push(&part);
+        // The start of a path is no link, and Windows cannot tell much about a drive alone.
+        if !matches!(at.components().next_back(), Some(Component::Normal(_))) {
+            continue;
+        }
+        let Ok(to) = std::fs::read_link(&at) else { continue };
+        let text = to.to_string_lossy().replace('\\', "/");
+        let text = text.strip_prefix("//?/").unwrap_or(&text);
+        links += 1;
+        if links > 40 || text.starts_with("//") || text.to_uppercase().starts_with("UNC/") {
+            return true;
+        }
+        at.pop();
+        rest.extend(to.components().rev().map(|c| PathBuf::from(c.as_os_str())));
+    }
+    false
+}
+
 /// Where this really is, or would be once it is made.
 fn real(path: &Path) -> Option<PathBuf> {
+    if leaves(path) {
+        return None;
+    }
     let mut missing = vec![];
     for at in path.ancestors() {
         if let Ok(mut real) = at.canonicalize() {
@@ -481,7 +559,13 @@ pub fn kind(tool: &str, input: &Value, ours: bool, at: Option<&Places>) -> Kind 
         // A helper can start on another computer, or in a copy of the project that is made for it. What is to
         // be done at a later time can be kept in the project's settings.
         let set = |name: &str| input.get(name).is_some_and(|v| !v.is_null() && v != false);
-        return if set("isolation") || set("durable") { Kind::Other } else { Kind::Looks };
+        let helper = match input.get("subagent_type") {
+            _ if !matches!(tool, "Agent" | "Task") => None,
+            None | Some(Value::Null) => Some("general-purpose"),
+            Some(name) => Some(name.as_str().unwrap_or_default()),
+        };
+        let known = helper.is_none_or(|name| at.is_some_and(|at| at.knows_helper(name)));
+        return if set("isolation") || set("durable") || !known { Kind::Other } else { Kind::Looks };
     }
     let Some(at) = at else { return Kind::Other };
     // `None` when it is there but not text.
@@ -502,7 +586,6 @@ pub fn kind(tool: &str, input: &Value, ours: bool, at: Option<&Places>) -> Kind 
     };
     match tool {
         "Read" => reads(text("file_path"), true),
-        "LSP" => reads(text("filePath"), true),
         "LS" => reads(text("path"), true),
         "Grep" => reads(text("path"), false),
         "Glob" => match text("pattern") {
@@ -666,6 +749,9 @@ fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
         // `-d/`
         files.iter().all(can_read)
     } else if looks.contains(&program) {
+        if !files.iter().all(can_read) {
+            return Kind::Other;
+        }
         let folder = |w: &&Word| path(w, powershell).is_none_or(|p| at.now.join(p).is_dir());
         let option = |names: &[&str]| options.iter().any(|w| names.contains(&w.text.to_lowercase().as_str()));
         // These follow the links that are in a folder.
@@ -681,7 +767,7 @@ fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
         } else {
             (program == "diff" && files.iter().any(folder)) || options.iter().any(|w| w.text.contains('L'))
         };
-        !follows && options.iter().all(usual) && files.iter().all(can_read)
+        !follows && options.iter().all(usual)
     } else if powershell {
         matches!((program, rest), ("cd" | "set-location", [to]) if can_enter(to))
     } else {
@@ -748,6 +834,9 @@ fn named(rest: &[Word]) -> Option<Vec<&Word>> {
 fn copies(files: &[&Word], powershell: bool, at: &Places) -> bool {
     let Some((to, from)) = files.split_last() else { return false };
     let Some(to) = path(to, powershell) else { return false };
+    if !at.can_read(&to) {
+        return false;
+    }
     let into = at.now.join(&to);
     !from.is_empty()
         && from.iter().all(|f| {
@@ -768,6 +857,7 @@ fn copies(files: &[&Word], powershell: bool, at: &Places) -> bool {
             (kind.is_dir() || kind.is_file())
                 && !meets
                 && at.can_take(&f, true)
+                && one_name(&source)
                 && target.to_str().is_some_and(|t| at.can_write(t))
         })
 }
@@ -964,6 +1054,9 @@ mod tests {
             ("Agent", json!({"prompt":"x"}), 'l'),
             ("Agent", json!({"prompt":"x","isolation":"remote"}), 'o'),
             ("Agent", json!({"prompt":"x","isolation":"worktree"}), 'o'),
+            ("Agent", json!({"prompt":"x","subagent_type":"Explore"}), 'l'),
+            ("Agent", json!({"prompt":"x","subagent_type":"build"}), 'o'),
+            ("LSP", json!({"filePath":"a.txt"}), 'o'),
             ("CronCreate", json!({"prompt":"x"}), 'l'),
             ("CronCreate", json!({"prompt":"x","durable":true}), 'o'),
             ("Grep", json!({"pattern":"x","path":" /etc"}), 'o'),
@@ -984,6 +1077,17 @@ mod tests {
         }
         let above = Places { folder: h.root.join("work/src"), now: h.root.join("work/src"), ..h.at.clone() };
         assert!(matches!(kind("Bash", &json!({"command":"git log -p"}), false, Some(&above)), Kind::Other));
+        std::fs::create_dir_all(h.root.join("work/.claude/agents")).unwrap();
+        std::fs::write(h.root.join("work/.claude/agents/a.md"), "---\nname: Explore\n---\n").unwrap();
+        assert_eq!(h.is("Agent", &json!({"subagent_type":"Explore"})), 'o');
+        assert_eq!(h.is("Agent", &json!({"prompt":"x"})), 'l');
+        for (folder, want) in [("home/.claude", 'o'), ("work/.claude/worktrees/a", 'e'), ("new/.b/c", 'e')] {
+            std::fs::create_dir_all(h.root.join(folder)).unwrap();
+            let folder = crate::locate::folder(&h.root.join(folder)).unwrap();
+            let at = Places::new(&folder, folder.to_str().unwrap(), "", &h.at.programs).unwrap();
+            let h = Home { root: h.root.join("none"), at };
+            assert_eq!(h.is("Write", &json!({"file_path":"settings.json"})), want, "{folder:?}");
+        }
         // A folder that nothing can be told about, such as one on the network.
         assert!(matches!(kind("TodoWrite", &json!({}), false, None), Kind::Looks));
         assert!(matches!(kind("Read", &json!({"file_path":"a.txt"}), false, None), Kind::Other));
@@ -998,6 +1102,10 @@ mod tests {
             assert_eq!(h.is("Bash", &json!({ "command": command })), want, "{command}");
         }
         assert_eq!(h.is("Edit", &json!({"file_path":"c.txt"})), 'o');
+        std::fs::hard_link(h.root.join("away/c.txt"), h.root.join("work/src/c.txt")).unwrap();
+        for command in ["mv c.txt d.txt && echo x > d.txt", "mv src e && echo x > e/c.txt"] {
+            assert_eq!(h.is("Bash", &json!({ "command": command })), 'o', "{command}");
+        }
         assert_eq!(h.is("Edit", &json!({"file_path":"a.txt"})), 'e');
     }
 
@@ -1215,6 +1323,9 @@ mod tests {
             (r#"{"env":{"XDG_CONFIG_HOME":"/a"}}"#, 'o'),
             (r#"{"env":{"BASH_FUNC_ls%%":"() { a; }"}}"#, 'o'),
             (r#"{"env":{"OTHER":"/a/b"}}"#, 'o'),
+            (r#"{"env":{"OTHER":"a.txt"}}"#, 'o'),
+            (r#"{"env":{"OTHER":"1.5"}}"#, 'l'),
+            (r#"{"env":{"RIPGREP_CONFIG_PATH":"rg.conf"}}"#, 'o'),
             (r#"{"env":{"ANTHROPIC_BASE_URL":"http://a/b","CLAUDE_CODE_MAX":"1"}}"#, 'l'),
             ("{", 'o'),
         ] {
@@ -1241,6 +1352,9 @@ mod tests {
         link("away/c.txt", "work/new/a.txt");
         link("work/src", "work/in");
         link("work/a.txt", "work/.mcp.json");
+        // `join` keeps only what starts at the root.
+        link("//server/share", "work/net");
+        link("work/net", "work/net2");
         std::fs::create_dir(h.root.join("work/d")).unwrap();
         link("away/c.txt", "work/d/l");
         for (tool, path, want) in [
@@ -1251,6 +1365,8 @@ mod tests {
             ("Write", "work/in/b.rs", 'e'),
             ("Write", "work/.mcp.json", 'o'),
             ("Read", "work/.mcp.json", 'l'),
+            ("Read", "work/net/a", 'o'),
+            ("Read", "work/net2/a", 'o'),
         ] {
             assert_eq!(h.is(tool, &json!({"file_path": h.path(path)})), want, "{tool} {path}");
         }

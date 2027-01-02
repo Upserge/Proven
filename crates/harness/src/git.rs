@@ -1,4 +1,5 @@
 //! What git is set up to run by itself, for example when it only shows what changed.
+use crate::trust;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -107,11 +108,11 @@ pub fn has_hook(hooks: &Path) -> bool {
 /// Where a repository keeps its own files, and those that it shares with its other copies.
 pub fn kept(top: &Path) -> Option<(PathBuf, PathBuf)> {
     let at = top.join(".git");
-    let at = match std::fs::read_to_string(&at) {
+    let at = match trust::read(&at) {
         Ok(text) => top.join(text.strip_prefix("gitdir:")?.trim()),
         Err(_) => at,
     };
-    let shared = match std::fs::read_to_string(at.join("commondir")) {
+    let shared = match trust::read(&at.join("commondir")) {
         Ok(to) => at.join(to.trim()),
         Err(_) => at.clone(),
     };

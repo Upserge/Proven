@@ -161,7 +161,7 @@ fn settings(folder: &Path, name: &str, found: &mut Vec<String>) {
 }
 
 /// Reads an ordinary file of ordinary size. A project could link to something endless.
-fn read(path: &Path) -> std::io::Result<String> {
+pub fn read(path: &Path) -> std::io::Result<String> {
     const MOST: u64 = 1 << 20;
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::Error::other("it is not a file"));

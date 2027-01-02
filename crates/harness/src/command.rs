@@ -5,6 +5,9 @@ pub struct Word {
     pub text: String,
     /// All of it was in quotes, so the shell does not replace a `*` or `~` in it.
     pub quoted: bool,
+    /// The shell can put something else in its place, such as the names of files for a `*`. zsh also puts
+    /// the path of a program for `=name`.
+    pub open: bool,
 }
 
 /// One program in a command.
@@ -25,8 +28,10 @@ pub fn parts(command: &str, powershell: bool) -> Option<Vec<Part>> {
     let mut word = String::new();
     // The next word is a file to write to, not an argument.
     let mut to_file = false;
-    let add = |text: String, quoted: bool, to_file: &mut bool, part: &mut Part| {
-        let word = Word { text, quoted };
+    let add = |bare: String, inside: Option<&str>, to_file: &mut bool, part: &mut Part| {
+        let open = bare.starts_with('=') || bare.contains(['*', '?', '[']);
+        let quoted = inside.is_some() && bare.is_empty();
+        let word = Word { text: bare + inside.unwrap_or_default(), quoted, open };
         if std::mem::take(to_file) {
             part.writes.push(word);
         } else {
@@ -59,13 +64,12 @@ pub fn parts(command: &str, powershell: bool) -> Option<Vec<Part>> {
                 if special || curly || open || !ends_word(after) {
                     return None;
                 }
-                let whole = word.is_empty();
-                add(std::mem::take(&mut word) + inside, whole, &mut to_file, &mut part);
+                add(std::mem::take(&mut word), Some(inside), &mut to_file, &mut part);
                 rest = after;
             }
             ' ' | '\t' | ';' | '|' | '\n' | '&' => {
                 if !word.is_empty() {
-                    add(std::mem::take(&mut word), false, &mut to_file, &mut part);
+                    add(std::mem::take(&mut word), None, &mut to_file, &mut part);
                 }
                 if c == '&' {
                     rest = rest.strip_prefix('&')?;
@@ -91,7 +95,7 @@ pub fn parts(command: &str, powershell: bool) -> Option<Vec<Part>> {
         }
     }
     if !word.is_empty() {
-        add(word, false, &mut to_file, &mut part);
+        add(word, None, &mut to_file, &mut part);
     }
     if to_file {
         return None;

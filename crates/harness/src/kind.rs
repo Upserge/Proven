@@ -33,27 +33,55 @@ const INTERNAL: &[&str] = &[
     "ToolSearch",
 ];
 
-/// Names in a project folder that can make another program run something. Small letters.
-const GUARDED: &[&str] = &[
-    ".bash_profile",
-    ".bashrc",
-    ".cargo",
-    ".claude",
-    ".claude.json",
-    ".devcontainer",
-    ".envrc",
-    ".git",
-    ".gitconfig",
-    ".gitmodules",
-    ".husky",
-    ".idea",
-    ".lsp.json",
-    ".mcp.json",
-    ".profile",
-    ".vscode",
-    ".zprofile",
-    ".zshrc",
+/// Names with a dot in front are mostly settings, and many of those can make another program run something.
+/// These cannot. Small letters.
+const HARMLESS: &[&str] = &[
+    ".dockerignore",
+    ".editorconfig",
+    ".env.example",
+    ".eslintignore",
+    ".gitattributes",
+    ".gitignore",
+    ".gitkeep",
+    ".npmignore",
+    ".prettierignore",
 ];
+
+/// Could changing something with this name in a project make another program run something?
+fn guarded(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy().to_lowercase();
+    (name.starts_with('.') && !HARMLESS.contains(&name.as_str())) || name.ends_with(".code-workspace")
+}
+
+/// Is there a link in this folder, however deep?
+fn holds_links(folder: &Path) -> bool {
+    any_in(folder, |_, link| link)
+}
+
+/// Is there something in this folder, however deep, that the person has to be asked about before it is
+/// deleted, moved or copied with it? A link would lead somewhere else from its new place.
+fn holds(folder: &Path, links: bool) -> bool {
+    any_in(folder, |name, link| guarded(name) || (links && link))
+}
+
+/// Is this so for the name of anything in this folder, and whether it is a link? Also if it cannot be told.
+fn any_in(folder: &Path, so: impl Fn(&std::ffi::OsStr, bool) -> bool) -> bool {
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(files) = std::fs::read_dir(folder) else { return true };
+        for file in files {
+            let Ok(file) = file else { return true };
+            let Ok(kind) = file.file_type() else { return true };
+            if so(&file.file_name(), kind.is_symlink()) {
+                return true;
+            }
+            if kind.is_dir() {
+                folders.push(file.path());
+            }
+        }
+    }
+    false
+}
 
 /// Shell programs that only look, whatever their options.
 const LOOK: &[&str] =
@@ -177,12 +205,13 @@ impl Places {
             }
         }
         let Ok(inside) = real.strip_prefix(&self.folder) else { return Place::Elsewhere };
-        let mut names: Vec<_> = inside.iter().map(|n| n.to_string_lossy().to_lowercase()).collect();
+        let mut names: Vec<_> = inside.iter().collect();
         // Where helper agents work on a copy of the project.
-        if names.len() > 3 && names[0] == ".claude" && names[1] == "worktrees" {
+        let named = |at: usize, name: &str| names[at].eq_ignore_ascii_case(name);
+        if names.len() > 3 && named(0, ".claude") && named(1, "worktrees") {
             names.drain(..3);
         }
-        if names.iter().any(|n| GUARDED.contains(&n.as_str())) {
+        if names.iter().any(|n| guarded(n)) {
             Place::Guarded
         } else {
             Place::Project
@@ -197,6 +226,21 @@ impl Places {
     fn can_change(&self, path: &str) -> bool {
         let whole = || plain(path).and_then(|p| real(&self.now.join(p))).is_none_or(|p| p == self.folder);
         self.place(path) == Place::Project && !whole()
+    }
+
+    /// Can this be deleted, moved or copied with everything in it? `links` tells whether links in it matter.
+    fn can_take(&self, path: &str, links: bool) -> bool {
+        let at = self.now.join(path);
+        self.can_change(path) && (!at.is_dir() || !holds(&at, links))
+    }
+
+    /// Will git find a repository that nobody could have made by changing ordinary files? Git also takes a
+    /// folder with a `HEAD` and a few more files for one, and runs programs that are named in it.
+    fn in_repository(&self) -> bool {
+        let has = |folder: &Path, name: &str| folder.join(name).symlink_metadata().is_ok();
+        let Some(now) = real(&self.now) else { return false };
+        let found = now.ancestors().find(|f| has(f, ".git") || has(f, "HEAD"));
+        found.is_some_and(|f| has(f, ".git"))
     }
 }
 
@@ -306,9 +350,15 @@ pub fn kind(tool: &str, input: &Value, ours: bool, at: &Places) -> Kind {
     }
 }
 
+/// Everything is checked as it is before the command starts. So no part of it may make a link, or move one,
+/// that another part could then follow.
 fn command(command: &str, powershell: bool, at: &Places) -> Kind {
     let Some(parts) = parts(command, powershell) else { return Kind::Other };
-    // Where the next program may be. After `cd a` that can still be the folder before, as in `cd a | rm b`.
+    let put = |w: &Word| w.open && !(w.text.starts_with("--include=") || w.text.starts_with("--exclude"));
+    if parts.iter().any(|p| p.words.iter().chain(&p.writes).any(put)) {
+        return Kind::Other;
+    }
+    // Where the next program may be. After `cd ./a` that can still be the folder before, as in `cd ./a | rm b`.
     let mut places = vec![at.clone()];
     let mut all = Kind::Looks;
     for part in &parts {
@@ -330,6 +380,11 @@ fn command(command: &str, powershell: bool, at: &Places) -> Kind {
                 }
             }
         }
+    }
+    // The change could make the repository that git then finds.
+    let git = |p: &Part| p.words.first().is_some_and(|w| w.text.eq_ignore_ascii_case("git"));
+    if matches!(all, Kind::Edits) && parts.iter().any(git) {
+        return Kind::Other;
     }
     all
 }
@@ -359,6 +414,14 @@ fn path(word: &Word, powershell: bool) -> Option<String> {
 fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
     let can_read = |w: &&Word| path(w, powershell).is_some_and(|p| at.can_read(&p));
     let can_change = |w: &&Word| path(w, powershell).is_some_and(|p| at.can_change(&p));
+    // `cd -` goes back to any folder, and Bash looks for `cd a` in other folders first if `CDPATH` is set.
+    let can_enter = |w: &Word| {
+        let to = path(w, powershell).filter(|p| !p.starts_with(['-', '+']) && at.can_read(p));
+        to.is_some_and(|p| {
+            let clear = powershell || p == "." || p.starts_with("./") || Path::new(&p).is_absolute();
+            clear && at.now.join(p).is_dir()
+        })
+    };
     if !at.can_read(".") {
         return Kind::Other;
     }
@@ -396,26 +459,45 @@ fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
     let looks = if powershell { LOOK_POWERSHELL } else { LOOK };
     let changes = if powershell { CHANGE_POWERSHELL } else { CHANGE };
     let good = if TALK.contains(&program) {
-        true
+        program != "which" || rest.iter().all(simple)
     } else if changes.contains(&program) {
         let known = |w: &&Word| if powershell { usual(w) } else { short(w, "Radfinprv") };
-        let good = !files.is_empty()
-            && options.iter().all(known)
-            && files.iter().all(can_change)
-            && (!matches!(program, "cp" | "copy-item") || copies(&files, powershell, at));
+        let good = match program {
+            _ if !options.iter().all(known) || files.is_empty() => false,
+            "cp" | "mv" => copies(&files, powershell, at),
+            "copy-item" | "move-item" => named(rest).is_some_and(|files| copies(&files, powershell, at)),
+            "mkdir" | "touch" => files.iter().all(can_change),
+            // Deleting a link leaves alone what it leads to, except in older versions on Windows.
+            _ => files
+                .iter()
+                .all(|w| path(w, powershell).is_some_and(|p| at.can_take(&p, powershell || cfg!(windows)))),
+        };
         return if good { Kind::Edits } else { Kind::Other };
     } else if program == "cut" && !powershell {
         // `-d/`
         files.iter().all(can_read)
     } else if looks.contains(&program) {
-        // This goes through folders, and follows the links in them.
-        let deep = program == "diff" && options.iter().any(|w| w.text.contains('r'));
-        !deep && options.iter().all(usual) && files.iter().all(can_read)
+        let folder = |w: &&Word| path(w, powershell).is_none_or(|p| at.now.join(p).is_dir());
+        let option = |names: &[&str]| options.iter().any(|w| names.contains(&w.text.to_lowercase().as_str()));
+        // These follow the links that are in a folder.
+        let follows = if powershell {
+            let folders: Vec<_> =
+                files.iter().filter(|w| folder(w)).filter_map(|w| path(w, powershell)).collect();
+            option(&["-recurse", "-depth"])
+                && if folders.is_empty() {
+                    holds_links(&at.now)
+                } else {
+                    folders.iter().any(|f| holds_links(&at.now.join(f)))
+                }
+        } else {
+            (program == "diff" && files.iter().any(folder)) || options.iter().any(|w| w.text.contains('L'))
+        };
+        !follows && options.iter().all(usual) && files.iter().all(can_read)
     } else if powershell {
-        matches!((program, rest), ("cd" | "set-location", [to]) if can_read(&to))
+        matches!((program, rest), ("cd" | "set-location", [to]) if can_enter(to))
     } else {
         match program {
-            "cd" => matches!(rest, [to] if can_read(&to)),
+            "cd" => matches!(rest, [to] if can_enter(to)),
             "date" => rest.iter().all(|w| w.text.starts_with('+') || w.text == "-u"),
             // The first word is what to look for.
             "grep" | "rg" => {
@@ -466,23 +548,45 @@ fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
     }
 }
 
-/// Does every file that this copies go to a place that can be changed? There, a link with the name of the
-/// file can lead somewhere else.
+/// What `Copy-Item` and `Move-Item` take and where they put it. They allow any order, and this only the usual.
+fn named(rest: &[Word]) -> Option<Vec<&Word>> {
+    let is = |w: &Word, names: &[&str]| names.contains(&w.text.to_lowercase().as_str());
+    let mut words = rest.iter().filter(|w| !is(w, &["-recurse", "-force"])).peekable();
+    words.next_if(|w| is(w, &["-path", "-literalpath"]));
+    let from = words.next()?;
+    words.next_if(|w| is(w, &["-destination"]));
+    let to = words.next()?;
+    let clear = words.next().is_none() && !from.text.starts_with('-') && !to.text.starts_with('-');
+    clear.then(|| vec![from, to])
+}
+
+/// Can all of these be copied or moved to the last one? A link that is already there, with the name of a file,
+/// can lead somewhere else.
 fn copies(files: &[&Word], powershell: bool, at: &Places) -> bool {
     let Some((to, from)) = files.split_last() else { return false };
     let Some(to) = path(to, powershell) else { return false };
     let into = at.now.join(&to);
-    from.iter().all(|f| {
-        let Some(f) = path(f, powershell) else { return false };
-        let target = match Path::new(&f).file_name() {
-            Some(name) if into.is_dir() => Path::new(&to).join(name),
-            Some(_) => PathBuf::from(&to),
-            None => return false,
-        };
-        // A folder that is copied into another one can meet such links anywhere in it.
-        let meets = at.now.join(&f).is_dir() && at.now.join(&target).symlink_metadata().is_ok();
-        !meets && target.to_str().is_some_and(|t| at.can_change(t))
-    })
+    !from.is_empty()
+        && from.iter().all(|f| {
+            let Some(f) = path(f, powershell) else { return false };
+            // `cp -r a/. b` puts what is in `a` into `b`, and on a Mac `a/` does too.
+            if f == "." || f.ends_with(['/', '\\']) || f.ends_with("/.") || f.ends_with("\\.") {
+                return false;
+            }
+            let source = at.now.join(&f);
+            let Ok(kind) = source.symlink_metadata().map(|m| m.file_type()) else { return false };
+            let target = match Path::new(&f).file_name() {
+                Some(name) if into.is_dir() => Path::new(&to).join(name),
+                Some(_) => PathBuf::from(&to),
+                None => return false,
+            };
+            // A folder that is copied into another one can meet such links anywhere in it.
+            let meets = kind.is_dir() && at.now.join(&target).symlink_metadata().is_ok();
+            (kind.is_dir() || kind.is_file())
+                && !meets
+                && at.can_take(&f, true)
+                && target.to_str().is_some_and(|t| at.can_change(t))
+        })
 }
 
 /// Only looks at the repository. Other options could name a program or a file to write to.
@@ -559,6 +663,7 @@ fn git(rest: &[Word], at: &Places) -> bool {
     };
     GIT.contains(&action.text.as_str())
         && at.can_read(".")
+        && at.in_repository()
         && rest.iter().all(|w| if w.text.starts_with('-') { known(&w.text) } else { inside(w) })
 }
 
@@ -577,10 +682,18 @@ mod tests {
         fn new(name: &str) -> Self {
             let root = std::env::temp_dir().join(format!("proven-kind-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
-            for d in ["work/src", "work/.git/hooks", "work/new", "away", "home/.claude/projects/-work"] {
+            for d in [
+                "work/src",
+                "work/.git/hooks",
+                "work/new",
+                "work/nested/.git",
+                "work/bare",
+                "away",
+                "home/.claude/projects/-work",
+            ] {
                 std::fs::create_dir_all(root.join(d)).unwrap();
             }
-            for f in ["work/a.txt", "work/src/b.rs", "away/c.txt"] {
+            for f in ["work/a.txt", "work/src/b.rs", "work/bare/HEAD", "away/c.txt"] {
                 std::fs::write(root.join(f), "x").unwrap();
             }
             let root = root.canonicalize().unwrap();
@@ -629,6 +742,9 @@ mod tests {
             ("Write", "file_path", "work/.claude/settings.json", 'o'),
             ("Write", "file_path", "work/.mcp.json", 'o'),
             ("Write", "file_path", "work/src/.vscode/tasks.json", 'o'),
+            ("Write", "file_path", "work/.zed/settings.json", 'o'),
+            ("Write", "file_path", "work/a.code-workspace", 'o'),
+            ("Write", "file_path", "work/.gitignore", 'e'),
             ("Write", "file_path", "work/.claude/worktrees/one/a.txt", 'e'),
             ("Write", "file_path", "work/.claude/worktrees/one/.claude/a.txt", 'o'),
             ("Write", "file_path", "away/new.txt", 'o'),
@@ -683,7 +799,7 @@ mod tests {
             "pwd && ls --color=auto",
             "cat a.txt src/b.rs | head -20",
             "head -n 5 a.txt; tail -n 5 a.txt",
-            "cd src && ls && git status",
+            "cd ./src && ls && git status",
             "git status --short",
             "git log --oneline -5",
             "git --no-pager log -n5 --format='%h %s'",
@@ -714,7 +830,7 @@ mod tests {
             "cp -r src new",
             "echo hi > out.txt",
             "cat a.txt >> src/b.rs",
-            "cd src && rm b.rs",
+            "cd ./src && rm b.rs",
         ] {
             assert_eq!(h.is("Bash", &json!({ "command": command })), 'e', "{command}");
         }
@@ -738,8 +854,8 @@ mod tests {
             "rm -rf .",
             "rm -rf *",
             "rm -rf .git",
-            "cd .git && rm -rf hooks",
-            "cd .git | rm -rf hooks",
+            "cd ./.git && rm -rf hooks",
+            "cd ./.git | rm -rf hooks",
             "echo x > .git/hooks/pre-commit",
             "echo x > ../x",
             "mkdir .claude",
@@ -786,16 +902,40 @@ mod tests {
             "X=1 ls",
             "./ls",
             "ls & rm a",
+            "cd - && cat c.txt",
+            "cd src && ls",
+            "cat =git",
+            "rm =git",
+            "echo ../*",
+            "echo //server/share/*",
+            "which //server/share/x",
+            "git diff *",
+            "diff src new",
+            "ls -LR",
+            "cp -r src/. new",
+            "cp -r src/ new",
+            "rm -rf nested",
+            "mv nested src",
+            "cp -r nested app",
+            "touch a && git status",
+            "cd ./bare && git status",
+            "echo x > .npmrc",
         ] {
             assert_eq!(h.is("Bash", &json!({ "command": command })), 'o', "{command}");
         }
         for (command, want) in [
             ("Get-ChildItem -Path src -Recurse", 'l'),
+            ("Get-ChildItem -Recurse", 'l'),
             ("gc a.txt -TotalCount 5", 'l'),
             ("Select-String -Path a.txt -Pattern x", 'l'),
             ("git status", 'l'),
             ("Remove-Item src -Recurse -Force", 'e'),
             ("Copy-Item a.txt -Destination new", 'e'),
+            ("Copy-Item -Path a.txt new -Force", 'e'),
+            ("Move-Item src new", 'e'),
+            ("Copy-Item -Destination new src -Recurse", 'o'),
+            ("Copy-Item new -Path src", 'o'),
+            ("cd -; Remove-Item a.txt", 'o'),
             ("Set-Location .git; Remove-Item hooks", 'o'),
             ("Remove-Item '*'", 'o'),
             ("Remove-Item a.txt,../b", 'o'),
@@ -818,6 +958,8 @@ mod tests {
         link("away/none", "work/nowhere");
         link("away/c.txt", "work/new/a.txt");
         link("work/src", "work/in");
+        std::fs::create_dir(h.root.join("work/d")).unwrap();
+        link("away/c.txt", "work/d/l");
         for (tool, path, want) in [
             ("Read", "work/out/c.txt", 'o'),
             ("Write", "work/out/new.txt", 'o'),
@@ -829,14 +971,24 @@ mod tests {
         }
         for command in [
             "cat out/c.txt",
-            "cd out && ls",
+            "cd ./out && ls",
             "cp a.txt new",
             "cp a.txt new/a.txt",
             "echo x > nowhere",
             "rm -r out/x",
+            "mv d e && echo x > e/l",
+            "cat e/l | mv d e",
+            "cp -r d e",
+            "mv out e",
+            "diff d src",
         ] {
             assert_eq!(h.is("Bash", &json!({ "command": command })), 'o', "{command}");
         }
+        assert_eq!(h.is("Bash", &json!({ "command": "rm -r d" })), 'e');
+        assert_eq!(h.is("PowerShell", &json!({ "command": "Remove-Item d" })), 'o');
+        assert_eq!(h.is("PowerShell", &json!({ "command": "Get-ChildItem d -Recurse" })), 'o');
+        assert_eq!(h.is("PowerShell", &json!({ "command": "Get-ChildItem -Recurse" })), 'o');
+        assert_eq!(h.is("PowerShell", &json!({ "command": "Get-ChildItem src -Recurse" })), 'l');
         std::fs::create_dir_all(h.root.join("work/new/src")).unwrap();
         assert_eq!(h.is("Bash", &json!({ "command": "cp -r src new" })), 'o');
     }

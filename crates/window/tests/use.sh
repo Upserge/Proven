@@ -64,7 +64,7 @@ start
 hands find 'Why does export fail?*' && shot 7-again
 # What the person's shell did not set is as in Terminal.
 ps -Eww -o command= -p "$(pgrep -f "$app/Contents/MacOS/proven-engine")" | grep -q ' LC_CTYPE=UTF-8' ||
-  { echo "claude would not know the person's letters"; exit 1; }
+  { echo "claude would not know the person's letters"; ps -Eww -o command= -p "$(pgrep -f "$app/Contents/MacOS/proven-engine")"; locale; exit 1; }
 
 # A newer copy takes the place of this one, while a chat still runs in the old one.
 hands key 12 command

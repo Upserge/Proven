@@ -124,7 +124,37 @@ fn program(pid: u32) -> io::Result<PathBuf> {
         Ok(n) if n > 0 => path.truncate(n),
         _ => return Err(io::Error::last_os_error()),
     }
-    Ok(std::ffi::OsString::from_vec(path).into())
+    let path = PathBuf::from(std::ffi::OsString::from_vec(path));
+    // The system can still give the old name of one that was deleted, and another file may have it by now.
+    if runs_file(pid, &std::fs::metadata(&path)?) {
+        Ok(path)
+    } else {
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+/// Does this process have this very file in its memory?
+#[cfg(target_os = "macos")]
+fn runs_file(pid: i32, file: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let mut at = 0;
+    loop {
+        // SAFETY: all zeros are a valid value of this plain data.
+        let mut part: libc::proc_regionwithpathinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&part) as i32;
+        let to = std::ptr::from_mut(&mut part).cast();
+        // SAFETY: the pointer and size describe `part`, which outlives the call.
+        let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDREGIONPATHINFO, at, to, size) };
+        let next = part.prp_prinfo.pri_address.saturating_add(part.prp_prinfo.pri_size);
+        if got != size || next <= at {
+            return false;
+        }
+        let found = &part.prp_vip.vip_vi.vi_stat;
+        if found.vst_ino == file.ino() && u64::from(found.vst_dev) == file.dev() {
+            return true;
+        }
+        at = next;
+    }
 }
 
 /// The folder of the program that a process runs. An error if the process has ended or the program was deleted.

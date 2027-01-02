@@ -17,18 +17,15 @@ fi
 if grep -nE '^\s*(axiom|opaque)\b' proofs/ProvenCore.lean proofs/Proofs.lean; then
   echo "Something is assumed instead of proven."; exit 1
 fi
-# Code that runs while Lean reads the file could put other rules in place of the written ones, or change
-# what the words in them mean. Proofs do not need it.
-CODE='\b(run_[a-z]+|by_elab|(builtin_)?(elab|macro|d?simproc|initialize|syntax|notation)[a-z0-9_]*|declare_[a-z_]+|infix[lr]?|prefix|postfix|eval%|set_option|attribute|instance|deriving|unsafe|partial|extern|implemented_by|csimp)\b|\bLean\.[A-Z]|^(open|import).*\bLean\b|(^|[[:space:]])#[a-z]|@\['
-if grep -nE "$CODE" proofs/Proofs.lean; then
-  echo "NOT PROVEN: Proofs.lean may only hold definitions and proofs, and no code for Lean to run."; exit 1
-fi
 
 L=$T/aeneas/backends/lean
 LEAN_PATH=$L/.lake/build/lib/lean:$W
 for d in "$L"/.lake/packages/*/; do LEAN_PATH=$LEAN_PATH:${d}.lake/build/lib/lean; done
 export LEAN_PATH
 lean proofs/ProvenCore.lean -o "$W/ProvenCore.olean" -i "$W/ProvenCore.ilean"
+if ! lean --run proofs/Read.lean proofs/Proofs.lean proofs/words.txt; then
+  echo "NOT PROVEN: Proofs.lean may only hold words that cannot run code or change what the rules mean."; exit 1
+fi
 lean proofs/Proofs.lean -o "$W/Proofs.olean" >"$W/out" 2>&1 || { cat "$W/out"; exit 1; }
 
 # Lean keeps what it read without looking at it again, so a rule could be there that its kernel never saw. So

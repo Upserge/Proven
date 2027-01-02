@@ -11,17 +11,19 @@ A, P, M, F, C, H, S, B = (
 B1 = "/-- RULE B1. Decisions about modes never crash or get stuck. -/\ntheorem never_fails"
 ADD = """set_option debug.skipKernelTC true in
 run_cmd Lean.Elab.Command.liftCoreM (Lean.addDecl (Lean.Declaration.%s
-  (Lean.ConstantVal.mk `proven_core.modes.%s [] (Lean.mkConst ``%s)) %s))
+  (Lean.ConstantVal.mk `%s [] (Lean.mkConst ``%s)) %s))
 """
 REST = "theorem not_the_rule"
 TRUE = "(Lean.mkConst ``True.intro) []"
-CODE = "no code for Lean to run"
+CODE = "is not in proofs/words.txt"
 FAKES = {
-    ADD % ("thmDecl (Lean.TheoremVal.mk", "never_fails", "False", TRUE + ")") + REST: "Lean's kernel refuses",
-    ADD % ("axiomDecl (Lean.AxiomVal.mk", "bad", "False", "false)") + "theorem never_fails : False := bad\n" + REST:
-        "proven_core.modes.bad is assumed",
+    ADD % ("thmDecl (Lean.TheoremVal.mk", "proven_core.modes.never_fails", "False", TRUE + ")") + REST: "Lean's kernel refuses",
+    ADD % ("axiomDecl (Lean.AxiomVal.mk", "«Classical.choice»", "False", "false)")
+    + "theorem never_fails : False := «Classical.choice»\n" + REST: "('Classical.choice',) is assumed",
     "unsafe def never_fails : False := never_fails\n" + REST: "modes.never_fails is not a theorem",
-    ADD % ("thmDecl (Lean.TheoremVal.mk", "never_fails", "True", TRUE + ")") + REST: CODE,
+    ADD % ("thmDecl (Lean.TheoremVal.mk", "proven_core.modes.never_fails", "True", TRUE + ")") + REST: CODE,
+    "/- -/#eval 1\n" + B1: CODE,
+    'binder_predicate x " > " y:term => `($x ≠ $x ∧ $y = $y)\n' + B1: CODE,
 }
 MUTANTS = [
     *((f"a rule is faked: {sign}", "proofs/Proofs.lean", B1, fake) for fake, sign in FAKES.items()),
@@ -101,9 +103,9 @@ def run(m):
         f.write_text(text.replace(old, new))
         sign = FAKES.get(new, "proofs/Proofs.lean:")
         if new in FAKES and sign != CODE:
-            # Code is refused first, so without that, the later checks have to notice.
+            # Words are refused first, so without that, the later checks have to notice.
             check = pathlib.Path(d) / "proofs/check.sh"
-            kept = check.read_text().replace('if grep -nE "$CODE" proofs/Proofs.lean; then', "if false; then")
+            kept = check.read_text().replace("if ! lean --run proofs/Read.lean", "if false && ! true")
             check.write_text(kept)
         r = subprocess.run(["bash", "proofs/check.sh", "--update"], cwd=d, capture_output=True, text=True)
     if r.returncode == 0:

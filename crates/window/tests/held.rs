@@ -65,3 +65,14 @@ fn other_colours_are_there_at_once_and_stay() {
     assert!(ready.recv_timeout(Duration::from_millis(200)).is_err());
     assert_eq!(held.picture(work(120, 2.0)), (120, 2.0));
 }
+
+#[test]
+fn a_size_that_was_left_again_does_not_come_back() {
+    let (held, go, ready) = held();
+    held.picture(work(100, 1.0));
+    held.picture(work(120, 1.0));
+    assert_eq!(held.picture(work(100, 1.0)), (100, 1.0));
+    go.send(()).unwrap();
+    assert!(ready.recv_timeout(Duration::from_millis(200)).is_err());
+    assert_eq!(held.picture(work(100, 1.0)), (100, 1.0));
+}

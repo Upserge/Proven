@@ -67,6 +67,10 @@ impl<T: Clone + Send + 'static> Held<T> {
             };
             let picture = make(&work);
             let mut now = lock(&state);
+            // The window went back to the size that it shows.
+            if now.wanted.is_none() {
+                continue;
+            }
             if now.wanted.as_ref() == Some(&work) {
                 now.wanted = None;
             }

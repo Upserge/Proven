@@ -517,6 +517,9 @@ impl Engine {
         if !all.running(to).is_ok_and(right) {
             return false;
         }
+        if let Ok(t) = all.running(to) {
+            t.hears_a_chat();
+        }
         self.send(all, to, true, |session, notes| {
             let words = notes.map_or_else(|| words.to_owned(), |n| format!("{n}\n\n{words}"));
             session.pass_on(one, pass, &words, about)

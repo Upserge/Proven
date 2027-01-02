@@ -105,8 +105,12 @@ pub struct Thread {
     pub quiet: bool,
     /// Its main chat is not told of the end of the turn that runs now.
     pub hush: Option<Hush>,
-    /// In the turn that runs now, the person said something, and Claude did something.
+    /// What is still being answered has something from the person in it.
     asked: bool,
+    /// How many messages that is. Claude answers the ones that were said while it worked in turns of their own,
+    /// or several in one turn, and then this stays above 0 until another chat says something.
+    waiting: u32,
+    /// Claude did something in the turn that runs now.
     did: bool,
     /// How the last turn ended, in words for its main chat.
     pub outcome: &'static str,
@@ -174,6 +178,14 @@ const NOT_OPEN: &str = "That card is no longer open.";
 const NOT_RUNNING: &str = "That thread is no longer running.";
 
 impl Thread {
+    /// Another chat is about to say something. Unless Claude works, all that the person said is answered,
+    /// and what follows is not for the person.
+    pub fn hears_a_chat(&mut self) {
+        if !self.working {
+            (self.asked, self.waiting) = (false, 0);
+        }
+    }
+
     /// Ends it now. This only gives the order, so it is quick enough to do while holding `All`, and
     /// nothing `claude` started can use the moment in between.
     pub fn end(&mut self) {
@@ -1002,6 +1014,7 @@ impl Engine {
             quiet: false,
             hush: None,
             asked: false,
+            waiting: 0,
             did: false,
             outcome: "is ready",
             last: String::new(),
@@ -1041,7 +1054,7 @@ impl Engine {
             if let Some(t) = all.threads.get_mut(&thread) {
                 if chosen {
                     t.working = t.session.say_after(Some(&words), WAIT);
-                    t.unread = 1;
+                    (t.unread, t.waiting) = (1, 1);
                     t.hush = Some(Hush::Retold);
                 } else {
                     // Another chat's message follows at once, and what Claude says to that is what counts.
@@ -1084,6 +1097,7 @@ impl Engine {
         if !say(&t.session, (!before.is_empty()).then(|| before.join("\n\n")).as_deref()) {
             return false;
         }
+        t.waiting += 1;
         (t.working, t.used) = (true, true);
         // One turn can answer both.
         t.hush = t.hush.filter(|h| *h != Hush::Retold);
@@ -1325,7 +1339,9 @@ impl Engine {
                 let hush = t.hush.take();
                 // Words alone are not enough, and what chats tell each other is not either. Otherwise the
                 // picture would reward saying a lot.
-                finished = std::mem::take(&mut t.asked) & std::mem::take(&mut t.did) && ok && hush.is_none();
+                finished = std::mem::take(&mut t.did) && t.asked && ok && hush.is_none();
+                t.waiting = t.waiting.saturating_sub(1);
+                t.asked &= t.waiting > 0;
                 t.outcome = match hush {
                     Some(Hush::Interrupted) => "was stopped by the person",
                     Some(Hush::Retold) => "is ready",

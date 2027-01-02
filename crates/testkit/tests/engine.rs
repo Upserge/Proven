@@ -1818,6 +1818,12 @@ fn what_claude_finishes_for_the_person_adds_to_the_picture_of_the_day() {
     w.turn(t, "edit a.rs");
     let one = w.find("picture", painted);
     assert_eq!((one.day.layers, one.seed), (1, first.seed), "the turns before did not count");
+    // The second one is said while Claude works on the first, and gets a turn of its own.
+    w.say(t, "edit a.rs");
+    w.say(t, "edit b.rs");
+    for layers in [2, 3] {
+        assert_eq!(w.find("picture", painted).day.layers, layers);
+    }
     for _ in 0..proven_link::LAYERS {
         w.turn(t, "edit a.rs");
     }

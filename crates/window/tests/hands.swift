@@ -32,13 +32,22 @@ func everything(_ e: AXUIElement, _ visit: (AXUIElement) -> Bool) -> Bool {
 }
 
 func find(_ name: String) -> AXUIElement {
-    let wanted = NSPredicate(format: "SELF LIKE %@", name)
+    let parts = name.components(separatedBy: "*")
+    func fits(_ text: String) -> Bool {
+        guard text.hasPrefix(parts[0]), text.hasSuffix(parts.last!) else { return false }
+        var rest = Substring(text)
+        for p in parts where !p.isEmpty {
+            guard let at = rest.range(of: p) else { return false }
+            rest = rest[at.upperBound...]
+        }
+        return parts.count > 1 || text == name
+    }
     let end = Date().addingTimeInterval(30)
     while Date() < end {
         var found: AXUIElement?
         for w in app().flatMap({ get($0, kAXWindowsAttribute) as? [AXUIElement] }) ?? [] {
             if everything(w, { e in
-                if names(e).contains(where: { wanted.evaluate(with: $0) }) { found = e }
+                if names(e).contains(where: fits) { found = e }
                 return found != nil
             }) { return found! }
         }
@@ -61,6 +70,9 @@ if !AXIsProcessTrusted() { fail("This may not look at other apps") }
 switch words.first {
 case "find": print(names(find(words[1])).joined(separator: " | "))
 case "press":
+    // Proven takes no press on something that has only just appeared.
+    _ = find(words[1])
+    sleep(1)
     let e = find(words[1])
     // A field is not pressed but typed in.
     let field = [kAXTextFieldRole, kAXTextAreaRole].contains(get(e, kAXRoleAttribute) as? String ?? "")

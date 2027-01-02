@@ -41,8 +41,9 @@ hands find 'All 12 tests pass now.' && shot 3-allowed
 hands key 50 control
 hands find Terminal
 sleep 2
-hands type 'claude() { :; }; sleep 100'
+hands type 'sleep 100'
 hands key 36
+sleep 1
 hands key 8 control
 hands type 'echo it "stopped $?"'
 hands key 36
@@ -52,7 +53,7 @@ hands key 43 command
 hands find 'Appearance*' && shot 5-settings
 hands key 53
 hands key 44 command
-hands find '⌘N' && shot 6-shortcuts
+hands find 'Show or hide the terminal' && shot 6-shortcuts
 hands key 53
 
 # Quitting leaves Claude in the background, and the chat is there again.

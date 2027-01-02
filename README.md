@@ -15,7 +15,7 @@ For a first tour, see [docs/try-on-windows.md](docs/try-on-windows.md).
 
 ## The picture of the day
 
-Each time Claude finishes something that you asked for, the picture of the day gets another layer of paint, up to eight. It counts when you said something, Claude used at least one tool, and nothing went wrong. Talk alone does not count, and neither do chats that only talk to each other. A day begins at 4 in the morning, and a day off leaves no gap. You can look at all your pictures, or turn them off in the settings.
+Each time Claude finishes something, the picture of the day gets another layer of paint, up to eight. It counts when Claude has done something with a tool and then ends its turn without trouble. Talk alone does not count, and neither do the notes and messages that the chats of a project share. A day begins at 4 in the morning, and a day off leaves no gap. You can look at all your pictures, or turn them off in the settings.
 
 Only a number that makes your pictures yours and the number of layers of each day are kept, in `pictures.json` in Proven's own folder on your computer. That goes on while the pictures are turned off. They are painted from those numbers when they are shown.
 

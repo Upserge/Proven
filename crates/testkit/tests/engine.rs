@@ -1801,7 +1801,7 @@ fn a_reply_that_waits_keeps_the_background_process_until_its_main_chat_is_delete
 }
 
 #[test]
-fn what_claude_finishes_for_the_person_adds_to_the_picture_of_the_day() {
+fn what_claude_finishes_adds_to_the_picture_of_the_day() {
     let p = Place::new();
     let mut e = p.engine();
     let mut w = p.window();
@@ -1812,9 +1812,10 @@ fn what_claude_finishes_for_the_person_adds_to_the_picture_of_the_day() {
         Message::Event { event: Event::Painted { picture }, .. } => Some(*picture),
         _ => None,
     };
-    // Only words, and a step that failed.
+    // Only words, a step that failed, and a message to another chat.
     w.turn(t, "hello");
     w.turn(t, "tool");
+    w.turn(t, "called");
     w.turn(t, "edit a.rs");
     let one = w.find("picture", painted);
     assert_eq!((one.day.layers, one.seed), (1, first.seed), "the turns before did not count");

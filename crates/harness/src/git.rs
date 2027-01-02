@@ -50,6 +50,7 @@ fn read(said: &str) -> Option<Settings> {
             "filter" => ["clean", "process", "smudge"].contains(&last),
             "gpg" => last == "program",
             // Git then gets what is missing from elsewhere, with the help of more programs.
+            "extensions" if last == "partialclone" => return None,
             "remote" if last == "promisor" => return None,
             _ => false,
         };
@@ -152,6 +153,7 @@ mod tests {
         }
         assert_eq!(value("user.name", "a b"), Some(vec![]));
         assert_eq!(value("remote.origin.promisor", "true"), None);
+        assert_eq!(value("extensions.partialclone", "origin"), None);
         assert_eq!(read("blob:a\0user.name\nb\0"), None);
     }
 }

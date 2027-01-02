@@ -44,7 +44,7 @@ pub fn scan(folder: &Path, home: Option<&Path>) -> Vec<String> {
 
 /// A linked git worktree borrows its personal settings from the main checkout, which can be anywhere.
 /// `claude` reads the files that lead there loosely, so any that git would not write are reported.
-fn main_checkout(folder: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn main_checkout(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let Some(git) = folder.ancestors().map(|f| f.join(".git")).find(|g| g.exists()) else {
         return Ok(Vec::new());
     };

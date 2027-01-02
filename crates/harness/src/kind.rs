@@ -2,7 +2,7 @@
 //! what follows from it. Whatever is not written plainly and known here is `Kind::Other`, which asks the
 //! person, so a mistake in what is left out costs a question and never lets something through.
 use crate::command::{parts, Part, Word};
-use crate::{git, locate};
+use crate::{git, locate, trust};
 use proven_core::tools::Kind;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
@@ -192,6 +192,8 @@ pub struct Places {
     now: PathBuf,
     /// The folder in which `claude` keeps what belongs to this project.
     own: Option<PathBuf>,
+    /// `claude`'s own folder, as it writes it.
+    home: Option<PathBuf>,
     /// Folders in the project in which the shell looks for programs. A program made there, such as `git`, would
     /// run in place of the known one.
     programs: Programs,
@@ -215,15 +217,13 @@ impl Places {
     /// `transcript` is the file in which `claude` keeps this session.
     pub fn new(folder: &Path, now: &str, transcript: &str, programs: &Programs) -> Option<Self> {
         let folder = folder.canonicalize().ok()?;
-        let own = || {
-            let own = Path::new(transcript).parent()?;
-            let projects = own.parent()?;
-            (own.is_absolute() && projects.file_name()? == "projects").then(|| own.canonicalize().ok())?
-        };
-        let own = plain(transcript).and_then(|_| own());
+        let own = plain(transcript).filter(|t| t.is_absolute()).and_then(|t| Some(t.parent()?.to_path_buf()));
+        let own = own.filter(|o| o.parent().and_then(Path::file_name).is_some_and(|n| n == "projects"));
+        let home = own.as_ref().and_then(|o| Some(o.ancestors().nth(2)?.to_path_buf()));
+        let own = own.and_then(|o| o.canonicalize().ok());
         let session = Path::new(transcript).file_stem().unwrap_or_default().to_owned();
         let programs = programs.clone();
-        Some(Self { now: folder.join(plain(now)?), folder, own, programs, session })
+        Some(Self { now: folder.join(plain(now)?), folder, own, home, programs, session })
     }
 
     fn place(&self, path: &str) -> Place {
@@ -245,7 +245,7 @@ impl Places {
     /// `real` has every link followed.
     fn place_of(&self, real: &Path) -> Place {
         if let Some(own) = &self.own {
-            let plans = own.ancestors().nth(2).map(|home| home.join("plans"));
+            let plans = self.home.as_ref().and_then(|home| self::real(&home.join("plans")));
             if real.starts_with(own.join("memory")) || plans.is_some_and(|p| real.starts_with(p)) {
                 return Place::Notes;
             }
@@ -277,6 +277,11 @@ impl Places {
         self.place(path) == Place::Project && !whole()
     }
 
+    /// Can something be written to this? A file can have more names, and those can be anywhere.
+    fn can_write(&self, path: &str) -> bool {
+        self.can_change(path) && one_name(&self.now.join(path))
+    }
+
     /// Can this be deleted, moved or copied with everything in it? `links` tells whether links in it matter.
     fn can_take(&self, path: &str, links: bool) -> bool {
         let at = self.now.join(path);
@@ -297,10 +302,15 @@ impl Places {
     /// Do `claude`'s settings give its commands other surroundings, in which a known name can lead to another
     /// program?
     fn steered(&self) -> bool {
-        let home = self.own.as_ref().and_then(|own| own.ancestors().nth(2));
-        let all = home.into_iter().map(|h| h.join("settings.json"));
-        let here = ["settings.json", "settings.local.json"].map(|n| self.folder.join(".claude").join(n));
-        all.chain(here).any(|file| {
+        let Some(home) = &self.home else { return true };
+        // A linked git worktree uses some of those of the main one.
+        let Ok(mut folders) = trust::main_checkout(&self.folder) else { return true };
+        folders.push(self.folder.clone());
+        let mut files = vec![home.join("settings.json")];
+        for f in folders {
+            files.extend(["settings.json", "settings.local.json"].map(|name| f.join(".claude").join(name)));
+        }
+        files.iter().any(|file| {
             let text = match std::fs::read_to_string(file) {
                 Ok(text) => text,
                 Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
@@ -309,13 +319,7 @@ impl Places {
                 return true;
             };
             let Some(env) = all.get("env").and_then(Value::as_object) else { return false };
-            env.keys().any(|name| {
-                let name = name.to_uppercase();
-                ["BASH_ENV", "CLAUDE_CODE_SHELL_PREFIX", "ENV", "PATH", "SHELL", "ZDOTDIR"]
-                    .contains(&name.as_str())
-                    || ["DYLD_", "LD_", "GIT_CONFIG"].iter().any(|start| name.starts_with(start))
-                    || git::steers(&name)
-            })
+            env.iter().any(|(name, value)| redirects(name, value.as_str()))
         })
     }
 
@@ -342,6 +346,62 @@ impl Places {
         files.any(|f| f.canonicalize().map_or(f.exists(), |f| self.place_of(&f) == Place::Project))
             || git::has_hook(&shared.join("hooks"))
             || set.hooks.iter().filter_map(|w| real(w)).any(|h| git::has_hook(&h))
+    }
+}
+
+/// Can this name in the surroundings of a command make a known program run another one, or make it follow other
+/// settings? What is not known is taken for harmless only if it cannot name a file.
+fn redirects(name: &str, value: Option<&str>) -> bool {
+    let name = name.to_uppercase();
+    let starts = |all: &[&str]| all.iter().any(|start| name.starts_with(start));
+    let known = [
+        "BASH_ENV",
+        "CDPATH",
+        "CLAUDE_CODE_GIT_BASH_PATH",
+        "CLAUDE_CONFIG_DIR",
+        "ENV",
+        "HOME",
+        "PATH",
+        "PATHEXT",
+        "USERPROFILE",
+        "ZDOTDIR",
+    ];
+    if known.contains(&name.as_str())
+        || starts(&["BASH_FUNC_", "CLAUDE_CODE_SHELL", "DYLD_", "GIT_CONFIG", "LD_", "SHELL", "XDG_"])
+    {
+        return true;
+    }
+    if name.starts_with("GIT_") {
+        return git::steers(&name);
+    }
+    let plain = |v: &str| {
+        v.starts_with("https://") || v.chars().all(|c| c.is_alphanumeric() || " +,-.:=@_".contains(c))
+    };
+    !starts(&["ANTHROPIC_", "CLAUDE_CODE_", "HTTPS_PROXY", "HTTP_PROXY"]) && !value.is_some_and(plain)
+}
+
+/// Is this the only name of a file, or nothing yet?
+fn one_name(path: &Path) -> bool {
+    let Ok(about) = path.metadata() else { return !path.exists() };
+    if !about.is_file() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::MetadataExt::nlink(&about) == 1
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let Ok(file) = std::fs::File::open(path) else { return false };
+        let mut about = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is open and `about` is ours until this returns.
+        unsafe {
+            GetFileInformationByHandle(file.as_raw_handle(), &mut about) != 0 && about.nNumberOfLinks == 1
+        }
     }
 }
 
@@ -435,9 +495,9 @@ pub fn kind(tool: &str, input: &Value, ours: bool, at: Option<&Places>) -> Kind 
         Some(None) if !needed && at.can_read(".") => Kind::Looks,
         _ => Kind::Other,
     };
-    let edits = |name: &str| match text(name).flatten().map(|p| at.place(p)) {
-        Some(Place::Project) => Kind::Edits,
-        Some(Place::Notes) => Kind::Looks,
+    let edits = |name: &str| match text(name).flatten().map(|p| (at.place(p), at.can_write(p))) {
+        Some((Place::Project, true)) => Kind::Edits,
+        Some((Place::Notes, _)) => Kind::Looks,
         _ => Kind::Other,
     };
     match tool {
@@ -550,7 +610,7 @@ fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
         return Kind::Other;
     }
     let writes = part.writes.iter().filter(|w| w.text != "/dev/null").collect::<Vec<_>>();
-    if !writes.iter().all(can_change) {
+    if !writes.iter().all(|w| path(w, powershell).is_some_and(|p| at.can_write(&p))) {
         return Kind::Other;
     }
     let kind = if writes.is_empty() { Kind::Looks } else { Kind::Edits };
@@ -708,7 +768,7 @@ fn copies(files: &[&Word], powershell: bool, at: &Places) -> bool {
             (kind.is_dir() || kind.is_file())
                 && !meets
                 && at.can_take(&f, true)
-                && target.to_str().is_some_and(|t| at.can_change(t))
+                && target.to_str().is_some_and(|t| at.can_write(t))
         })
 }
 
@@ -931,6 +991,17 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_more_names() {
+        let h = Home::new("names");
+        std::fs::hard_link(h.root.join("away/c.txt"), h.root.join("work/c.txt")).unwrap();
+        for (command, want) in [("echo x > c.txt", 'o'), ("cp a.txt c.txt", 'o'), ("rm c.txt", 'e')] {
+            assert_eq!(h.is("Bash", &json!({ "command": command })), want, "{command}");
+        }
+        assert_eq!(h.is("Edit", &json!({"file_path":"c.txt"})), 'o');
+        assert_eq!(h.is("Edit", &json!({"file_path":"a.txt"})), 'e');
+    }
+
+    #[test]
     fn commands() {
         let h = Home::new("commands");
         for command in [
@@ -1141,6 +1212,10 @@ mod tests {
             (r#"{"env":{"DEBUG":"1","GIT_AUTHOR_NAME":"a"}}"#, 'l'),
             (r#"{"env":{"GIT_EXTERNAL_DIFF":"./a"}}"#, 'o'),
             (r#"{"env":{"PATH":"src"}}"#, 'o'),
+            (r#"{"env":{"XDG_CONFIG_HOME":"/a"}}"#, 'o'),
+            (r#"{"env":{"BASH_FUNC_ls%%":"() { a; }"}}"#, 'o'),
+            (r#"{"env":{"OTHER":"/a/b"}}"#, 'o'),
+            (r#"{"env":{"ANTHROPIC_BASE_URL":"http://a/b","CLAUDE_CODE_MAX":"1"}}"#, 'l'),
             ("{", 'o'),
         ] {
             std::fs::create_dir_all(h.root.join("work/.claude")).unwrap();

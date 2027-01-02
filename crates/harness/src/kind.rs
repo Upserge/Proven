@@ -322,7 +322,8 @@ impl Places {
         }
         // A linked git worktree uses some of those of the main one.
         let Ok(mut folders) = trust::main_checkout(&self.folder) else { return true };
-        folders.push(self.folder.clone());
+        // Those of the main one are not among them when it is a folder above.
+        folders.extend(self.folder.ancestors().map(Path::to_path_buf));
         let mut files = vec![home.join("settings.json")];
         for f in folders {
             files.extend(["settings.json", "settings.local.json"].map(|name| f.join(".claude").join(name)));
@@ -362,6 +363,12 @@ impl Places {
         let (Some(git), Some(top)) = (&self.programs.git, self.repository()) else { return true };
         let Some((kept, shared)) = git::kept(&top) else { return true };
         if git::holds_another(&kept) || std::env::vars_os().any(|(n, _)| git::steers(&n.to_string_lossy())) {
+            return true;
+        }
+        // Git passes over what is not a whole repository, and goes on to the folders above.
+        let same = git::finds(git, &self.now)
+            .is_some_and(|(found, at)| found == top && kept.canonicalize().is_ok_and(|kept| kept == at));
+        if !same {
             return true;
         }
         let Some(set) = git::settings(git, &top) else { return true };
@@ -503,7 +510,7 @@ fn plain(path: &str) -> Option<PathBuf> {
 
 /// Does a link on the way lead to another computer? Found out without following it, because that already sends
 /// the person's sign-in there.
-fn leaves(path: &Path) -> bool {
+pub fn leaves(path: &Path) -> bool {
     let mut at = PathBuf::new();
     let mut rest: Vec<_> = path.components().rev().map(|c| PathBuf::from(c.as_os_str())).collect();
     let mut links = 0;
@@ -957,7 +964,6 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
             for d in [
                 "work/src",
-                "work/.git/hooks",
                 "work/new",
                 "work/nested/.git",
                 "work/bare",
@@ -966,6 +972,11 @@ mod tests {
             ] {
                 std::fs::create_dir_all(root.join(d)).unwrap();
             }
+            let git = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(root.join("work"))
+                .output();
+            assert!(git.unwrap().status.success());
             for f in ["work/a.txt", "work/src/b.rs", "work/bare/HEAD", "away/c.txt"] {
                 std::fs::write(root.join(f), "x").unwrap();
             }
@@ -1289,7 +1300,6 @@ mod tests {
             let run = std::process::Command::new("git").args(args).current_dir(h.root.join("work")).output();
             assert!(run.unwrap().status.success(), "{args:?}");
         };
-        git(&["init", "-q"]);
         std::fs::write(h.root.join("work/src/b.rs"), "[user]\nname = x\n").unwrap();
         std::fs::write(h.root.join("work/new/post-index-change"), "x").unwrap();
         let inside = h.path("work/src/b.rs").replace('\\', "/");
@@ -1334,6 +1344,26 @@ mod tests {
             assert_eq!(h.is("Bash", &json!({"command":"git diff"})), want, "{settings}");
         }
         std::fs::remove_file(h.root.join("work/.claude/settings.json")).unwrap();
+        for (file, text) in [
+            ("config", "[include]\n path = //server/share/a\n"),
+            ("config", "[include]\n path = \"\\\\\\\\server\\\\share\"\n"),
+            ("objects/info/alternates", "//server/share/a\n"),
+            ("commondir", "//server/share/a\n"),
+            ("HEAD", ""),
+        ] {
+            let file = h.root.join("work/.git").join(file);
+            let before = std::fs::read(&file).ok();
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(h.is("Bash", &json!({"command":"git status"})), 'o', "{file:?} {text}");
+            match before {
+                Some(before) => std::fs::write(&file, before).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+        }
+        std::fs::write(h.root.join("work/src/.git"), "gitdir: //server/share/a\n").unwrap();
+        assert_eq!(h.is("Bash", &json!({"command":"cd ./src && git status"})), 'o');
+        std::fs::remove_file(h.root.join("work/src/.git")).unwrap();
+        assert_eq!(h.is("Bash", &json!({"command":"cd ./src && git status"})), 'l');
         git(&["add", "a.txt"]);
         assert_eq!(h.is("Bash", &json!({"command":"git status"})), 'l');
         let other = "160000,0123456789012345678901234567890123456789,sub";

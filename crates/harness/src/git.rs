@@ -1,5 +1,5 @@
 //! What git is set up to run by itself, for example when it only shows what changed.
-use crate::trust;
+use crate::{kind::leaves, locate, trust};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -16,10 +16,22 @@ pub struct Settings {
 /// Git's settings in this folder. `None` if they cannot be read, or if they hold anything but plain names and
 /// paths where git takes a program: a command can find what it runs in too many ways.
 pub fn settings(git: &Path, folder: &Path) -> Option<Settings> {
+    // Git reads its settings from every place where it looks for them.
+    read(&ask(git, folder, &["config", "--list", "--show-origin", "--null"])?)
+}
+
+/// The repository that git itself finds from here: its top folder, and where it keeps its own files.
+pub fn finds(git: &Path, folder: &Path) -> Option<(PathBuf, PathBuf)> {
+    let said = ask(git, folder, &["rev-parse", "--show-toplevel", "--absolute-git-dir"])?;
+    let mut lines = said.lines().map(|l| Path::new(l).canonicalize());
+    Some((lines.next()?.ok()?, lines.next()?.ok()?))
+}
+
+/// What git answers. Only for questions that it answers without running anything else.
+fn ask(git: &Path, folder: &Path, args: &[&str]) -> Option<String> {
     let mut c = Command::new(git);
-    // This only reads, from every place where git looks for settings.
-    c.args(["config", "--list", "--show-origin", "--null"]).current_dir(folder);
-    c.stdin(Stdio::null()).stderr(Stdio::null());
+    // Written in the short way, because git cannot work in the long one of Windows.
+    c.args(args).current_dir(locate::folder(folder).ok()?).stdin(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -27,7 +39,7 @@ pub fn settings(git: &Path, folder: &Path) -> Option<Settings> {
         c.creation_flags(CREATE_NO_WINDOW);
     }
     let said = c.output().ok().filter(|o| o.status.success())?;
-    read(&String::from_utf8(said.stdout).ok()?)
+    String::from_utf8(said.stdout).ok()
 }
 
 fn read(said: &str) -> Option<Settings> {
@@ -46,7 +58,13 @@ fn read(said: &str) -> Option<Settings> {
         // Git writes the first and last part of a key in small letters.
         let last = key.rsplit('.').next().unwrap_or_default();
         let program = match key.split('.').next().unwrap_or_default() {
-            "core" => last == "fsmonitor" || last == "hookspath",
+            "core" => match last {
+                // Its files can then be anywhere.
+                "worktree" => return None,
+                _ => last == "fsmonitor" || last == "hookspath",
+            },
+            // Newer versions can have hooks in the settings too.
+            "hook" => return None,
             "diff" => ["command", "external", "textconv"].contains(&last),
             "filter" => ["clean", "process", "smudge"].contains(&last),
             "gpg" => last == "program",
@@ -105,17 +123,36 @@ pub fn has_hook(hooks: &Path) -> bool {
     }
 }
 
-/// Where a repository keeps its own files, and those that it shares with its other copies.
+/// Where a repository keeps its own files, and those that it shares with its other copies. `None` also if
+/// anything there leads to another computer, because git would already send it the person's sign-in.
 pub fn kept(top: &Path) -> Option<(PathBuf, PathBuf)> {
-    let at = top.join(".git");
-    let at = match trust::read(&at) {
-        Ok(text) => top.join(text.strip_prefix("gitdir:")?.trim()),
-        Err(_) => at,
+    let near = |path: PathBuf| (!leaves(&path)).then_some(path);
+    let optional = |path: &Path| match trust::read(path) {
+        Ok(text) => Some(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
     };
-    let shared = match trust::read(&at.join("commondir")) {
-        Ok(to) => at.join(to.trim()),
-        Err(_) => at.clone(),
+    let at = near(top.join(".git"))?;
+    let at = if at.is_dir() {
+        at
+    } else {
+        near(top.join(trust::ordinary(trust::read(&at).ok()?.strip_prefix("gitdir: ")?)?))?
     };
+    let shared = match optional(&near(at.join("commondir"))?)? {
+        Some(to) => near(at.join(trust::ordinary(&to)?))?,
+        None => at.clone(),
+    };
+    for file in [at.join("config.worktree"), shared.join("config"), shared.join("objects/info/alternates")] {
+        let text = optional(&near(file)?)?.unwrap_or_default();
+        let away = |l: &str| {
+            let value = l.split_once('=').map_or(l, |(_, value)| value);
+            let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == '"').replace('\\', "/");
+            value.starts_with("//")
+        };
+        if text.lines().any(away) {
+            return None;
+        }
+    }
     Some((at, shared))
 }
 
@@ -155,6 +192,8 @@ mod tests {
         assert_eq!(value("user.name", "a b"), Some(vec![]));
         assert_eq!(value("remote.origin.promisor", "true"), None);
         assert_eq!(value("extensions.partialclone", "origin"), None);
+        assert_eq!(value("core.worktree", "/a"), None);
+        assert_eq!(value("hook.x.command", "a"), None);
         assert_eq!(read("blob:a\0user.name\nb\0"), None);
     }
 }

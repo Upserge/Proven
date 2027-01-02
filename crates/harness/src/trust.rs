@@ -89,7 +89,7 @@ pub fn main_checkout(folder: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// The path in a file that git wrote. Nothing for a network path, because only opening one can
 /// send the person's sign-in to a stranger's server.
-fn ordinary(text: &str) -> Option<&str> {
+pub fn ordinary(text: &str) -> Option<&str> {
     let path = text.trim_end_matches(['\r', '\n']);
     let mut start = path.chars();
     let slash = |c| matches!(c, '/' | '\\');

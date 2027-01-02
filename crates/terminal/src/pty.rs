@@ -43,7 +43,7 @@ mod unix {
         let (none, no) = (std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: plain calls. All pointers are to locals or null, and both new files are owned from here on.
         let (ours, theirs) = unsafe {
-            check(libc::openpty(&mut ours, &mut theirs, none, no, &mut size))?;
+            check(libc::openpty(&mut ours, &mut theirs, none, no, std::ptr::from_mut(&mut size)))?;
             (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
         };
         for f in [&ours, &theirs] {

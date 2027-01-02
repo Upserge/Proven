@@ -2,7 +2,11 @@
 
 A desktop app for Claude CLI, written in Rust. It starts the unmodified `claude` program that is already on your computer and shows its requests to you. An independent project, not made or endorsed by Anthropic.
 
-On Windows, download [Proven-Setup.exe](https://github.com/Upserge/Proven/releases/latest/download/Proven-Setup.exe) and open it. It installs for you alone, so it needs no administrator. To build it yourself:
+On Windows, download [Proven-Setup.exe](https://github.com/Upserge/Proven/releases/latest/download/Proven-Setup.exe) and open it. It installs for you alone, so it needs no administrator.
+
+On a Mac, [docs/try-on-a-mac.md](docs/try-on-a-mac.md) says how to get it.
+
+To build it yourself:
 
 ```
 cargo build --release
@@ -19,13 +23,13 @@ For a first tour, see [docs/try-on-windows.md](docs/try-on-windows.md).
 | --- | --- | --- |
 | `crates/browser` | Shows web pages in the window on Windows. Claude is given no way to reach it | Tests of which addresses can be opened, and the run through the real window |
 | `crates/core` | Makes every decision that lets Claude act | Proven in Lean for every possible sequence of events |
-| `crates/harness` | Starts `claude`, reads its messages, finds and checks programs and folders | Tests against a misbehaving stand-in and the real `claude`, on Windows and Linux |
-| `crates/engine` | The background process: runs several sessions at once, outlives the window, hosts the chat history and the shared notes, keeps the activity record | Tests with several windows, killed processes and a misbehaving `claude`, on Windows and Linux |
+| `crates/harness` | Starts `claude`, reads its messages, finds and checks programs and folders | Tests against a misbehaving stand-in and the real `claude`, on Windows, macOS and Linux |
+| `crates/engine` | The background process: runs several sessions at once, outlives the window, hosts the chat history and the shared notes, keeps the activity record | Tests with several windows, killed processes and a misbehaving `claude`, on Windows, macOS and Linux |
 | `crates/link` | The connection between a window and the background process, and every message they exchange | The same tests |
-| `crates/terminal` | Runs your shell for the terminal in the window. Claude is given no way to reach it | Tests that use a real shell on Windows and Linux |
-| `crates/window` | What you see, laid out like Claude Desktop. It reports what you press and never decides anything | Tests of everything it shows and asks for, and a run through the real window on Windows |
-| `crates/history` | Saves, searches, reopens and deletes chats | When a chat may be added to or deleted is proven in the core. The rest, such as removing every file, is tested, also with the real `claude`, on Windows and Linux |
-| `crates/memory` | Keeps the notes that a project's chats share, and works out what each running chat should be told next | Which notes may reach a chat is proven in the core. The rest is tested, on Windows and Linux |
+| `crates/terminal` | Runs your shell for the terminal in the window. Claude is given no way to reach it | Tests that use a real shell on Windows, macOS and Linux |
+| `crates/window` | What you see, laid out like Claude Desktop. It reports what you press and never decides anything | Tests of everything it shows and asks for, and a run through the real window on Windows and macOS |
+| `crates/history` | Saves, searches, reopens and deletes chats | When a chat may be added to or deleted is proven in the core. The rest, such as removing every file, is tested, also with the real `claude`, on Windows, macOS and Linux |
+| `crates/memory` | Keeps the notes that a project's chats share, and works out what each running chat should be told next | Which notes may reach a chat is proven in the core. The rest is tested, on Windows, macOS and Linux |
 | `crates/update` | Finds, checks and installs a newer version, on Windows | Tests of every way that can go, and a run in which the real installer updates an open window |
 | `crates/testkit` | The stand-ins | Not shipped |
 
@@ -37,13 +41,13 @@ The rules are in `proofs/Proofs.lean`; search for "RULE". **A change to a rule, 
 
 A window can only report what the person pressed. The background process refuses a connection from another person's programs, and from `claude` or anything `claude` started, so that Claude cannot press Allow. It also only accepts programs installed next to it.
 
-These checks stop scripts and accidents, not a determined attack: a program you allow Claude to run has all the rights of your account. On Windows it could ask a system service to start something outside the group that gets cleaned up. On Linux it can leave that group by itself, and ordinary programs can also stay behind there if the background process is killed.
+These checks stop scripts and accidents, not a determined attack: a program you allow Claude to run has all the rights of your account. On Windows it could ask a system service to start something outside the group that gets cleaned up. On Linux and macOS it can leave that group by itself, and ordinary programs can also stay behind there if the background process is killed.
 
 Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. If `claude`'s own settings already allow a tool, it never asks, so the core never sees it.
 
 A ring next to the model shows how full the conversation is and how much of your plan is used, as `claude` reports it. The menu of the model also chooses how much Claude thinks before it answers.
 
-Ctrl+O shows more or less of the steps Claude takes. What needs your answer is always shown, and so is a step that failed or was refused, unless the chat history does not say so. Chats can be put in sections of your own, archived, or deleted several at a time after one question. When Claude is done or needs you while you are in another window, Windows shows a notification with the title of the chat. The settings turn that off.
+Ctrl+O shows more or less of the steps Claude takes. What needs your answer is always shown, and so is a step that failed or was refused, unless the chat history does not say so. Chats can be put in sections of your own, archived, or deleted several at a time after one question. When Claude is done or needs you while you are in another window, Windows shows a notification with the title of the chat. The settings turn that off. On a Mac, the icon in the Dock jumps instead.
 
 Two chats fit next to each other: hold Alt and click the second one in the list. With Ctrl, the chat gets a window of its own. The menu of each chat has both.
 
@@ -68,6 +72,12 @@ Messages between chats: every open chat of a project can list the others and wri
 At most 16 chats run in a folder, and after 50 messages sent by the chats of a folder they wait until you say something there. What waits is lost when the background process ends, but it is still in the chat that said it.
 
 Shared notes: Claude may save and read them without asking, through two tools that the app carries itself. Every other tool goes through `claude`'s usual questions. A note waits for you if its chat has read the web or a connected tool, or got a message from a chat that had. The window lists those, and shows each one in full before you can share it. A shell command counts as reading from outside unless every part of it is on a short list of local ones. A project's own scripts and tests are on it, although they could download something. This stops accidents, not a command built to get past it. So does a chat that got a command other than a few of `claude`'s own, one that went on outside the app, and one that was running when the background process was killed, because nobody noticed what those read. The mark belongs to one chat: if that chat writes web text to a file and another chat reads the file, the other chat is not marked. Text that looks like a password or key is refused, but no such check finds every secret.
+
+On a Mac, the shortcuts use Command where Windows uses Ctrl, except Control+Tab and Control+`. In the terminal, Control goes to the programs in it, and Command stays with the window. Quitting Proven leaves chats that run in the background process, as closing its window does.
+
+An app that is opened on a Mac is not told what your shell sets up, such as where `claude` is. So Proven starts your shell once, as a new terminal window would, each time it starts the background process, and passes on what that sets up. If the shell does not answer within 10 seconds, Proven goes on without it.
+
+There is no browser panel on a Mac yet, and no automatic updates.
 
 ## Publish a version
 

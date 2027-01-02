@@ -3,6 +3,7 @@
 use crate::changes::Change;
 use crate::files;
 use crate::notes::{self, Notes};
+use crate::pictures::Pictures;
 use proven_link::{
     Card, Effort, Event, Found, Limit, Look, Message, Mode, Reply, Request, Span, State, Status, Team,
 };
@@ -103,6 +104,8 @@ pub struct Chat {
     /// What the person still has to agree to, and since when they can see it.
     pub look: Option<Look>,
     seen: Instant,
+    /// When Claude finished something here last.
+    pub finished: Option<Instant>,
     /// Typed but not sent.
     pub draft: String,
     /// Files that go with it.
@@ -284,6 +287,7 @@ pub enum Why {
     Restart(u64),
     /// Something on the page with shared notes.
     Notes(notes::Why),
+    Pictures,
     Other,
 }
 
@@ -338,6 +342,7 @@ pub struct Model {
     pub effort: Option<Effort>,
     /// How much of the person's plan is used.
     pub limits: BTreeMap<Span, Limit>,
+    pub pictures: Pictures,
     /// The mode that the person chose last in each folder. New chats there begin with it.
     pub modes: BTreeMap<String, Mode>,
     /// Changes of `modes` to keep for the next time.
@@ -402,6 +407,13 @@ impl Model {
 
     fn ask_chats(&mut self, skip: u32) {
         self.out.push((Request::Chats { most: PAGE, skip }, Why::Chats(skip)));
+    }
+
+    /// The page with all pictures is open.
+    pub fn ask_pictures(&mut self) {
+        if self.connected {
+            self.out.push((Request::Pictures {}, Why::Pictures));
+        }
     }
 
     /// Does something with the page of shared notes.
@@ -610,6 +622,7 @@ impl Model {
             since: now,
             look: None,
             seen: now,
+            finished: None,
             draft: String::new(),
             files: vec![],
             given_back: 0,
@@ -1515,6 +1528,7 @@ impl Model {
                 }
                 self.remove(id, now);
             }
+            (Why::Pictures, Reply::Pictures(days)) => self.pictures.days(days),
             (Why::Notes(notes::Why::List(folder)), Reply::Notes(all)) => {
                 self.problem = self.notes.listed(&folder, all, now).or(self.problem.take());
                 self.pass_on();
@@ -1751,7 +1765,7 @@ impl Model {
                 }
             }
             Why::Notes(why) => self.on_notes(|n| n.failed(why, Instant::now())),
-            Why::Answer(_) | Why::Other | Why::Chats(_) | Why::Rename(..) => {}
+            Why::Answer(_) | Why::Other | Why::Pictures | Why::Chats(_) | Why::Rename(..) => {}
         }
         self.problem = Some(problem);
     }
@@ -1891,6 +1905,10 @@ impl Model {
             }
             Event::Notice { text } => c.note(text),
             Event::Notes { .. } => c.told = true,
+            Event::Painted { picture } => {
+                c.finished = Some(now);
+                self.pictures.latest(Some(picture));
+            }
             Event::Ended { code } => {
                 let early = c.cut_short();
                 c.stopped();
@@ -1990,6 +2008,7 @@ impl Model {
         self.trouble = s.trouble;
         self.notes_waiting = s.notes_waiting;
         self.limits = s.limits;
+        self.pictures.latest(s.picture);
         self.on_notes(Notes::news);
         let (mut ended, mut again, mut early) = (Vec::new(), Vec::new(), Vec::new());
         for c in &mut self.chats {

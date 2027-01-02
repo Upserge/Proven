@@ -1,0 +1,138 @@
+import { ListView } from "std-widgets.slint";
+import { Look } from "parts.slint";
+
+export struct Hung {
+    image: image,
+    day: int,
+    name: string,
+}
+
+// The picture of the day, which gets another layer each time Claude finishes something.
+export global Art {
+    // There is one, and the person wants to see it.
+    in property <bool> on;
+    // Something is painted on it, so that it is more than a sketch.
+    in property <bool> begun;
+    in property <image> large;
+    in property <image> small;
+    in property <string> about;
+    in property <image> stroke;
+    // All of them, three in each row, and the one that is shown large.
+    in property <[[Hung]]> days;
+    in property <image> chosen;
+    in property <string> chosen-name;
+    in property <int> chosen-day;
+    // Nothing was finished yet, on any day.
+    in property <bool> none-yet;
+    // How large the large, the small and the chosen one are in the window.
+    callback sized(int, length, length);
+    callback choose(int);
+    callback open();
+}
+
+// A place where a picture is shown. It is painted for just this size.
+export component Canvas inherits Rectangle {
+    // 0 the large one, 1 the small one, 2 the chosen one.
+    in property <int> which;
+    in property <string> name;
+    in property <bool> opens;
+    // Set here, and not by whoever uses this, because the clip only follows a radius that it can see.
+    in property <length> corner;
+    border-radius: corner;
+    clip: true;
+    init => { Art.sized(which, self.width, self.height); }
+    changed width => { Art.sized(which, self.width, self.height); }
+    changed height => { Art.sized(which, self.width, self.height); }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: which == 0 ? Art.large : which == 1 ? Art.small : Art.chosen;
+        image-fit: cover;
+        accessible-role: none;
+    }
+    if opens: TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Art.open(); }
+        accessible-role: button;
+        accessible-label: name;
+        accessible-action-default => { Art.open(); }
+    }
+    if !opens: Rectangle { accessible-role: image; accessible-label: name; }
+}
+
+// One stroke of paint that goes across when `go` turns true, and then dries.
+export component Stroke inherits Rectangle {
+    in property <bool> go;
+    property <float> across: 0;
+    property <float> wet: 1;
+    paint := Rectangle {
+        x: 0;
+        width: root.width * across;
+        opacity: wet;
+        clip: true;
+        Image { x: 0; width: root.width; height: root.height; source: Art.stroke; image-fit: fill; accessible-role: none; }
+    }
+    states [
+        going when go: {
+            across: 1;
+            wet: 0;
+            in {
+                animate across { duration: 500ms; easing: ease-out; }
+                animate wet { delay: 900ms; duration: 1100ms; easing: ease-in; }
+            }
+        }
+    ]
+}
+
+// All pictures, and one of them large.
+export component Gallery inherits Rectangle {
+    vertical-stretch: 1;
+    min-height: 200px;
+    VerticalLayout {
+        // As wide as a chat, and beside it room for the scrollbar.
+        property <length> wide: min(740px, parent.width - 40px);
+        x: (parent.width - wide) / 2;
+        y: 0;
+        width: wide + 14px;
+        height: parent.height;
+        padding-top: 16px;
+        Canvas {
+            which: 2;
+            name: Art.chosen-name;
+            x: 0;
+            width: wide;
+            height: min(wide / 2.5, root.height * 0.5);
+            corner: Look.frame;
+        }
+        Text { height: 40px; text: Art.chosen-name; font-weight: 600; color: Look.ink; vertical-alignment: center; accessible-role: none; }
+        if Art.none-yet: Text { text: "Each task that Claude finishes adds a layer."; color: Look.faint; wrap: word-wrap; }
+        if Art.none-yet: Rectangle { vertical-stretch: 1; }
+        if !Art.none-yet: ListView {
+            vertical-stretch: 1;
+            for row in Art.days: Rectangle {
+                property <length> one: (wide - 28px) / 3;
+                height: one / 2.5 + 40px;
+                for h[i] in row: Rectangle {
+                    x: i * (one + 14px);
+                    y: 0;
+                    width: one;
+                    height: one / 2.5 + 32px;
+                    accessible-role: button;
+                    accessible-label: h.name;
+                    accessible-checkable: true;
+                    accessible-checked: h.day == Art.chosen-day;
+                    accessible-action-default => { Art.choose(h.day); }
+                    Rectangle {
+                        y: 0;
+                        height: one / 2.5;
+                        border-radius: Look.control;
+                        clip: true;
+                        Image { width: 100%; height: 100%; source: h.image; image-fit: cover; accessible-role: none; }
+                    }
+                    Text { x: 0; y: one / 2.5; height: 28px; text: h.name; font-size: Look.small; color: touch.has-hover || h.day == Art.chosen-day ? Look.ink : Look.faint; font-weight: h.day == Art.chosen-day ? 600 : 400; vertical-alignment: center; accessible-role: none; }
+                    touch := TouchArea { mouse-cursor: pointer; clicked => { Art.choose(h.day); } }
+                }
+            }
+        }
+    }
+}

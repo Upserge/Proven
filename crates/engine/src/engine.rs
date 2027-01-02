@@ -1,4 +1,5 @@
 //! All threads, and what the person decided about them.
+use crate::days::Days;
 use crate::files::{Decisions, Trusted};
 use crate::keeper::Keeper;
 use crate::log::Log;
@@ -72,6 +73,9 @@ pub struct All {
     /// How many are on their way to a main chat. They come back if it has just ended.
     pub passing: usize,
     limits: BTreeMap<Span, Limit>,
+    /// `None` if what was kept could not be read. Then it is left alone.
+    days: Option<Days>,
+    days_trouble: Option<String>,
     pub log: Log,
     /// Goes up when something changed that no event tells.
     pub version: u64,
@@ -101,6 +105,11 @@ pub struct Thread {
     pub quiet: bool,
     /// Its main chat is not told of the end of the turn that runs now.
     pub hush: Option<Hush>,
+    /// Claude did something in the turn that runs now.
+    did: bool,
+    /// What it began with a tool of this app, such as a message to another chat. That is only talk. A helper
+    /// agent's can go on after the end of the turn.
+    talks: HashSet<String>,
     /// How the last turn ended, in words for its main chat.
     pub outcome: &'static str,
     /// What Claude said since its last step in this turn. `reply` is what a window shows as one piece.
@@ -315,8 +324,9 @@ impl All {
                 .collect(),
             notes_waiting: self.notes_waiting.clone(),
             limits: self.limits.clone(),
+            picture: self.days.as_ref().map(|d| d.picture(proven_link::today())),
             trouble: {
-                let all = [&self.trouble, &self.history_trouble, &self.notes_trouble];
+                let all = [&self.trouble, &self.history_trouble, &self.notes_trouble, &self.days_trouble];
                 let all: Vec<_> = all.into_iter().flatten().map(String::as_str).collect();
                 (!all.is_empty()).then(|| all.join("\n"))
             },
@@ -363,6 +373,10 @@ impl Engine {
                 Some(format!("Your earlier decisions could not be read, so everything is stopped: {e}")),
             ),
         };
+        let (days, days_trouble) = match Days::load(home) {
+            Ok(d) => (Some(d), None),
+            Err(e) => (None, Some(format!("Your pictures could not be read: {e}"))),
+        };
         // Starting from the clock keeps numbers from being used again after a restart, so an old click
         // cannot reach a new thread or a new look. It stays below 2^53, the most that JSON is sure to
         // keep.
@@ -380,6 +394,8 @@ impl Engine {
             notes_trouble: None,
             notes_waiting: BTreeMap::new(),
             limits: BTreeMap::new(),
+            days,
+            days_trouble,
             retell: HashSet::new(),
             history: history.clone(),
             reports: BTreeMap::new(),
@@ -521,6 +537,9 @@ impl Engine {
                 let mut all = self.lock();
                 let t = all.running(thread)?;
                 t.session.set_effort(effort.name()).then_some(()).ok_or(NOT_RUNNING.into()).and(done)
+            }
+            Request::Pictures {} => {
+                Ok(Reply::Pictures(self.lock().days.as_ref().map(Days::all).unwrap_or_default()))
             }
             Request::SetMode { thread, mode } => self.set_mode(thread, mode).and(done),
             Request::KeepMode { chat, mode } => {
@@ -984,6 +1003,8 @@ impl Engine {
             model,
             quiet: false,
             hush: None,
+            did: false,
+            talks: HashSet::new(),
             outcome: "is ready",
             last: String::new(),
             resumed: from.resume.is_some(),
@@ -1191,6 +1212,7 @@ impl Engine {
         let mut cleared = false;
         // What its main chat hears, if this is the end of its turn.
         let mut last = None;
+        let mut finished = false;
         let event = match u {
             Update::Ready => {
                 t.ready = true;
@@ -1225,7 +1247,9 @@ impl Engine {
             }
             Update::Tool { call, tool, details, input } => {
                 t.working = true;
-                if let Some(chat) = t.member.filter(|_| !self.main_tools.has(&tool)) {
+                if self.main_tools.has(&tool) {
+                    t.talks.insert(call.clone());
+                } else if let Some(chat) = t.member {
                     self.notes.used(chat, tool.clone(), input);
                 }
                 Event::Tool { call, tool, details }
@@ -1244,7 +1268,10 @@ impl Engine {
                 }
                 return;
             }
-            Update::ToolDone { call, ok, result } => Event::ToolDone { call, ok, result },
+            Update::ToolDone { call, ok, result } => {
+                t.did |= !t.talks.remove(&call) && ok;
+                Event::ToolDone { call, ok, result }
+            }
             Update::Changed { call, change } => Event::Changed { call, change },
             Update::Compacted => {
                 all.now(thread, |t| t.context = None);
@@ -1298,6 +1325,8 @@ impl Engine {
                 t.unread = t.unread.saturating_sub(1);
                 let reason = text::line(&reason);
                 let hush = t.hush.take();
+                // Words alone are not enough. Otherwise the picture would reward saying a lot.
+                finished = std::mem::take(&mut t.did) && ok && hush.is_none();
                 t.outcome = match hush {
                     Some(Hush::Interrupted) => "was stopped by the person",
                     Some(Hush::Retold) => "is ready",
@@ -1338,6 +1367,9 @@ impl Engine {
             }
         }
         all.emit(thread, event);
+        if finished {
+            all.paint(thread, &self.home);
+        }
         if let Some(text) = last {
             all.report(thread, &text, &self.notes);
         }
@@ -1355,6 +1387,19 @@ impl All {
             self.emit(thread, Event::CardGone { card: c.card });
         }
         Ok(())
+    }
+
+    /// Something was finished, so the picture of the day gets another layer.
+    fn paint(&mut self, thread: u64, home: &Path) {
+        let Some(days) = &mut self.days else { return };
+        let today = proven_link::today();
+        let trouble = days.add(today, home).err().map(|e| format!("Your picture could not be saved: {e}"));
+        let picture = days.picture(today);
+        if self.days_trouble != trouble {
+            self.days_trouble = trouble;
+            self.version += 1;
+        }
+        self.show(thread, Event::Painted { picture });
     }
 
     /// Keeps what the person chose for this chat, for when another chat starts it again.

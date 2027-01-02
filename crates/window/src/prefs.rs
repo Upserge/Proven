@@ -32,6 +32,8 @@ pub struct Prefs {
     pub view: View,
     /// No notifications.
     pub quiet: bool,
+    /// No picture of the day.
+    pub no_picture: bool,
     /// Look for a newer version only when the person asks.
     pub manual_updates: bool,
 }

@@ -9,6 +9,7 @@ build = "build.rs"
 [dependencies]
 proven-browser = { path = "../browser" }
 proven-link = { path = "../link" }
+proven-paint = { path = "../paint" }
 proven-terminal = { path = "../terminal" }
 proven-update = { path = "../update" }
 serde = { version = "1", features = ["derive"] }

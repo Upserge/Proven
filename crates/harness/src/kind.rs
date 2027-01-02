@@ -356,8 +356,13 @@ impl Places {
     fn knows_helper(&self, name: &str) -> bool {
         let known = ["claude", "claude-code-guide", "Explore", "general-purpose", "Plan", "statusline-setup"];
         let Some(home) = &self.home else { return false };
-        // `claude` also looks for them in the folders above.
-        let folders = self.folder.ancestors().chain(self.now.ancestors()).map(|f| f.join(".claude"));
+        // `claude` also looks for them in the folders above, and in the main checkout of a linked worktree.
+        let (Ok(a), Ok(b)) = (trust::main_checkout(&self.folder), trust::main_checkout(&self.now)) else {
+            return false;
+        };
+        let mains = a.iter().chain(&b).map(PathBuf::as_path);
+        let folders = self.folder.ancestors().chain(self.now.ancestors()).chain(mains);
+        let folders = folders.map(|f| f.join(".claude"));
         let mut folders = folders.chain([home.clone()]).map(|f| f.join("agents"));
         known.contains(&name) && !folders.any(|f| f.symlink_metadata().is_ok() && describes(&f, name))
     }
@@ -1153,6 +1158,15 @@ mod tests {
             std::fs::write(h.root.join("work/.claude/agents/a.md"), text).unwrap();
             assert_eq!(h.is("Agent", &json!({"subagent_type":"Explore"})), want, "{text}");
         }
+        // A linked worktree also has the helpers of the main checkout, wherever that is.
+        let (linked, own) = (h.root.join("away"), h.root.join("work/.git/worktrees/away"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("commondir"), "../..\n").unwrap();
+        let at = Places { folder: linked.clone(), now: linked.clone(), ..h.at.clone() };
+        let explore = || kind("Agent", &json!({"subagent_type":"Explore"}), false, Some(&at));
+        assert!(matches!(explore(), Kind::Looks));
+        std::fs::write(linked.join(".git"), "gitdir: ../work/.git/worktrees/away\n").unwrap();
+        assert!(matches!(explore(), Kind::Other));
         for (folder, want) in [("home/.claude", 'o'), ("work/.claude/worktrees/a", 'e'), ("new/.b/c", 'e')] {
             std::fs::create_dir_all(h.root.join(folder)).unwrap();
             let folder = crate::locate::folder(&h.root.join(folder)).unwrap();

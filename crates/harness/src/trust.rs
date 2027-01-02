@@ -37,12 +37,13 @@ pub fn scan(folder: &Path, home: Option<&Path>) -> Vec<String> {
     }) {
         let mut here = Vec::new();
         settings(&main, ".claude/settings.local.json", &mut here);
+        others(&main, &mut here);
         found.extend(here.iter().map(|s| line(&format!("In {}: {s}", main.display()))));
     }
     found
 }
 
-/// A linked git worktree borrows its personal settings from the main checkout, which can be anywhere.
+/// A linked git worktree borrows its personal settings, helpers, skills and commands from the main checkout, which can be anywhere.
 /// `claude` reads the files that lead there loosely, so any that git would not write are reported.
 pub fn main_checkout(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let Some(git) = folder.ancestors().map(|f| f.join(".git")).find(|g| g.exists()) else {
@@ -115,6 +116,11 @@ fn look(folder: &Path, found: &mut Vec<String>) {
     for name in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
         settings(folder, name, found);
     }
+    others(folder, found);
+}
+
+/// Helpers, skills, commands and anything else in `.claude`.
+fn others(folder: &Path, found: &mut Vec<String>) {
     match std::fs::read_dir(folder.join(".claude")) {
         Ok(entries) => {
             let names = entries.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()));

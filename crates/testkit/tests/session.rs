@@ -333,6 +333,16 @@ fn a_closed_chat_answers_what_was_said_before() {
 }
 
 #[test]
+fn a_closed_chat_finishes_its_work_in_the_background() {
+    let r = Run::new();
+    r.s.say(r#"helped TodoWrite {}"#);
+    assert_eq!(r.text(), "begun");
+    r.s.close();
+    assert!(r.text().contains("answer before-u1"));
+    assert_eq!(r.next(), Update::Ended { code: Some(0) });
+}
+
+#[test]
 fn a_closed_chat_finishes_its_answer_but_nobody_is_asked() {
     let r = Run::new();
     r.s.say("ask rm -rf build");

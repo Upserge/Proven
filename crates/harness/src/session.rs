@@ -240,6 +240,12 @@ struct Card {
     plan: bool,
 }
 
+/// What the person said.
+struct Said {
+    id: String,
+    command: bool,
+}
+
 /// A call of one of our own tools that waits for its answer.
 struct Asked {
     ask: u64,
@@ -272,9 +278,11 @@ struct State {
     /// The newest answer of the model service, and how long it is.
     read: Option<(protocol::Read, u64)>,
     /// What the person said and `claude` has not read yet, as far as known. The oldest is first.
-    said: VecDeque<String>,
-    /// `claude` is answering something.
+    said: VecDeque<Said>,
+    /// `claude` or one of its helpers is at work.
     busy: bool,
+    /// It says when it is idle. Otherwise only the end of an answer is known.
+    tells: bool,
     /// It has repeated something that it read for this answer.
     heard: bool,
     /// The person has left, and nobody can be asked any more.
@@ -572,9 +580,14 @@ impl Shared {
                     *written = n;
                 }
             }
+            Incoming::Idle(idle) => {
+                let mut s = lock(&self.state);
+                (s.busy, s.tells) = (!idle, true);
+                s.finish();
+            }
             Incoming::Heard(id) => {
                 let mut s = lock(&self.state);
-                if let Some(at) = s.said.iter().position(|said| *said == id) {
+                if let Some(at) = s.said.iter().position(|said| said.id == id) {
                     s.said.drain(..=at);
                     (s.busy, s.heard) = (true, true);
                 }
@@ -582,9 +595,11 @@ impl Shared {
             Incoming::TurnEnded { session, ok, reason, room } => {
                 {
                     let mut s = lock(&self.state);
-                    s.busy = false;
-                    // An older one does not repeat a command such as "/clear".
-                    if !std::mem::take(&mut s.heard) {
+                    s.busy &= s.tells;
+                    // Claude can also have begun this by itself. Only commands such as "/clear" are not
+                    // repeated, by an older version.
+                    let heard = std::mem::take(&mut s.heard);
+                    if !heard && s.said.front().is_some_and(|said| said.command) {
                         s.said.pop_front();
                     }
                 }
@@ -730,6 +745,7 @@ impl Session {
         cmd.args(&o.extra).current_dir(&o.folder);
         let path = locate::safe_path(&o.path);
         cmd.env("PATH", path.ok_or_else(|| io::Error::other("no safe folder on the search path (PATH)"))?);
+        cmd.env(protocol::SAYS_IDLE, "1");
         // Without this, cmd.exe looks for programs in the project folder first, so a project could
         // supply the `node` that an npm `claude.cmd` runs.
         // Everything `claude` starts gets this setting too, so it is only used where it is needed.
@@ -783,6 +799,7 @@ impl Session {
                 read: None,
                 said: VecDeque::new(),
                 busy: false,
+                tells: false,
                 heard: false,
                 closing: false,
                 out: Some(out),
@@ -846,7 +863,7 @@ impl Session {
         let mut s = lock(&self.shared.state);
         let sent = !s.closing && s.send(&protocol::user(&id, before, text));
         if sent {
-            s.said.push_back(id);
+            s.said.push_back(Said { id, command: text.trim_start().starts_with('/') });
         }
         sent
     }

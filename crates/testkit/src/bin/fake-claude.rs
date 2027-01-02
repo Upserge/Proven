@@ -82,7 +82,8 @@ fn main() {
     // "max" is more than it can do, which it does not say.
     let given = args.iter().find_map(|a| a.strip_prefix("--effort="));
     let mut effort = given.unwrap_or("medium").to_owned();
-    let mut said = 0;
+    let (mut said, mut helped) = (0, false);
+    let state = |to: &str| out(json!({"type":"system","subtype":"session_state_changed","state":to}));
     let in_mode = |mode: &str| {
         out(
             json!({"type":"system","subtype":"status","status":null,"permissionMode":mode,"session_id":"s1"}),
@@ -142,6 +143,9 @@ fn main() {
                     allowed.push(r["response"]["updatedInput"].to_string());
                 }
                 say(&format!("answer {} {}", r["request_id"].as_str().unwrap(), r));
+                if helped {
+                    state("idle");
+                }
             }
             Some("user") => {
                 said += 1;
@@ -296,6 +300,14 @@ fn main() {
                     }
                     // Is about to use this tool, and says what it hears.
                     "use" => {
+                        let (tool, input) = rest.split_once(' ').unwrap();
+                        about_to("u1", tool, &serde_json::from_str(input).unwrap());
+                    }
+                    // The same, but by a helper in the background, after its own answer has ended.
+                    "helped" => {
+                        state("running");
+                        say("begun");
+                        helped = true;
                         let (tool, input) = rest.split_once(' ').unwrap();
                         about_to("u1", tool, &serde_json::from_str(input).unwrap());
                     }

@@ -249,10 +249,15 @@ fn modes_work(program: &Path, work: &Path) {
     turn(&s, &rx, false);
     // A closed chat still finishes what it was doing, with the tools that need nobody.
     s.set_mode(Mode::Edits);
+    let late = serde_json::json!({ "write": work.join("helped.txt"), "late": true });
+    let helper = serde_json::json!({"description":"x","prompt":format!("DO {late}"),
+        "subagent_type":"general-purpose","run_in_background":true});
+    s.say(&call("Agent", helper));
+    turn(&s, &rx, false);
     s.say(&write("last.txt"));
     s.close();
     while !matches!(next(&rx), Update::Ended { .. }) {}
-    assert!(work.join("last.txt").exists());
+    assert!(work.join("last.txt").exists() && work.join("helped.txt").exists());
 }
 
 fn ask(s: &proven_link::Sender, r: &mut proven_link::Receiver, what: Request) -> Reply {

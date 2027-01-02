@@ -60,7 +60,7 @@ fn serve(s: TcpStream) -> std::io::Result<()> {
 /// The newest text starting with `DO ` says what the "model" does: `DO {"write": "path"}` or
 /// `DO {"slow": true}`, `DO {"call": ["tool", {}]}`, or `DO {"find": "words"}` to hear whether the whole
 /// conversation so far has these words, or `DO {"pictures": true}` to hear how many pictures it has.
-/// More text can follow. After the tool has answered, or for other text, it says "ok".
+/// With `"late": true` it thinks for a second before it uses the tool. More text can follow. After the tool has answered, or for other text, it says "ok".
 fn reply(o: &mut TcpStream, body: &Value) -> std::io::Result<()> {
     let mut blocks = vec![];
     for m in body["messages"].as_array().into_iter().flatten() {
@@ -99,6 +99,9 @@ fn reply(o: &mut TcpStream, body: &Value) -> std::io::Result<()> {
     });
     let says = found.or(pictures).unwrap_or_else(|| "ok".into());
     if let Some((name, input)) = &tool {
+        if order["late"] == true {
+            std::thread::sleep(Duration::from_secs(1));
+        }
         ev(
             json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":id,"name":name,"input":{}}}),
         )?;

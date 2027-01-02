@@ -31,6 +31,9 @@ pub enum Incoming {
     OddUse {
         request: String,
     },
+    /// Has `claude` nothing left to do, its helpers in the background included? Said only when it is started with
+    /// `SAYS_IDLE` (seen with 2.1.128 and 2.1.358). Commands in the background only count with the older one.
+    Idle(bool),
     /// `claude` has read the message with this id from the person.
     Heard(String),
     /// `claude` no longer needs an answer.
@@ -231,6 +234,10 @@ pub fn parse(line: &str) -> Incoming {
             mode: text(&v, "permissionMode"),
         },
         "system" if text(&v, "subtype") == "compact_boundary" => Incoming::Compacted,
+        "system" if text(&v, "subtype") == "session_state_changed" => match text(&v, "state").as_str() {
+            "idle" => Incoming::Idle(true),
+            _ => Incoming::Idle(false),
+        },
         "system" if text(&v, "subtype") == "status" => match field(&v, "permissionMode") {
             Some(mode) => Incoming::Mode(mode),
             None => Incoming::Other(kind),
@@ -319,6 +326,9 @@ pub fn parse(line: &str) -> Incoming {
 
 /// What we call the question that `claude` asks before every tool.
 const BEFORE: &str = "proven-before-tool";
+
+/// The variable that makes `claude` say when it is idle.
+pub const SAYS_IDLE: &str = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS";
 
 /// Also tells `claude` to ask before every tool, whatever its settings allow. Seen with 2.1.128, 2.1.352 and
 /// 2.1.358: it does so for the tools of helper agents too, no setting turns it off, and without an answer

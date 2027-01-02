@@ -10,6 +10,8 @@ cp "$stand_in" "$here/bin/claude"
 echo words >"$here/project/docs/report.md"
 # Only the person's shell knows where claude is. The app has to ask it.
 printf 'echo Welcome\nexport PATH="%s/bin:$PATH"\n' "$here" >"$here/shell/.zprofile"
+# GitHub's computers set this for everyone. Macs do not.
+echo 'unset LANG LC_ALL LC_CTYPE' >"$here/shell/.zlogin"
 swiftc -O "$tests/hands.swift" -o "$here/hands"
 
 hands() { "$here/hands" "$@" || { shot missing; "$here/hands" all | head -150; echo "Line ${BASH_LINENO[0]}: $*"; exit 1; }; }
@@ -64,7 +66,7 @@ start
 hands find 'Why does export fail?*' && shot 7-again
 # What the person's shell did not set is as in Terminal.
 ps -Eww -o command= -p "$(pgrep -f "$app/Contents/MacOS/proven-engine")" | grep -q ' LC_CTYPE=UTF-8' ||
-  { echo "claude would not know the person's letters"; ps -Eww -o command= -p "$(pgrep -f "$app/Contents/MacOS/proven-engine")"; locale; exit 1; }
+  { echo "claude would not know the person's letters"; exit 1; }
 
 # A newer copy takes the place of this one, while a chat still runs in the old one.
 hands key 12 command

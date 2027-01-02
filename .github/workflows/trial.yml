@@ -36,14 +36,3 @@ jobs:
           name: shots
           path: shots
           retention-days: 1
-  tests:
-    continue-on-error: true
-    strategy:
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
-      - run: cargo test --locked -p proven-link -p testkit

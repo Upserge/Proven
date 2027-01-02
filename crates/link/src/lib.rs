@@ -499,7 +499,7 @@ pub enum Event {
     /// Chats of this project have something for this main chat, but no more messages may pass until the
     /// person says something.
     Held {},
-    /// Claude finished something that the person asked for, and this is the picture of the day now. It is
+    /// Claude finished something, and this is the picture of the day now. It is
     /// not part of the record or of the saved chat.
     Painted {
         picture: Picture,

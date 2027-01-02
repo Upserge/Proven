@@ -107,7 +107,8 @@ pub struct Thread {
     pub hush: Option<Hush>,
     /// Claude did something in the turn that runs now.
     did: bool,
-    /// What it began in this turn with a tool of this app, such as a message to another chat. That is only talk.
+    /// What it began with a tool of this app, such as a message to another chat. That is only talk. A helper
+    /// agent's can go on after the end of the turn.
     talks: HashSet<String>,
     /// How the last turn ended, in words for its main chat.
     pub outcome: &'static str,
@@ -1268,7 +1269,7 @@ impl Engine {
                 return;
             }
             Update::ToolDone { call, ok, result } => {
-                t.did |= ok && !t.talks.remove(&call);
+                t.did |= !t.talks.remove(&call) && ok;
                 Event::ToolDone { call, ok, result }
             }
             Update::Changed { call, change } => Event::Changed { call, change },
@@ -1326,7 +1327,6 @@ impl Engine {
                 let hush = t.hush.take();
                 // Words alone are not enough. Otherwise the picture would reward saying a lot.
                 finished = std::mem::take(&mut t.did) && ok && hush.is_none();
-                t.talks.clear();
                 t.outcome = match hush {
                     Some(Hush::Interrupted) => "was stopped by the person",
                     Some(Hush::Retold) => "is ready",

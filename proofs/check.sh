@@ -37,3 +37,12 @@ while read -r rule; do
   fi
   echo "proven: $rule"
 done <proofs/rules.txt
+
+# Code that runs while Lean reads Proofs.lean can add a statement that Lean's kernel never looked at, and
+# the question above does not notice. So every rule, and all it rests on, goes through the kernel again.
+mapfile -t rules < <(sed 's/^/proven_core./' proofs/rules.txt)
+leanexport Proofs -- "${rules[@]}" >"$W/export"
+if ! leanchecker --from-export "$W/export" >"$W/replay" 2>&1; then
+  echo "NOT PROVEN: Lean's kernel refuses what Proofs.lean says it has proven."; cat "$W/replay"; exit 1
+fi
+echo "Lean's kernel has checked all ${#rules[@]} rules again."

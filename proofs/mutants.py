@@ -7,7 +7,14 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 A, P, M, F, C, H, S, B = (
     f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "facts", "chats", "history", "pairs", "modes")
 )
+# Not a bug in the core: a false rule that is put in without a proof.
+B1 = "/-- RULE B1. Decisions about modes never crash or get stuck. -/\ntheorem never_fails"
+FAKE = """set_option debug.skipKernelTC true in
+run_cmd Lean.Elab.Command.liftCoreM (Lean.addDecl (Lean.Declaration.thmDecl (Lean.TheoremVal.mk
+  (Lean.ConstantVal.mk `proven_core.modes.never_fails [] (Lean.mkConst ``False)) (Lean.mkConst ``True.intro) [])))
+theorem not_the_rule"""
 MUTANTS = [
+    ("a rule is faked", "proofs/Proofs.lean", B1, FAKE),
     ("a click approves whatever is on screen now", A, "has(&waiting, id, card)", "crate::pairs::has_first(&waiting, id)"),
     ("any click approves", A, "if ok {", "if ok || !ok {"),
     ("one click can be used twice", A, "let waiting = remove_first(waiting, id);", ""),
@@ -85,8 +92,10 @@ def run(m):
         r = subprocess.run(["bash", "proofs/check.sh", "--update"], cwd=d, capture_output=True, text=True)
     if r.returncode == 0:
         return name, "MISSED", ""
-    # A version that does not compile proves nothing, so it does not count as caught.
-    return name, "caught" if "Proofs.lean" in r.stdout else "BROKEN MUTANT", r.stdout[-800:]
+    # A version that does not compile proves nothing, so it does not count as caught. Neither does a fake
+    # that is noticed for another reason, such as a mistake in it.
+    sign = "Lean's kernel refuses" if new is FAKE else "proofs/Proofs.lean:"
+    return name, "caught" if sign in r.stdout else "BROKEN MUTANT", r.stdout[-800:]
 
 
 with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:

@@ -39,7 +39,7 @@ hands find 'All 12 tests pass now.' && shot 3-allowed
 
 # The keys of a Mac. Control+C goes to the program in the terminal, and Command+V does not.
 hands key 50 control
-hands find Terminal
+hands find "Close"
 sleep 2
 hands type 'sleep 100'
 hands key 36

@@ -56,14 +56,17 @@ func find(_ name: String) -> AXUIElement {
     fail("'\(name)' is not there")
 }
 
+func post(_ code: CGKeyCode, _ flags: CGEventFlags, _ text: String? = nil, down: Bool) {
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+    e.flags = flags
+    if let text { e.keyboardSetUnicodeString(stringLength: text.utf16.count, unicodeString: Array(text.utf16)) }
+    e.post(tap: .cghidEventTap)
+    usleep(15_000)
+}
+
 func post(_ code: CGKeyCode, _ flags: CGEventFlags, _ text: String? = nil) {
-    for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
-        e.flags = flags
-        if let text { e.keyboardSetUnicodeString(stringLength: text.utf16.count, unicodeString: Array(text.utf16)) }
-        e.post(tap: .cghidEventTap)
-        usleep(15_000)
-    }
+    post(code, flags, text, down: true)
+    post(code, flags, text, down: false)
 }
 
 if !AXIsProcessTrusted() { fail("This may not look at other apps") }
@@ -82,8 +85,15 @@ case "press":
     if done != .success { fail("'\(words[1])' could not be pressed: \(done.rawValue)") }
 case "type": words[1].forEach { post(0, [], String($0)) }
 case "key":
-    let held: [String: CGEventFlags] = ["command": .maskCommand, "control": .maskControl, "shift": .maskShift, "option": .maskAlternate]
-    post(CGKeyCode(words[1])!, words.dropFirst(2).reduce(into: []) { $0.formUnion(held[$1]!) })
+    // Pressed and let go like the others, because the app goes by that.
+    let keys: [String: (CGKeyCode, CGEventFlags)] = [
+        "command": (55, .maskCommand), "shift": (56, .maskShift), "option": (58, .maskAlternate), "control": (59, .maskControl),
+    ]
+    let held = words.dropFirst(2).map { keys[$0]! }
+    var flags: CGEventFlags = []
+    for (code, flag) in held { flags.formUnion(flag); post(code, flags, down: true) }
+    post(CGKeyCode(words[1])!, flags)
+    for (code, flag) in held.reversed() { flags.subtract(flag); post(code, flags, down: false) }
 case "all":
     for w in app().flatMap({ get($0, kAXWindowsAttribute) as? [AXUIElement] }) ?? [] {
         _ = everything(w) { e in print(get(e, kAXRoleAttribute) as? String ?? "?", names(e)); return false }

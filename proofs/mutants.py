@@ -7,14 +7,24 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 A, P, M, F, C, H, S, B = (
     f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "facts", "chats", "history", "pairs", "modes")
 )
-# Not a bug in the core: a false rule that is put in without a proof.
+# Not bugs in the core: rules that are put in without a proof, and what has to notice each of them.
 B1 = "/-- RULE B1. Decisions about modes never crash or get stuck. -/\ntheorem never_fails"
-FAKE = """set_option debug.skipKernelTC true in
-run_cmd Lean.Elab.Command.liftCoreM (Lean.addDecl (Lean.Declaration.thmDecl (Lean.TheoremVal.mk
-  (Lean.ConstantVal.mk `proven_core.modes.never_fails [] (Lean.mkConst ``False)) (Lean.mkConst ``True.intro) [])))
-theorem not_the_rule"""
+ADD = """set_option debug.skipKernelTC true in
+run_cmd Lean.Elab.Command.liftCoreM (Lean.addDecl (Lean.Declaration.%s
+  (Lean.ConstantVal.mk `proven_core.modes.%s [] (Lean.mkConst ``%s)) %s))
+"""
+REST = "theorem not_the_rule"
+TRUE = "(Lean.mkConst ``True.intro) []"
+CODE = "no code for Lean to run"
+FAKES = {
+    ADD % ("thmDecl (Lean.TheoremVal.mk", "never_fails", "False", TRUE + ")") + REST: "Lean's kernel refuses",
+    ADD % ("axiomDecl (Lean.AxiomVal.mk", "bad", "False", "false)") + "theorem never_fails : False := bad\n" + REST:
+        "proven_core.modes.bad is assumed",
+    "unsafe def never_fails : False := never_fails\n" + REST: "modes.never_fails is not a theorem",
+    ADD % ("thmDecl (Lean.TheoremVal.mk", "never_fails", "True", TRUE + ")") + REST: CODE,
+}
 MUTANTS = [
-    ("a rule is faked", "proofs/Proofs.lean", B1, FAKE),
+    *((f"a rule is faked: {sign}", "proofs/Proofs.lean", B1, fake) for fake, sign in FAKES.items()),
     ("a click approves whatever is on screen now", A, "has(&waiting, id, card)", "crate::pairs::has_first(&waiting, id)"),
     ("any click approves", A, "if ok {", "if ok || !ok {"),
     ("one click can be used twice", A, "let waiting = remove_first(waiting, id);", ""),
@@ -89,13 +99,18 @@ def run(m):
         if text.count(old) != 1:
             return name, "OUT OF DATE", ""
         f.write_text(text.replace(old, new))
+        sign = FAKES.get(new, "proofs/Proofs.lean:")
+        if new in FAKES and sign != CODE:
+            # Code is refused first, so without that, the later checks have to notice.
+            check = pathlib.Path(d) / "proofs/check.sh"
+            kept = check.read_text().replace('if grep -nE "$CODE" proofs/Proofs.lean; then', "if false; then")
+            check.write_text(kept)
         r = subprocess.run(["bash", "proofs/check.sh", "--update"], cwd=d, capture_output=True, text=True)
     if r.returncode == 0:
         return name, "MISSED", ""
     # A version that does not compile proves nothing, so it does not count as caught. Neither does a fake
     # that is noticed for another reason, such as a mistake in it.
-    sign = "Lean's kernel refuses" if new is FAKE else "proofs/Proofs.lean:"
-    return name, "caught" if sign in r.stdout else "BROKEN MUTANT", r.stdout[-800:]
+    return name, "caught" if sign in r.stdout + r.stderr else "BROKEN MUTANT", (r.stdout + r.stderr)[-800:]
 
 
 with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:

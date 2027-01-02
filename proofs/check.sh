@@ -17,6 +17,12 @@ fi
 if grep -nE '^\s*(axiom|opaque)\b' proofs/ProvenCore.lean proofs/Proofs.lean; then
   echo "Something is assumed instead of proven."; exit 1
 fi
+# Code that runs while Lean reads the file could put other rules in place of the written ones, or change
+# what the words in them mean. Proofs do not need it.
+CODE='\b(run_[a-z]+|by_elab|(builtin_)?(elab|macro|d?simproc|initialize|syntax|notation)[a-z0-9_]*|declare_[a-z_]+|infix[lr]?|prefix|postfix|eval%|set_option|attribute|instance|deriving|unsafe|partial|extern|implemented_by|csimp)\b|\bLean\.[A-Z]|^(open|import).*\bLean\b|(^|[[:space:]])#[a-z]|@\['
+if grep -nE "$CODE" proofs/Proofs.lean; then
+  echo "NOT PROVEN: Proofs.lean may only hold definitions and proofs, and no code for Lean to run."; exit 1
+fi
 
 L=$T/aeneas/backends/lean
 LEAN_PATH=$L/.lake/build/lib/lean:$W
@@ -25,24 +31,12 @@ export LEAN_PATH
 lean proofs/ProvenCore.lean -o "$W/ProvenCore.olean" -i "$W/ProvenCore.ilean"
 lean proofs/Proofs.lean -o "$W/Proofs.olean" >"$W/out" 2>&1 || { cat "$W/out"; exit 1; }
 
-# Asked from a separate file, so nothing in Proofs.lean can fake the answer.
-{ echo "import Proofs"; sed 's/^/#print axioms proven_core./' proofs/rules.txt; } >"$W/Ask.lean"
-lean "$W/Ask.lean" >"$W/axioms" 2>&1 || { cat "$W/axioms"; exit 1; }
-while read -r rule; do
-  if ! grep -qxF "'proven_core.$rule' depends on axioms: [propext, Classical.choice, Quot.sound]" "$W/axioms" &&
-     ! grep -qxF "'proven_core.$rule' does not depend on any axioms" "$W/axioms" &&
-     ! grep -qxF "'proven_core.$rule' depends on axioms: [propext]" "$W/axioms" &&
-     ! grep -qxF "'proven_core.$rule' depends on axioms: [propext, Quot.sound]" "$W/axioms"; then
-    echo "NOT PROVEN: $rule"; cat "$W/axioms"; exit 1
-  fi
-  echo "proven: $rule"
-done <proofs/rules.txt
-
-# Code that runs while Lean reads Proofs.lean can add a statement that Lean's kernel never looked at, and
-# the question above does not notice. So every rule, and all it rests on, goes through the kernel again.
+# Lean keeps what it read without looking at it again, so a rule could be there that its kernel never saw. So
+# every rule, and all it rests on, goes through the kernel again, outside of anything Proofs.lean can touch.
 mapfile -t rules < <(sed 's/^/proven_core./' proofs/rules.txt)
-leanexport Proofs -- "${rules[@]}" >"$W/export"
+LEAN_ABORT_ON_PANIC=1 leanexport Proofs -- "${rules[@]}" >"$W/export"
+python3 proofs/replay.py "$W/export" proofs/rules.txt
 if ! leanchecker --from-export "$W/export" >"$W/replay" 2>&1; then
-  echo "NOT PROVEN: Lean's kernel refuses what Proofs.lean says it has proven."; cat "$W/replay"; exit 1
+  echo "NOT PROVEN: Lean's kernel refuses a rule or something it rests on."; cat "$W/replay"; exit 1
 fi
-echo "Lean's kernel has checked all ${#rules[@]} rules again."
+printf 'proven: %s\n' "${rules[@]#proven_core.}"

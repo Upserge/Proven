@@ -80,16 +80,17 @@ fn known<'de, D: Deserializer<'de>, T: Default + DeserializeOwned>(from: D) -> R
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Theme {
+    /// The colours of the app's icon.
     #[default]
+    Forest,
     Sand,
     Slate,
-    Forest,
     Plum,
     HighContrast,
 }
 
 impl Theme {
-    pub const ALL: [Self; 5] = [Self::Sand, Self::Slate, Self::Forest, Self::Plum, Self::HighContrast];
+    pub const ALL: [Self; 5] = [Self::Forest, Self::Sand, Self::Slate, Self::Plum, Self::HighContrast];
 }
 
 const FILE: &str = "window.json";

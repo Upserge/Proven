@@ -25,13 +25,14 @@ export component RowView inherits Rectangle {
     callback open-link(string);
     callback copy(string);
     property <bool> boxed: part.kind == Kind.code;
+    property <bool> step: part.kind == Kind.tool || part.kind == Kind.began;
     height: column.preferred-height;
     column := VerticalLayout {
         x: (parent.width - self.width) / 2;
         width: min(740px, parent.width - 40px);
         height: self.preferred-height;
-        padding-top: part.kind == Kind.said ? 18px : part.kind == Kind.large || part.kind == Kind.heading ? 14px : 6px;
-        padding-bottom: part.kind == Kind.said ? 12px : 6px;
+        padding-top: part.kind == Kind.said ? 18px : part.kind == Kind.large || part.kind == Kind.heading ? 14px : step ? 1px : 6px;
+        padding-bottom: part.kind == Kind.said ? 12px : step ? 1px : 6px;
         // What the person said stands on the right, as wide as its words.
         if part.kind == Kind.said: Rectangle {
             height: words.preferred-height + 20px + (part.label == "" ? 0px : with.preferred-height + (part.plain == "" ? 0px : 6px) - (part.plain == "" ? words.preferred-height : 0px));
@@ -41,7 +42,7 @@ export component RowView inherits Rectangle {
                 x: parent.width - self.width;
                 width: min(parent.width * 0.85, max(measure.preferred-width + 34px, part.label == "" ? 0px : measure-files.preferred-width + 60px));
                 background: Look.mine;
-                border-radius: 14px;
+                border-radius: Look.frame;
                 words := Words {
                     x: 16px;
                     y: 10px;
@@ -70,7 +71,7 @@ export component RowView inherits Rectangle {
             alignment: LayoutAlignment.start;
             Rectangle {
                 width: min(column.width * 0.85, max(280px, max(from.preferred-width + 60px, passed-measure.preferred-width + 34px)));
-                border-radius: 10px;
+                border-radius: Look.frame;
                 border-width: 1px;
                 border-color: Look.line;
                 passed-measure := Text { visible: false; accessible-role: none; text: part.plain; font-size: Look.main; }
@@ -101,9 +102,7 @@ export component RowView inherits Rectangle {
         }
         if part.kind != Kind.tool && part.kind != Kind.said && part.kind != Kind.passed && part.kind != Kind.began: Rectangle {
             background: part.kind == Kind.code ? Look.code : transparent;
-            border-radius: 10px;
-            border-width: part.kind == Kind.code ? 1px : 0px;
-            border-color: Look.line;
+            border-radius: Look.frame;
             HorizontalLayout {
                 padding: boxed ? 12px : 0px;
                 padding-right: boxed ? 40px : 0px; // For "Copy".
@@ -132,25 +131,21 @@ export component RowView inherits Rectangle {
                 IconPress { size: 26px; name: "Copy"; draws: Drawn.copy; clicked => { root.copy(part.plain); } }
             }
         }
-        if part.kind == Kind.tool || part.kind == Kind.began: Rectangle {
-            height: 34px;
-            border-radius: 8px;
-            background: area.has-hover ? Look.hover : transparent;
-            border-width: 1px;
-            border-color: Look.line;
+        if step: Rectangle {
+            height: 32px;
+            // Its words begin where the others do, and the colour under the mouse goes past them.
+            Rectangle { x: -10px; width: parent.width + 20px; border-radius: Look.control; background: area.has-hover ? Look.hover : transparent; }
             accessible-role: button;
             accessible-label: part.label + " " + part.detail + " " + part.outcome;
             accessible-action-default => { root.open-tool(part.item); }
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
                 spacing: 8px;
                 Text { accessible-role: none; text: part.label; font-size: Look.main; font-weight: 600; color: Look.ink; vertical-alignment: center; }
                 Text { accessible-role: none; text: part.detail; font-size: Look.main; color: part.kind == Kind.began ? Look.ink : Look.faint; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                 Text { accessible-role: none; text: part.outcome; font-size: Look.small; color: part.waiting ? Look.accent : Look.faint; vertical-alignment: center; }
                 VerticalLayout { alignment: center; Icon { size: 14px; draws: part.open ? Drawn.down : Drawn.right; } }
             }
-            area := TouchArea { mouse-cursor: pointer; clicked => { root.open-tool(part.item); } }
+            area := TouchArea { x: -10px; width: parent.width + 20px; mouse-cursor: pointer; clicked => { root.open-tool(part.item); } }
         }
     }
 }

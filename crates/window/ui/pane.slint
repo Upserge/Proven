@@ -164,9 +164,10 @@ export component ChatPane inherits Rectangle {
             VerticalLayout {
                 x: (parent.width - self.width) / 2;
                 y: 0;
-                width: min(740px, parent.width);
+                width: wide;
                 height: parent.height;
-                padding: 24px;
+                padding-top: 24px;
+                padding-bottom: 24px;
                 spacing: 12px;
                 Text { text: "Do you trust this folder?"; font-size: Look.title; font-weight: 600; color: Look.ink; }
                 Text { text: p.ask-folder; font-family: Look.mono; color: Look.ink; wrap: char-wrap; }
@@ -174,7 +175,7 @@ export component ChatPane inherits Rectangle {
                 Text {
                     text: p.findings-count == 0
                         ? "This folder's own settings do not start anything. Claude will still ask before it uses most tools here."
-                        : "If you trust it, its settings and files will do the following (" + p.findings-count + " in all):";
+                        : p.findings-count == 1 ? "If you trust it, its settings and files will do this:" : "If you trust it, its settings and files will do these " + p.findings-count + " things:";
                     color: Look.ink;
                     wrap: word-wrap;
                 }
@@ -299,7 +300,6 @@ export component ChatPane inherits Rectangle {
             alignment: center;
             box-panel := Panel {
                 width: wide;
-                border-radius: 16px;
                 height: max(start ? 96px : 58px, min(220px, box.preferred-height + 28px)) + (p.files.length > 0 ? 38px : 0px);
                 if p.files.length > 0: Flickable {
                     x: 11px;
@@ -380,8 +380,8 @@ export component ChatPane inherits Rectangle {
                         alignment: end;
                         HorizontalLayout {
                             spacing: 6px;
-                            if p.working: IconPress { size: 34px; name: "Stop"; draws: Drawn.stop; filled: true; strong: !something; clicked => { mine(); Act.interrupt(); } }
-                            if !p.working || something: IconPress { size: 34px; name: "Send"; draws: Drawn.up; strong: true; enabled: connected && something; clicked => { say(); } }
+                            if p.working: IconPress { size: 34px; name: "Stop"; draws: Drawn.stop; filled: true; strong: !something && p.cards == 0; clicked => { mine(); Act.interrupt(); } }
+                            if !p.working || something: IconPress { size: 34px; name: "Send"; draws: Drawn.up; strong: something && p.cards == 0; enabled: connected && something; clicked => { say(); } }
                         }
                     }
                 }
@@ -403,7 +403,8 @@ export component ChatPane inherits Rectangle {
                     min-width: p.choosing ? min(self.preferred-width, 110px) : 0px;
                     max-width: self.visible ? min(self.preferred-width, 260px) : 0px;
                     height: 30px;
-                    draws: Drawn.folder;
+                    // The words need the room more.
+                    draws: roomy ? Drawn.folder : "";
                     text: p.folder == "" ? "Choose a folder" : p.folder-name;
                     name: "Folder: " + p.folder;
                     opens: true;
@@ -411,7 +412,7 @@ export component ChatPane inherits Rectangle {
                     clicked => { open-folders(); }
                 }
                 // What Claude may do stays readable in a narrow window.
-                mode-press := LinePress { height: 30px; min-width: self.preferred-width; max-width: self.preferred-width; draws: Drawn.hand; text: p.mode-name; name: "Permission mode: " + p.mode-name; opens: true; enabled: p.may-mode; clicked => { open-modes(); } }
+                mode-press := LinePress { height: 30px; min-width: self.preferred-width; max-width: self.preferred-width; draws: roomy ? Drawn.hand : ""; text: p.mode-name; name: "Permission mode: " + p.mode-name; opens: true; enabled: p.may-mode; clicked => { open-modes(); } }
                 Rectangle { horizontal-stretch: 1; }
                 model-press := LinePress { height: 30px; max-width: self.preferred-width; text: p.model-name; name: "Model: " + p.model-name; opens: true; enabled: p.may-model || p.may-effort; clicked => { open-models(); } }
                 usage-press := Rectangle {
@@ -445,12 +446,12 @@ export component ChatPane inherits Rectangle {
             padding: 5px;
             for n[i] in names: Rectangle {
                 height: 30px;
-                border-radius: 6px;
+                border-radius: Look.inner;
                 background: i == name || pick.has-hover ? Look.hover : transparent;
                 accessible-role: button;
                 accessible-label: n;
                 accessible-action-default => { Act.pick-name(i); }
-                pick := TouchArea { clicked => { Act.pick-name(i); } }
+                pick := TouchArea { mouse-cursor: pointer; clicked => { Act.pick-name(i); } }
                 HorizontalLayout {
                     padding-left: 8px;
                     padding-right: 8px;
@@ -475,6 +476,8 @@ export component PaneHead inherits Rectangle {
     in property <bool> renaming;
     property <bool> start: p.choosing && !p.asking;
     property <bool> roomy: root.width >= 520px;
+    // Room for the long words, with a title still beside them.
+    property <bool> ample: root.width >= 640px;
     callback offer(length, length);
     callback open-chat(string);
     callback open-changes();
@@ -525,17 +528,19 @@ export component PaneHead inherits Rectangle {
         if (p.changed || p.earlier) && !p.asking: LinePress {
             height: 30px;
             width: self.preferred-width;
-            draws: Drawn.file;
-            text: p.earlier ? "Changes" : p.changed-lines;
+            // The title needs the room more.
+            draws: !roomy ? "" : Drawn.file;
+            text: p.earlier || ample ? "Changes" : p.changed-lines;
+            hint: p.earlier || !ample ? "" : p.changed-lines;
             name: p.earlier ? "Changes" : "Changes: " + p.changed-lines;
             clicked => { mine(); root.open-changes(); }
         }
         if p.has-notes && !p.asking: LinePress {
             height: 30px;
-            max-width: self.preferred-width;
-            draws: Drawn.note;
+            width: self.preferred-width;
+            draws: !roomy ? "" : Drawn.note;
             alert: p.chat-notes-waiting > 0;
-            text: p.chat-notes-waiting == 0 ? "Notes" : roomy ? "Notes (" + p.chat-notes-waiting + " to approve)" : "Notes (" + p.chat-notes-waiting + ")";
+            text: p.chat-notes-waiting == 0 ? "Notes" : ample ? "Notes (" + p.chat-notes-waiting + " to approve)" : "Notes (" + p.chat-notes-waiting + ")";
             name: p.chat-notes-waiting == 0 ? "Notes" : "Notes (" + p.chat-notes-waiting + " to approve)";
             enabled: connected;
             clicked => { mine(); root.open-notes(); }

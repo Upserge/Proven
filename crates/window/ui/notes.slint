@@ -75,6 +75,7 @@ export component SharedNotes inherits Rectangle {
             Reader {
                 height: min(self.wanted, root.height * 0.5);
                 name: "The note";
+                prose: true;
                 of: removing.id;
                 text: removing.text;
             }
@@ -149,6 +150,7 @@ export component SharedNotes inherits Rectangle {
                     asked := Reader {
                         height: min(self.wanted, root.height * 0.25);
                         name: "The note";
+                        prose: true;
                         of: waiting.id;
                         text: waiting.text;
                     }
@@ -156,6 +158,7 @@ export component SharedNotes inherits Rectangle {
                     if replaces != "": Reader {
                         height: min(self.wanted, root.height * 0.18);
                         name: "The note that it would replace";
+                        prose: true;
                         of: waiting.id;
                         text: replaces;
                     }

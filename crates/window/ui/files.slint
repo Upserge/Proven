@@ -89,7 +89,7 @@ export component Files inherits Rectangle {
             min-height: 0px;
             for f in lines: Rectangle {
                 height: f.place == "" ? 28px : 44px;
-                border-radius: 6px;
+                border-radius: Look.control;
                 background: area.has-hover || more.over || offered == f.path ? Look.hover : transparent;
                 accessible-role: button;
                 accessible-label: (f.folder ? "Folder: " : "") + f.path + (f.unsaved ? ", not saved" : "");
@@ -99,6 +99,7 @@ export component Files inherits Rectangle {
                 accessible-action-default => { press(); }
                 function press() { if (f.folder) { FileAct.toggle(f.path); } else if (!f.link) { FileAct.show(f.path); } }
                 area := TouchArea {
+                    mouse-cursor: f.link ? default : pointer;
                     clicked => { press(); }
                     pointer-event(e) => {
                         if (e.button == PointerEventButton.right && e.kind == PointerEventKind.up) {
@@ -181,7 +182,7 @@ export component Files inherits Rectangle {
             vertical-stretch: 1;
             preferred-height: 0px;
             min-height: 0px;
-            border-radius: 10px;
+            border-radius: Look.frame;
             border-width: 1px;
             border-color: box.has-focus && file.may-edit ? Look.accent : Look.line;
             background: Look.raised;

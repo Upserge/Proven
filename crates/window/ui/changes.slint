@@ -35,48 +35,49 @@ export component Changes inherits Rectangle {
         y: 0;
         width: root.width;
         height: root.height;
-        padding: 12px;
+        padding: 16px;
+        padding-left: 8px;
         padding-top: 0px;
-        spacing: 12px;
+        spacing: 16px;
         VerticalLayout {
             width: min(230px, root.width * 0.35);
             spacing: 6px;
-            Text { text: files.length == 1 ? "1 file" : files.length + " files"; font-size: Look.small; color: Look.faint; }
+            HorizontalLayout { height: 24px; padding-left: 8px; Text { text: files.length == 1 ? "1 file" : files.length + " files"; font-size: Look.small; color: Look.faint; vertical-alignment: center; } }
             ListView {
                 vertical-stretch: 1;
                 for f[i] in files: Rectangle {
                     height: 48px;
                     border-radius: 8px;
-                    background: i == file ? Look.press : area.has-hover ? Look.hover : transparent;
+                    background: i == file || area.has-hover ? Look.hover : transparent;
                     accessible-role: button;
                     accessible-label: f.name + ", " + f.place + ", " + f.added + " " + f.removed;
                     accessible-action-default => { root.show-file(i); }
                     area := TouchArea { mouse-cursor: pointer; clicked => { root.show-file(i); } }
                     VerticalLayout {
                         padding: 6px;
-                        padding-left: 10px;
-                        padding-right: 10px;
+                        padding-left: 8px;
+                        padding-right: 8px;
                         alignment: center;
                         spacing: 2px;
                         HorizontalLayout {
                             spacing: 6px;
                             Text { accessible-role: none; text: f.name; font-size: Look.main; color: Look.ink; overflow: elide; horizontal-stretch: 1; }
-                            Text { accessible-role: none; text: f.added + " " + f.removed; font-size: Look.small; color: Look.faint; vertical-alignment: center; }
+                            for n in [f.added, f.removed]: Text { accessible-role: none; min-width: 28px; text: n; font-size: Look.small; color: Look.faint; vertical-alignment: center; horizontal-alignment: right; }
                         }
                         if f.place != "": Text { accessible-role: none; text: f.place; font-size: Look.small; color: Look.faint; overflow: elide; }
                     }
                 }
             }
             if earlier: Press { text: "Load earlier changes"; clicked => { root.show-earlier(); } }
-            Text { text: "What commands changed is not listed."; font-size: Look.small; color: Look.faint; wrap: word-wrap; }
+            HorizontalLayout { padding-left: 8px; Text { text: "What commands changed is not listed."; font-size: Look.small; color: Look.faint; wrap: word-wrap; } }
         }
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: 6px;
-            Text { text: file < files.length ? files[file].name : ""; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; }
+            Text { text: file < files.length ? files[file].name : ""; height: 24px; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; }
             Rectangle {
                 vertical-stretch: 1;
-                border-radius: 10px;
+                border-radius: Look.frame;
                 border-width: 1px;
                 border-color: Look.line;
                 background: Look.raised;

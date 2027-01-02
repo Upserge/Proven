@@ -20,6 +20,7 @@ const FROM: &str = match option_env!("PROVEN_UPDATES_FROM") {
 /// Was another version installed in this folder since this program started? It can also be an older one.
 pub fn replaced(programs: &Path) -> bool {
     proven_update::installed(programs).is_some_and(|v| v != proven_update::Version::running())
+        || proven_link::uninstalled(std::process::id())
 }
 
 pub fn programs() -> Option<PathBuf> {

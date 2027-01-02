@@ -29,7 +29,9 @@ impl Claude {
         #[cfg(unix)]
         let temp = {
             use std::os::unix::fs::MetadataExt;
-            let base = moved.or_else(|| get("TMPDIR")).unwrap_or_else(|| "/tmp".into());
+            // On a Mac, `claude` does not go by `TMPDIR`.
+            let told = || get("TMPDIR").filter(|_| !cfg!(target_os = "macos"));
+            let base = moved.or_else(told).unwrap_or_else(|| "/tmp".into());
             home.ancestors()
                 .find_map(|p| std::fs::metadata(p).ok())
                 .map(|m| base.join(format!("claude-{}", m.uid())))

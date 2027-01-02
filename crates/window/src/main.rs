@@ -267,7 +267,9 @@ fn run() -> Result<(), String> {
     drop(senders); // Says goodbye. Threads carry on.
     drop(all);
     if AGAIN.get() {
-        let new = update_loop::programs().map(|p| p.join("proven-window.exe")).unwrap_or_default();
+        let new = update_loop::programs()
+            .map(|p| p.join(format!("proven-window{}", std::env::consts::EXE_SUFFIX)))
+            .unwrap_or_default();
         if let Err(e) = std::process::Command::new(new).spawn() {
             let e = format!("The new version could not be opened: {e}");
             // There is no window left to say it in.
@@ -493,21 +495,28 @@ fn set_stage(stage: Stage) {
     windows().iter().for_each(|a| a.refresh());
 }
 
+/// Is a window that the person closed not done with what they sent? Then an open one says so.
+fn still_sending() -> bool {
+    let (closed, open): (Vec<_>, Vec<_>) = windows().into_iter().partition(|a| a.closed.get());
+    let busy = closed.iter().any(|a| a.sender.borrow().is_some() && a.model.borrow_mut().closing());
+    if let Some(a) = open.first().filter(|_| busy) {
+        a.model.borrow_mut().problem =
+            Some("A window that you closed is still sending a message. Try again in a moment.".into());
+        a.refresh();
+    }
+    busy
+}
+
 /// Closes every window, and opens the new version when they are gone.
 fn restart() {
     // A press right after that was meant for something else, or is a second click.
     if ASKED.get().is_some_and(|t| t.elapsed() < SETTLE) {
         return;
     }
-    let (closed, open): (Vec<_>, Vec<_>) = windows().into_iter().partition(|a| a.closed.get());
-    if closed.iter().any(|a| a.sender.borrow().is_some() && a.model.borrow_mut().closing()) {
-        if let Some(a) = open.first() {
-            a.model.borrow_mut().problem =
-                Some("A window that you closed is still sending a message. Try again in a moment.".into());
-            a.refresh();
-        }
+    if still_sending() {
         return;
     }
+    let open: Vec<_> = windows().into_iter().filter(|a| !a.closed.get()).collect();
     for a in &open {
         // The person has to see what it says, and then presses again.
         if !a.may_restart() {

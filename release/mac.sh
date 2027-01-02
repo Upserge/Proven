@@ -78,5 +78,6 @@ if [ "$install" ]; then
   # Not copied over the old one: macOS ends a program whose file changes while it runs.
   rm -rf "$to"
   cp -R "$out/Proven.app" "$to"
-  open "$to"
+  # As the Finder does it: `open` would hand on what this script and the terminal were told.
+  env -i HOME="$HOME" USER="$USER" PATH=/usr/bin:/bin:/usr/sbin:/sbin open "$to"
 fi

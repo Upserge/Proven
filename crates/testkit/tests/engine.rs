@@ -1927,11 +1927,18 @@ fn the_shell_says_what_it_sets_up() {
     };
     // It prints something first, and leaves something running that keeps its output open.
     let found =
-        say("echo Hello; sleep 30 & export TOLD='two\nlines=1' PATH=\"/mine:$PATH\"; shift 3; eval \"$1\"");
+        say("echo Hello; sleep 30 & export TOLD='two\nlines=1' PATH=\"/mine:$PATH\"; shift 2; eval \"$1\"");
     assert_eq!(get(&found, "TOLD").unwrap(), "two\nlines=1");
     assert!(get(&found, "PATH").unwrap().starts_with("/mine:"));
     for own in ["PROVEN_TELLS", "PROVEN_MARK", "PWD"] {
         assert_eq!(get(&found, own), None);
+    }
+    // The real ones that are here. A Mac has all of them but fish.
+    for shell in ["sh", "bash", "zsh", "tcsh", "csh", "fish"].map(|s| Path::new("/bin").join(s)) {
+        if shell.exists() {
+            let found = environment(&shell, Path::new(ENGINE), Duration::from_secs(10));
+            assert!(get(&found, "PATH").is_some(), "{}", shell.display());
+        }
     }
     // One that fails, and one that waits for the person, which is not left behind.
     assert_eq!(say("exit 1"), []);

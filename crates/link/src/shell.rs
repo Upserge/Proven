@@ -3,6 +3,7 @@ use crate::system::spawn_apart;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
@@ -25,8 +26,12 @@ fn ask(shell: &Path, program: &Path, limit: Duration) -> io::Result<Vec<(OsStrin
     // Tells the answer from what the person's own commands print.
     let mark = format!("proven-{}-{}", std::process::id(), now.as_nanos());
     let mut cmd = Command::new(shell);
+    // This name makes it a login shell. Not every shell takes `-l` together with something else.
+    let mut name = OsString::from("-");
+    name.push(shell.file_name().unwrap_or_default());
+    cmd.arg0(name);
     // Every usual shell reads this line in the same way, whatever is in the name of the program.
-    cmd.args(["-l", "-i", "-c", &format!("exec \"${PROGRAM}\" {TELL}")]);
+    cmd.args(["-i", "-c", &format!("exec \"${PROGRAM}\" {TELL}")]);
     cmd.env(PROGRAM, program).env(MARK, &mark);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = spawn_apart(&mut cmd)?;

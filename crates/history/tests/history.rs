@@ -627,6 +627,12 @@ fn finds_where_claude_keeps_its_files() {
         usual(&[(home, &tmp), ("CLAUDE_CONFIG_DIR", &tmp.join("c")), ("CLAUDE_CODE_TMPDIR", &tmp)]).unwrap();
     assert_eq!(c.home, tmp.join("c"));
     assert!(c.temp.unwrap().starts_with(&tmp));
+    if cfg!(unix) {
+        let told = tmp.join("told");
+        let c = usual(&[(home, &tmp), ("TMPDIR", &told)]).unwrap();
+        let base = if cfg!(target_os = "macos") { Path::new("/tmp") } else { &told };
+        assert_eq!(c.temp.unwrap().parent().unwrap(), base);
+    }
 }
 
 #[test]

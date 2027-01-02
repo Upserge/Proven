@@ -13,7 +13,7 @@ mod client;
 #[cfg(unix)]
 pub mod shell;
 pub use client::{connect, join, make_way, open, Lines, OpenError, Receiver, Sender};
-pub use system::{program_folder, Conn, Listener};
+pub use system::{program_folder, uninstalled, Conn, Listener};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

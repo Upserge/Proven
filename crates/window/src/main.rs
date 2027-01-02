@@ -343,6 +343,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     if !cfg!(windows) {
         window.global::<ui::Look>().set_mono("DejaVu Sans Mono".into());
     }
+    window.global::<ui::Look>().on_paint(paint);
     window.set_greeting(greetings::next("").into());
     app.model.borrow_mut().modes = app.prefs.borrow().modes.clone();
     if only.is_none() {
@@ -371,6 +372,53 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     app.model.borrow_mut().uncovered(Instant::now());
     OPEN.with_borrow_mut(|all| all.push((window, app)));
     Ok(())
+}
+
+/// One of the pictures of a painted theme, for the exact size it is shown in.
+#[allow(clippy::too_many_arguments)]
+fn paint(
+    theme: i32,
+    dark: bool,
+    what: i32,
+    phase: f32,
+    width: f32,
+    height: f32,
+    scale: f32,
+    round: f32,
+    below: slint::Color,
+    words: slint::Color,
+    more: slint::Color,
+) -> slint::Image {
+    use proven_window::paint::{for_words, paints, rounded, Motif, Work};
+    let (w, h) = ((width * scale).round().max(0.0) as usize, (height * scale).round().max(0.0) as usize);
+    let Some((technique, all)) = usize::try_from(theme).ok().and_then(|t| paints(t, dark)) else {
+        return Default::default();
+    };
+    if w == 0 || h == 0 {
+        return Default::default();
+    }
+    let of = |c: slint::Color| [c.red(), c.green(), c.blue()].map(f32::from);
+    let motif = match what {
+        0 => Motif::Scene,
+        1 => Motif::Ground,
+        _ => Motif::Moving(phase),
+    };
+    let paints = if what == 1 { for_words(technique, &all, of(below), &[of(words), of(more)]) } else { all };
+    let work = Work { technique, motif, width: w, height: h, scale, paints, paper: of(below), dark };
+    let pixels = work.paint();
+    if round > 0.0 {
+        let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            &rounded(&pixels, w, round * scale),
+            w as u32,
+            h as u32,
+        );
+        return slint::Image::from_rgba8_premultiplied(buffer);
+    }
+    slint::Image::from_rgb8(slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(
+        pixels.as_flattened(),
+        w as u32,
+        h as u32,
+    ))
 }
 
 /// How far an update is now.

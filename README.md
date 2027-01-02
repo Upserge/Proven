@@ -11,7 +11,7 @@ target/release/proven-window
 
 There is also a plain terminal front end: `cargo run -p proven-harness -- path/to/project`
 
-For a first tour, see [docs/try-on-windows.md](docs/try-on-windows.md).
+For a first tour, see [docs/try-on-windows.md](docs/try-on-windows.md). What the painted looks learn from is in [docs/credits.md](docs/credits.md).
 
 ## How a change is kept from breaking things
 

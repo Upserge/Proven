@@ -30,7 +30,7 @@ pub enum Motif {
 }
 
 /// Something to paint. Sizes are in pixels of the screen; `scale` is how many of them make one of the window's.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Work {
     pub technique: Technique,
     pub motif: Motif,

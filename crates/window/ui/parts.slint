@@ -42,6 +42,10 @@ export global Look {
     out property <bool> painted: theme >= 5;
     // What to paint, in logical pixels: 0 a scene, 1 a ground for words, 2 something that moves.
     pure callback paint(theme: int, dark: bool, what: int, phase: float, width: float, height: float, scale: float, round: float, below: color, words: color, more-words: color) -> image;
+    // The same for the two large pictures, a scene and a ground, in pixels of the screen. Right after a change of
+    // size it still gives the last one. "painted-count" goes up when the new one is there.
+    pure callback paint-large(theme: int, dark: bool, what: int, width: int, height: int, scale: float, below: color, words: color, more-words: color, count: int) -> image;
+    in-out property <int> painted-count;
     property <Colours> now: all[theme * 2 + (dark ? 1 : 0)];
     out property <color> page: now.page;
     out property <color> side: now.side;
@@ -84,9 +88,12 @@ export component Painted inherits Image {
 }
 
 // A part of a picture, where it would be if the whole picture were there. Its sides are on whole pixels of the
-// screen, so that nothing is made larger or smaller.
+// screen, so that nothing is made larger or smaller once the picture has the size of its place.
 component Piece inherits Rectangle {
     in property <image> source;
+    // The size of the place of the whole picture, in pixels of the screen.
+    in property <int> full-width;
+    in property <int> full-height;
     in property <length> left;
     in property <length> top;
     in property <length> right;
@@ -96,8 +103,11 @@ component Piece inherits Rectangle {
     property <int> t: round(top / 1phx);
     property <int> w: max(0, round(right / 1phx) - l);
     property <int> h: max(0, round(bottom / 1phx) - t);
+    // How many pixels of the picture make one of the screen.
+    property <float> fit-x: source.width / max(1, full-width);
+    property <float> fit-y: source.height / max(1, full-height);
     // Slint leaves an image out when it has to begin more than 4095 pixels into it, as on a very large screen.
-    property <int> most: 4000;
+    property <int> most: max(1, floor(4000 / max(1, max(fit-x, fit-y))));
     property <int> across: ceil(w / most);
     x: 0;
     y: 0;
@@ -108,16 +118,18 @@ component Piece inherits Rectangle {
         property <int> from-y: floor(n / across) * most;
         x: (l + from-x) * 1phx;
         y: (t + from-y) * 1phx;
-        width: self.source-clip-width * 1phx;
-        height: self.source-clip-height * 1phx;
+        property <int> part-width: min(most, w - from-x);
+        property <int> part-height: min(most, h - from-y);
+        width: part-width * 1phx;
+        height: part-height * 1phx;
         accessible-role: none;
         image-fit: fill;
         image-rendering: pixelated;
         source: root.source;
-        source-clip-x: l + from-x;
-        source-clip-y: t + from-y;
-        source-clip-width: min(most, w - from-x);
-        source-clip-height: min(most, h - from-y);
+        source-clip-x: floor((l + from-x) * fit-x);
+        source-clip-y: floor((t + from-y) * fit-y);
+        source-clip-width: min(self.source.width - self.source-clip-x, ceil(part-width * fit-x));
+        source-clip-height: min(self.source.height - self.source-clip-y, ceil(part-height * fit-y));
     }
 }
 
@@ -125,6 +137,8 @@ component Piece inherits Rectangle {
 // every step of scrolling slower.
 export component Around inherits Rectangle {
     in property <image> picture;
+    property <int> full-width: round(root.width / 1phx);
+    property <int> full-height: round(root.height / 1phx);
     in property <length> from;
     in property <length> to;
     // The sheet. Without one, it has no height.
@@ -138,10 +152,10 @@ export component Around inherits Rectangle {
     property <length> r: sheet-x + sheet-width;
     property <length> t: whole ? root.height : sheet-y + Look.frame;
     property <length> b: sheet-y + sheet-height - Look.frame;
-    Piece { source: picture; left: from; right: to; top: 0px; bottom: t; }
-    if !whole: Piece { source: picture; left: from; right: to; top: b; bottom: root.height; }
-    if !whole: Piece { source: picture; left: from; right: l; top: t; bottom: b; }
-    if !whole: Piece { source: picture; left: r; right: to; top: t; bottom: b; }
+    Piece { full-width: root.full-width; full-height: root.full-height; source: picture; left: from; right: to; top: 0px; bottom: t; }
+    if !whole: Piece { full-width: root.full-width; full-height: root.full-height; source: picture; left: from; right: to; top: b; bottom: root.height; }
+    if !whole: Piece { full-width: root.full-width; full-height: root.full-height; source: picture; left: from; right: l; top: t; bottom: b; }
+    if !whole: Piece { full-width: root.full-width; full-height: root.full-height; source: picture; left: r; right: to; top: t; bottom: b; }
 }
 
 // A sheet of the window's own colour on top of a picture. Only its round ends are drawn: between them the picture

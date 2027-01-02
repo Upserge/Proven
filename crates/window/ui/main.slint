@@ -1,5 +1,5 @@
 import { ListView, ScrollView, AboutSlint } from "std-widgets.slint";
-import { Painted, Around, Sheet, Look, Press, Panel, Field, Icon, IconPress, LinePress, ThemePress, OneOf, Choice, Choices, Switch, Drawn, Bar, Used } from "parts.slint";
+import { Around, Sheet, Look, Press, Panel, Field, Icon, IconPress, LinePress, ThemePress, OneOf, Choice, Choices, Switch, Drawn, Bar, Used } from "parts.slint";
 import { Kind, Row } from "rows.slint";
 import { Pane, Act, ChatPane, PaneHead } from "pane.slint";
 import { Shared, SharedNotes } from "notes.slint";
@@ -435,7 +435,7 @@ export component Main inherits Window {
             changed panes-y-now => { panes-y = panes-y-now; }
             init => { panes-y = panes-y-now; }
             property <length> half: split && !crowded && !covered ? left.width : self.width;
-            property <image> picture: Look.paint(Look.theme, Look.dark, 0, 0, room / 1px, root.height / 1px, 1px / 1phx, 0, Look.page, Look.ink, Look.ink);
+            property <image> picture: Look.paint-large(Look.theme, Look.dark, 0, round(room / 1phx), round(root.height / 1phx), 1px / 1phx, Look.page, Look.ink, Look.ink, Look.painted-count);
             x: side;
             y: 0;
             width: room;
@@ -480,7 +480,14 @@ export component Main inherits Window {
             if !bare: Rectangle {
                 width: 264px;
                 background: Look.side;
-                if Look.painted: Painted { width: 100%; height: 100%; what: 1; below: Look.side; ink: Look.faint; more-ink: Look.accent; }
+                if Look.painted: Image {
+                    width: 100%;
+                    height: 100%;
+                    accessible-role: none;
+                    image-fit: fill;
+                    image-rendering: pixelated;
+                    source: Look.paint-large(Look.theme, Look.dark, 1, round(self.width / 1phx), round(self.height / 1phx), 1px / 1phx, Look.side, Look.faint, Look.accent, Look.painted-count);
+                }
                 VerticalLayout {
                     padding: 8px;
                     spacing: 2px;

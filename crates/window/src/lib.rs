@@ -4,6 +4,7 @@ pub mod browse;
 pub mod changes;
 pub mod files;
 pub mod greetings;
+pub mod held;
 pub mod keys;
 pub mod list;
 pub mod markdown;

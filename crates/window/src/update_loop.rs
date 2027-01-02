@@ -20,10 +20,10 @@ const FROM: &str = match option_env!("PROVEN_UPDATES_FROM") {
 /// The name of this program.
 pub const WINDOW: &str = if cfg!(windows) { "proven-window.exe" } else { "proven-window" };
 
-/// Was another copy installed in this folder since this program started? It can also be an older one.
+/// Is this program no longer the one in this folder? Another version can be there, also an older one, or none.
 pub fn replaced(programs: &Path) -> bool {
     proven_update::installed(programs).is_some_and(|v| v != proven_update::Version::running())
-        || (programs.join(WINDOW).exists() && proven_link::uninstalled(std::process::id()))
+        || proven_link::uninstalled(std::process::id())
 }
 
 pub fn programs() -> Option<PathBuf> {

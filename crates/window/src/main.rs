@@ -597,6 +597,9 @@ fn engine() -> Result<(PathBuf, PathBuf), String> {
 fn connect() -> Result<(Sender, proven_link::Receiver), (String, bool)> {
     let (home, engine) = engine().map_err(|e| (e, false))?;
     if engine.parent().is_some_and(update_loop::replaced) {
+        if !engine.exists() {
+            return Err(("Proven is no longer where it was. Quit, and open it again.".into(), false));
+        }
         // The program there now is for the next window, so this one may not start it or end it. The person
         // can restart at once, also if this window has not looked for updates since.
         let version = engine.parent().and_then(proven_update::installed);

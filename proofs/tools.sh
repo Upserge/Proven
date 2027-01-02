@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Downloads the exact proof tools this project uses into $1 (default: $PROVEN_TOOLS, or
-# ~/.cache/proven-tools). `tools.sh --ready` downloads nothing and only tells whether they are there.
+# ~/.cache/proven-tools).
 # Linux x86-64 only. Needs about 8 GB of disk.
 set -euo pipefail
-ONLY_ASK=
-if [ "${1:-}" = --ready ]; then ONLY_ASK=1; shift; fi
 T=${1:-${PROVEN_TOOLS:-$HOME/.cache/proven-tools}}
 AENEAS=nightly-2026.12.26-b8ec57b
 LEAN=4.38.0-rc2
@@ -13,7 +11,6 @@ SUM_LEAN=b812fbdacc61221f732a61f451e5a67a334e271a634272d4fca2f537a2e4f84a
 SUM_LIB=d960a565caa96bb4d0eb3e77a07206b41a2439d17f180ae841028acd8b00b328
 READY=$T/ready-$AENEAS-$LEAN
 if [ -f "$READY" ]; then echo "Proof tools are ready in $T"; exit 0; fi
-if [ -n "$ONLY_ASK" ]; then echo "These proof tools are not in $T"; exit 1; fi
 mkdir -p "$T"
 command -v zstd >/dev/null || { echo "This needs zstd. On Ubuntu: sudo apt-get install zstd"; exit 1; }
 
@@ -34,10 +31,10 @@ tar xzf "$D/lib" -C "$L/.lake/build"
 tar --zstd -xf "$D/lean" -C "$T/lean" --strip-components=1
 export PATH="$T/lean/bin:$PATH" MATHLIB_CACHE_DIR="$D/mathlib"
 cd "$L"
-# Only the parts of the maths library that Aeneas uses. Without this shortcut, the last line
-# compiles them.
+# Only the parts of the maths library that Aeneas uses. When this fails, stop: the last line would
+# compile them instead, which takes hours.
 mapfile -t PARTS < <(grep -rhoE 'import (all )?Mathlib[.A-Za-z0-9]*' --include='*.lean' --exclude-dir=.lake . | awk '{print $NF}' | sort -u)
-lake exe cache get "${PARTS[@]}" || true
+lake exe cache get "${PARTS[@]}" || { echo "The maths library could not be downloaded from cache.mathlib.org."; exit 1; }
 lake build Aeneas
 touch "$READY"
 echo "Proof tools are ready in $T"

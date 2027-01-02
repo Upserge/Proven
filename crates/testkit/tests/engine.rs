@@ -1,7 +1,7 @@
 //! The background process with real windows and a `claude` that misbehaves on demand.
 use proven_link::{
-    open, Author, Card, Effort, Event, Limit, Message, Mode, NoteStatus, OpenError, Reply, Request, Sender,
-    Span, State, Status, Team,
+    open, Author, Card, Effort, Event, Limit, Message, Mode, NoteStatus, Reply, Request, Sender, Span, State,
+    Status, Team,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -478,7 +478,7 @@ fn it_makes_way_for_a_copy_that_was_put_in_its_place() {
         // The chat goes on until the person says otherwise.
         let refused = open(&p.home, &engine).err().unwrap();
         assert!(
-            matches!(&refused, OpenError::OtherVersion(why) if why == proven_link::RUNNING),
+            matches!(&refused, proven_link::OpenError::OtherVersion(why) if why == proven_link::RUNNING),
             "{refused:?}"
         );
         w.say(t, "still here");

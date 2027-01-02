@@ -17,7 +17,9 @@ shot() { screencapture -x "shots/$1.png" || true; }
 running() { pgrep -f "$app/Contents/MacOS/$1" >/dev/null; }
 gone() { for _ in {1..75}; do running "$1" || return 0; sleep 0.2; done; echo "$1 still runs"; exit 1; }
 start() {
-  open -n "$app" --env "PROVEN_HOME=$here/home" --env "ZDOTDIR=$here/shell" --env SHELL=/bin/zsh
+  # As the Finder does it: `open` hands on what it was told itself, and the Finder was told almost nothing.
+  env -i HOME="$HOME" USER="$USER" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    open -n "$app" --env "PROVEN_HOME=$here/home" --env "ZDOTDIR=$here/shell" --env SHELL=/bin/zsh
 }
 trap 'pkill -f "$app/Contents/MacOS/" || true; rm -rf -- "$here"' EXIT
 

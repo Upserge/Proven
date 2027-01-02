@@ -1,7 +1,8 @@
 //! Drives the Claude CLI. Every "allowed" sent to `claude` needs an `Approval` from the proven core.
 mod change;
 pub mod command;
-pub mod kind;
+pub mod git;
+mod kind;
 pub mod locate;
 pub mod look;
 mod process;

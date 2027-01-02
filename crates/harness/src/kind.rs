@@ -2,6 +2,7 @@
 //! what follows from it. Whatever is not written plainly and known here is `Kind::Other`, which asks the
 //! person, so a mistake in what is left out costs a question and never lets something through.
 use crate::command::{parts, Part, Word};
+use crate::{git, locate};
 use proven_core::tools::Kind;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
@@ -151,6 +152,28 @@ const OPTIONS_POWERSHELL: &[&str] = &[
 ];
 const GIT: &[&str] = &["blame", "diff", "log", "ls-files", "merge-base", "rev-parse", "show", "status"];
 
+/// What the search path of a chat leads to.
+#[derive(Clone)]
+pub struct Programs {
+    /// Folders in the project, all in small letters.
+    inside: Vec<PathBuf>,
+    git: Option<PathBuf>,
+}
+
+impl Programs {
+    pub fn new(path: &std::ffi::OsStr, folder: &Path) -> Self {
+        let inside = locate::inside(path, folder);
+        // One that cannot be told could be any folder.
+        let inside = inside.iter().map(|p| small(&real(p).unwrap_or_else(|| folder.to_path_buf()))).collect();
+        Self { inside, git: locate::git(path, folder) }
+    }
+}
+
+/// Some systems take `A` and `a` for the same name, and a folder that does not exist yet can be written as either.
+fn small(path: &Path) -> PathBuf {
+    path.to_string_lossy().to_lowercase().into()
+}
+
 /// A chat's folder, and where `claude` is now.
 #[derive(Clone)]
 pub struct Places {
@@ -161,7 +184,7 @@ pub struct Places {
     own: Option<PathBuf>,
     /// Folders in the project in which the shell looks for programs. A program made there, such as `git`, would
     /// run in place of the known one.
-    programs: Vec<PathBuf>,
+    programs: Programs,
     /// The name that this session has there.
     session: std::ffi::OsString,
 }
@@ -180,7 +203,7 @@ enum Place {
 
 impl Places {
     /// `transcript` is the file in which `claude` keeps this session.
-    pub fn new(folder: &Path, now: &str, transcript: &str, programs: &[PathBuf]) -> Option<Self> {
+    pub fn new(folder: &Path, now: &str, transcript: &str, programs: &Programs) -> Option<Self> {
         let folder = folder.canonicalize().ok()?;
         let own = || {
             let own = Path::new(transcript).parent()?;
@@ -189,7 +212,7 @@ impl Places {
         };
         let own = plain(transcript).and_then(|_| own());
         let session = Path::new(transcript).file_stem().unwrap_or_default().to_owned();
-        let programs = programs.iter().map(|p| real(p)).collect::<Option<_>>()?;
+        let programs = programs.clone();
         Some(Self { now: folder.join(plain(now)?), folder, own, programs, session })
     }
 
@@ -216,8 +239,9 @@ impl Places {
             names.drain(..3);
         }
         // Putting another folder around one of these changes what is in it too.
+        let real = small(&real);
         let program = |p: &PathBuf| real.starts_with(p) || p.starts_with(&real);
-        if names.iter().any(|n| guarded(n)) || self.programs.iter().any(program) {
+        if names.iter().any(|n| guarded(n)) || self.programs.inside.iter().any(program) {
             Place::Guarded
         } else {
             Place::Project
@@ -240,15 +264,27 @@ impl Places {
         self.can_change(path) && (!at.is_dir() || !holds(&at, links))
     }
 
-    /// Will git find a repository in the project, as others above it can hold files from elsewhere? And is it
+    /// The repository that git will find, if it is in the project, as others above it can hold files from elsewhere? And is it
     /// one that nobody could have made by changing ordinary files? Git also takes a
     /// folder with a `HEAD` and a few more files for one, and runs programs that are named in it.
-    fn in_repository(&self) -> bool {
+    fn repository(&self) -> Option<PathBuf> {
         let has = |folder: &Path, name: &str| folder.join(name).symlink_metadata().is_ok();
-        let Some(now) = real(&self.now) else { return false };
+        let now = real(&self.now)?;
         let mut inside = now.ancestors().take_while(|f| f.starts_with(&self.folder));
         let found = inside.find(|f| has(f, ".git") || has(f, "HEAD"));
-        found.is_some_and(|f| has(f, ".git"))
+        found.filter(|f| has(f, ".git")).map(Path::to_path_buf)
+    }
+
+    /// Does git run anything by itself that is in the project, where Claude may have changed it?
+    fn git_runs_project(&self) -> bool {
+        let (Some(git), Some(top)) = (&self.programs.git, self.repository()) else { return true };
+        let Some(words) = git::runs(git, &top) else { return true };
+        let at = Self { now: top, ..self.clone() };
+        words.iter().any(|w| {
+            let home = || std::env::home_dir().map(|h| h.join(&w[2..]).to_string_lossy().into_owned());
+            let named = if w.starts_with("~/") { home() } else { path_of(w, false) };
+            named.is_none_or(|w| at.place(&w) == Place::Project && at.now.join(&w).exists())
+        })
     }
 }
 
@@ -275,7 +311,12 @@ fn scratch(real: &Path, own: &Path, session: &std::ffi::OsStr) -> Option<Place> 
 fn plain(path: &str) -> Option<PathBuf> {
     let slash = |c: Option<char>| matches!(c, Some('/' | '\\'));
     let mut c = path.chars();
-    if path.is_empty() || path.contains('\0') || (slash(c.next()) && slash(c.next())) || path.starts_with('~')
+    // `claude` drops spaces around some paths.
+    if path.trim() != path
+        || path.is_empty()
+        || path.contains('\0')
+        || (slash(c.next()) && slash(c.next()))
+        || path.starts_with('~')
     {
         return None;
     }
@@ -315,10 +356,17 @@ fn real(path: &Path) -> Option<PathBuf> {
 }
 
 /// `ours` are the tools that this app carries itself.
-pub fn kind(tool: &str, input: &Value, ours: bool, at: &Places) -> Kind {
+pub fn kind(tool: &str, input: &Value, ours: bool, at: Option<&Places>) -> Kind {
     if ours {
         return Kind::Looks;
     }
+    if INTERNAL.contains(&tool) {
+        // A helper can start on another computer, or in a copy of the project that is made for it. What is to
+        // be done at a later time can be kept in the project's settings.
+        let set = |name: &str| input.get(name).is_some_and(|v| !v.is_null() && v != false);
+        return if set("isolation") || set("durable") { Kind::Other } else { Kind::Looks };
+    }
+    let Some(at) = at else { return Kind::Other };
     // `None` when it is there but not text.
     let text = |name: &str| match input.get(name) {
         None | Some(Value::Null) => Some(None),
@@ -348,12 +396,9 @@ pub fn kind(tool: &str, input: &Value, ours: bool, at: &Places) -> Kind {
         },
         "Edit" | "MultiEdit" | "Write" => edits("file_path"),
         "NotebookEdit" => edits("notebook_path"),
-        // This starts it on another computer.
-        "Agent" | "Task" if input.get("isolation").is_some_and(|i| i != "worktree") => Kind::Other,
         "Bash" | "PowerShell" if input.get("dangerouslyDisableSandbox").is_none_or(|v| v == false) => {
             text("command").flatten().map_or(Kind::Other, |c| command(c, tool == "PowerShell", at))
         }
-        _ if INTERNAL.contains(&tool) => Kind::Looks,
         _ => Kind::Other,
     }
 }
@@ -415,6 +460,10 @@ fn path(word: &Word, powershell: bool) -> Option<String> {
     if powershell && text.char_indices().any(|(at, c)| c == ':' && at != 1) {
         return None;
     }
+    path_of(text, powershell)
+}
+
+fn path_of(text: &str, powershell: bool) -> Option<String> {
     // Git Bash writes `C:\a` as `/c/a`.
     if cfg!(windows) && !powershell && text.starts_with('/') {
         let mut c = text[1..].chars();
@@ -423,7 +472,7 @@ fn path(word: &Word, powershell: bool) -> Option<String> {
             .then(|| format!("{drive}:/{}", rest.trim_start_matches('/')));
     }
     // Elsewhere than on Windows, only PowerShell takes this for a slash.
-    Some(if powershell { text.replace('\\', "/") } else { text.clone() })
+    Some(if powershell { text.replace('\\', "/") } else { text.to_owned() })
 }
 
 fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
@@ -677,8 +726,8 @@ fn git(rest: &[Word], at: &Places) -> bool {
     };
     GIT.contains(&action.text.as_str())
         && at.can_read(".")
-        && at.in_repository()
         && rest.iter().all(|w| if w.text.starts_with('-') { known(&w.text) } else { inside(w) })
+        && !at.git_runs_project()
 }
 
 #[cfg(test)]
@@ -714,8 +763,11 @@ mod tests {
             let transcript = root.join("home/.claude/projects/-work/s1.jsonl");
             let work = crate::locate::folder(&root.join("work")).unwrap();
             let transcript = transcript.to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
-            let at = Places::new(&work, work.to_str().unwrap(), &transcript, &[root.join("work/venv/bin")])
-                .unwrap();
+            let mut path = std::env::var_os("PATH").unwrap();
+            path.push(if cfg!(windows) { ";" } else { ":" });
+            path.push(work.join("venv").join("bin"));
+            let programs = Programs::new(&path, &work);
+            let at = Places::new(&work, work.to_str().unwrap(), &transcript, &programs).unwrap();
             Self { root, at }
         }
         /// A path in the test folder, as `claude` would write it.
@@ -724,7 +776,7 @@ mod tests {
             p.to_str().unwrap().trim_start_matches(r"\\?\").to_owned()
         }
         fn is(&self, tool: &str, input: &Value) -> char {
-            match kind(tool, input, false, &self.at) {
+            match kind(tool, input, false, Some(&self.at)) {
                 Kind::Looks => 'l',
                 Kind::Edits => 'e',
                 Kind::Other => 'o',
@@ -761,6 +813,7 @@ mod tests {
             ("Write", "file_path", "work/a.code-workspace", 'o'),
             ("Write", "file_path", "work/.gitignore", 'e'),
             ("Write", "file_path", "work/venv/bin/git", 'o'),
+            ("Write", "file_path", "work/VENV/bin/git", 'o'),
             ("Write", "file_path", "work/venv/a.py", 'e'),
             ("Read", "file_path", "work/venv/bin/git", 'l'),
             ("Write", "file_path", "work/.claude/worktrees/one/a.txt", 'e'),
@@ -790,6 +843,10 @@ mod tests {
             ("Glob", json!({"pattern":"/etc/*"}), 'o'),
             ("Agent", json!({"prompt":"x"}), 'l'),
             ("Agent", json!({"prompt":"x","isolation":"remote"}), 'o'),
+            ("Agent", json!({"prompt":"x","isolation":"worktree"}), 'o'),
+            ("CronCreate", json!({"prompt":"x"}), 'l'),
+            ("CronCreate", json!({"prompt":"x","durable":true}), 'o'),
+            ("Grep", json!({"pattern":"x","path":" /etc"}), 'o'),
             ("TodoWrite", json!({}), 'l'),
             ("Skill", json!({"skill":"a"}), 'o'),
             ("WebFetch", json!({"url":"http://a"}), 'o'),
@@ -806,8 +863,11 @@ mod tests {
             assert_eq!(h.is(tool, &input), want, "{tool} {input}");
         }
         let above = Places { folder: h.root.join("work/src"), now: h.root.join("work/src"), ..h.at.clone() };
-        assert!(matches!(kind("Bash", &json!({"command":"git log -p"}), false, &above), Kind::Other));
-        assert!(matches!(kind("mcp__ours__a", &json!({}), true, &h.at), Kind::Looks));
+        assert!(matches!(kind("Bash", &json!({"command":"git log -p"}), false, Some(&above)), Kind::Other));
+        // A folder that nothing can be told about, such as one on the network.
+        assert!(matches!(kind("TodoWrite", &json!({}), false, None), Kind::Looks));
+        assert!(matches!(kind("Read", &json!({"file_path":"a.txt"}), false, None), Kind::Other));
+        assert!(matches!(kind("mcp__ours__a", &json!({}), true, Some(&h.at)), Kind::Looks));
     }
 
     #[test]
@@ -979,6 +1039,34 @@ mod tests {
             ("Invoke-Expression ls", 'o'),
         ] {
             assert_eq!(h.is("PowerShell", &json!({ "command": command })), want, "{command}");
+        }
+    }
+
+    /// Git can be set up to run something in the project, also when it only looks.
+    #[test]
+    fn git_settings() {
+        let h = Home::new("git");
+        let git = |args: &[&str]| {
+            let run = std::process::Command::new("git").args(args).current_dir(h.root.join("work")).output();
+            assert!(run.unwrap().status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        let inside = h.path("work/src/b.rs").replace('\\', "/");
+        for (key, value, want) in [
+            ("core.fsmonitor", "true", 'l'),
+            ("core.fsmonitor", "src/b.rs", 'o'),
+            ("core.fsmonitor", inside.as_str(), 'o'),
+            ("core.hooksPath", "src", 'o'),
+            ("core.hooksPath", ".husky/_", 'l'),
+            ("diff.external", "sh -c 'src/b.rs; true'", 'o'),
+            ("diff.x.textconv", "sh a.txt", 'o'),
+            ("filter.lfs.process", "git-lfs filter-process", 'l'),
+            ("filter.x.clean", "$HOME/a", 'o'),
+            ("user.name", "src", 'l'),
+        ] {
+            git(&["config", key, value]);
+            assert_eq!(h.is("Bash", &json!({"command":"git status"})), want, "{key} {value}");
+            git(&["config", "--unset", key]);
         }
     }
 

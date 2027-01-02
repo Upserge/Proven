@@ -48,7 +48,7 @@ A window can only report what the person pressed. The background process refuses
 
 These checks stop scripts and accidents, not a determined attack: a program you allow Claude to run has all the rights of your account. On Windows it could ask a system service to start something outside the group that gets cleaned up. On Linux it can leave that group by itself, and ordinary programs can also stay behind there if the background process is killed.
 
-Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. So it is assumed that `claude` tells Proven about each tool and waits for the answer. That is tested with three versions of the real one. Which tools only look around is worked out by tested code, not by the core. Commands that run without being a tool are not seen: hooks, tool servers, and those written inside a skill that you start yourself.
+Not proven: `claude` itself, the Rust compiler, the translator, the operating system, and whether the harness reports events truthfully. So it is assumed that `claude` tells Proven about each tool and waits for the answer. That is tested with three versions of the real one. Which tools only look around is worked out by tested code, not by the core. Commands that run without being a tool are not seen: hooks, tool servers, and those written inside a skill that you start yourself. A hook that you or the project set up can also change what a tool does after Proven has looked at it.
 
 A ring next to the model shows how full the conversation is and how much of your plan is used, as `claude` reports it. The menu of the model also chooses how much Claude thinks before it answers.
 

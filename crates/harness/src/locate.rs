@@ -15,9 +15,18 @@ const NAMES: &[&str] = &["claude"];
 
 /// Look through the search path. Relative entries are skipped: they depend on the current folder.
 pub fn on_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    first(path, NAMES)
+}
+
+/// The `git` that a command in this folder runs, if the folder does not supply it.
+pub fn git(path: &std::ffi::OsStr, folder: &Path) -> Option<PathBuf> {
+    check(&first(path, if cfg!(windows) { &["git.exe"] } else { &["git"] })?, folder).ok()
+}
+
+fn first(path: &std::ffi::OsStr, names: &[&str]) -> Option<PathBuf> {
     std::env::split_paths(path)
         .filter(|d| d.is_absolute())
-        .flat_map(|d| NAMES.iter().map(move |n| d.join(n)))
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
         .find(|p| p.is_file())
 }
 

@@ -1,6 +1,6 @@
 //! One running `claude` program.
 use crate::change::asked;
-use crate::kind::{kind, Places};
+use crate::kind::{kind, Places, Programs};
 use crate::locate;
 use crate::process::Family;
 use crate::protocol::{self, Incoming, Limit};
@@ -278,8 +278,7 @@ struct State {
 struct Shared {
     tools: Option<Arc<Tools>>,
     folder: PathBuf,
-    /// Folders in the project in which `claude` looks for programs.
-    programs: Vec<PathBuf>,
+    programs: Programs,
     state: Mutex<State>,
     family: Mutex<Family>,
     updates: Sender<Update>,
@@ -431,10 +430,8 @@ impl Shared {
             }
             Incoming::ToolUse { request, tool, input, call, now, transcript } => {
                 let ours = self.tools.as_ref().is_some_and(|t| t.has(&tool));
-                let kind = match Places::new(&self.folder, &now, &transcript, &self.programs) {
-                    Some(at) => kind(&tool, &input, ours, &at),
-                    None => tools::Kind::Other,
-                };
+                let at = Places::new(&self.folder, &now, &transcript, &self.programs);
+                let kind = kind(&tool, &input, ours, at.as_ref());
                 let mut s = lock(&self.state);
                 let id = s.use_number(&call, &tool);
                 let modes::Action::Share(permit) = s.decide_mode(modes::Event::StartsChat) else {
@@ -713,7 +710,7 @@ impl Session {
         let shared = Arc::new(Shared {
             tools: o.tools.clone(),
             folder: o.folder.clone(),
-            programs: locate::inside(&o.path, &o.folder),
+            programs: Programs::new(&o.path, &o.folder),
             state: Mutex::new(State {
                 gate: Some(approval::new()),
                 modes: Some(modes),

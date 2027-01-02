@@ -14,7 +14,7 @@ export global Look {
     }
     // Which of the themes is in use.
     in property <int> theme;
-    out property <[string]> names: ["Forest", "Sand", "Slate", "Plum", "High contrast"];
+    out property <[string]> names: ["Forest", "Sand", "Slate", "Plum", "High contrast", "Night print", "Overprint", "Loom", "Afternoon"];
     // For each theme: its light and its dark colours. "faint" and "accent" can be read on all of the
     // backgrounds, and "words" on "accent".
     out property <[Colours]> all: [
@@ -28,7 +28,24 @@ export global Look {
         { page: #262028, side: #1f1a21, raised: #312a34, mine: #161218, code: #1b161d, line: #483e4c, hover: #3b323f, press: #4c4150, ink: #f0e8f1, faint: #b8aabb, accent: #d394dc, words: #1b161d },
         { page: #ffffff, side: #ffffff, raised: #ffffff, mine: #e6e6e6, code: #f2f2f2, line: #5a5a5a, hover: #dadada, press: #c4c4c4, ink: #000000, faint: #333333, accent: #0037b3, words: #ffffff },
         { page: #000000, side: #000000, raised: #0c0c0c, mine: #262626, code: #101010, line: #a6a6a6, hover: #303030, press: #454545, ink: #ffffff, faint: #dcdcdc, accent: #ffd400, words: #000000 },
+        { page: #eaf1fb, side: #c3d8f3, raised: #ffffff, mine: #ffd9c2, code: #d8e6f7, line: #a2b7d3, hover: #b4cded, press: #a7c4e8, ink: #0d2340, faint: #3b4e67, accent: #96220d, words: #ffffff },
+        { page: #0c2340, side: #081a31, raised: #143153, mine: #1f4169, code: #07162a, line: #314155, hover: #18293f, press: #25364b, ink: #eaf2fb, faint: #a1aebd, accent: #ffc857, words: #0a1a2e },
+        { page: #ffffff, side: #ffd3e8, raised: #ffffff, mine: #ffec80, code: #ffebf5, line: #d8b2cf, hover: #ffc5e2, press: #ffbade, ink: #241a5c, faint: #564f81, accent: #005288, words: #ffffff },
+        { page: #06393d, side: #042b2f, raised: #0c4a4e, mine: #105557, code: #032528, line: #2d5053, hover: #143a3d, press: #224649, ink: #e9fbf8, faint: #a9c5c4, accent: #ffabd8, words: #2b0a1f },
+        { page: #fdeae4, side: #f6bdb0, raised: #fff8f5, mine: #fbd27c, code: #fad6cd, line: #d59d94, hover: #f3b1a3, press: #f1a697, ink: #3d0d14, faint: #653b40, accent: #1b3796, words: #ffffff },
+        { page: #3d1017, side: #2d0a10, raised: #511923, mine: #66222b, code: #26080e, line: #533336, hover: #3c1a1f, press: #48272c, ink: #ffece4, faint: #bb9f9c, accent: #f8bd48, words: #2d0a10 },
+        { page: #fff1c7, side: #ffd494, raised: #fffaea, mine: #e6d2f2, code: #ffe4b0, line: #dbb287, hover: #ffc57f, press: #ffbb70, ink: #35184d, faint: #634a69, accent: #64279a, words: #ffffff },
+        { page: #33204f, side: #27173f, raised: #432d64, mine: #573b7c, code: #211436, line: #4e3e5c, hover: #36264a, press: #433354, ink: #fdf0e2, faint: #c4b6b9, accent: #ffb45e, words: #27173f },
     ];
+    // These themes are painted: pictures made for the size that they are shown in. What has words on it stays
+    // flat, or is painted so quietly that they can be read.
+    out property <bool> painted: theme >= 5;
+    // What to paint, in logical pixels: 0 a scene, 1 a ground for words, 2 something that moves.
+    pure callback paint(theme: int, dark: bool, what: int, phase: float, width: float, height: float, scale: float, round: float, below: color, words: color, more-words: color) -> image;
+    // The same for the two large pictures, a scene and a ground, in pixels of the screen. Right after a change of
+    // size it still gives the last one. "painted-count" goes up when the new one is there.
+    pure callback paint-large(theme: int, dark: bool, what: int, width: int, height: int, scale: float, below: color, words: color, more-words: color, count: int) -> image;
+    in-out property <int> painted-count;
     property <Colours> now: all[theme * 2 + (dark ? 1 : 0)];
     out property <color> page: now.page;
     out property <color> side: now.side;
@@ -56,6 +73,109 @@ export global Look {
     out property <length> frame: 12px;
     out property <length> control: 8px;
     out property <length> inner: 7px;
+}
+
+// A picture in the technique of the theme.
+export component Painted inherits Image {
+    in property <int> what;
+    in property <float> phase;
+    in property <length> round;
+    in property <color> below: Look.page;
+    in property <color> ink: Look.ink;
+    in property <color> more-ink: ink;
+    accessible-role: none;
+    image-fit: fill;
+    image-rendering: pixelated;
+    source: Look.paint(Look.theme, Look.dark, what, phase, self.width / 1px, self.height / 1px, 1px / 1phx, round / 1px, below, ink, more-ink);
+}
+
+// A part of a picture, where it would be if the whole picture were there. Its sides are on whole pixels of the
+// screen, so that nothing is made larger or smaller once the picture has the size of its place.
+component Piece inherits Rectangle {
+    in property <image> source;
+    // The size of the place of the whole picture, in pixels of the screen.
+    in property <int> full-width;
+    in property <int> full-height;
+    in property <length> left;
+    in property <length> top;
+    in property <length> right;
+    in property <length> bottom;
+    // In pixels of the screen.
+    property <int> l: round(left / 1phx);
+    property <int> t: round(top / 1phx);
+    property <int> w: max(0, round(right / 1phx) - l);
+    property <int> h: max(0, round(bottom / 1phx) - t);
+    // How many pixels of the picture make one of the screen.
+    property <float> fit-x: source.width / max(1, full-width);
+    property <float> fit-y: source.height / max(1, full-height);
+    // Slint leaves an image out when it has to begin more than 4095 pixels into it, as on a very large screen.
+    property <int> most: max(1, floor(4000 / max(1, max(fit-x, fit-y))));
+    property <int> across: ceil(w / most);
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    for n in across * ceil(h / most): Image {
+        property <int> from-x: mod(n, across) * most;
+        property <int> from-y: floor(n / across) * most;
+        x: (l + from-x) * 1phx;
+        y: (t + from-y) * 1phx;
+        property <int> part-width: min(most, w - from-x);
+        property <int> part-height: min(most, h - from-y);
+        width: part-width * 1phx;
+        height: part-height * 1phx;
+        accessible-role: none;
+        image-fit: fill;
+        image-rendering: pixelated;
+        source: root.source;
+        source-clip-x: floor((l + from-x) * fit-x);
+        source-clip-y: floor((t + from-y) * fit-y);
+        source-clip-width: min(self.source.width - self.source-clip-x, ceil(part-width * fit-x));
+        source-clip-height: min(self.source.height - self.source-clip-y, ceil(part-height * fit-y));
+    }
+}
+
+// The part of a picture between "from" and "to", without what a sheet hides. What nobody sees would only make
+// every step of scrolling slower.
+export component Around inherits Rectangle {
+    in property <image> picture;
+    property <int> full-width: round(root.width / 1phx);
+    property <int> full-height: round(root.height / 1phx);
+    in property <length> from;
+    in property <length> to;
+    // The sheet. Without one, it has no height.
+    in property <length> sheet-x;
+    in property <length> sheet-y;
+    in property <length> sheet-width;
+    in property <length> sheet-height;
+    // Its round corners do not hide what is behind them.
+    property <bool> whole: sheet-height <= 2 * Look.frame;
+    property <length> l: sheet-x;
+    property <length> r: sheet-x + sheet-width;
+    property <length> t: whole ? root.height : sheet-y + Look.frame;
+    property <length> b: sheet-y + sheet-height - Look.frame;
+    Piece { full-width: root.full-width; full-height: root.full-height; source: picture; left: from; right: to; top: 0px; bottom: t; }
+    if !whole: Piece { full-width: root.full-width; full-height: root.full-height; source: picture; left: from; right: to; top: b; bottom: root.height; }
+    if !whole: Piece { full-width: root.full-width; full-height: root.full-height; source: picture; left: from; right: l; top: t; bottom: b; }
+    if !whole: Piece { full-width: root.full-width; full-height: root.full-height; source: picture; left: r; right: to; top: t; bottom: b; }
+}
+
+// A sheet of the window's own colour on top of a picture. Only its round ends are drawn: between them the picture
+// leaves the window open, which has that colour already.
+export component Sheet inherits Rectangle {
+    Rectangle { x: 0; y: 0; width: 100%; height: Look.frame; border-top-left-radius: Look.frame; border-top-right-radius: Look.frame; background: Look.page; }
+    Rectangle { x: 0; y: parent.height - self.height; width: 100%; height: Look.frame; border-bottom-left-radius: Look.frame; border-bottom-right-radius: Look.frame; background: Look.page; }
+}
+
+// Shows that Claude works: colour that goes past.
+export component Passing inherits Rectangle {
+    width: 120px;
+    height: 10px;
+    // By a timer, not with each picture of the screen: thirty a second look as smooth here, and the rest of the
+    // window stands still in between.
+    property <int> step;
+    Timer { interval: 33ms; running: true; triggered => { step = mod(step + 1, 72); } }
+    Painted { width: 100%; height: 100%; what: 2; round: 5px; phase: step / 72; }
 }
 
 // Small line drawings, made for this app.
@@ -117,6 +237,8 @@ export component IconPress inherits Rectangle {
     in property <string> draws;
     in property <bool> strong;
     in property <bool> filled;
+    // As for LinePress.
+    in property <bool> plate;
     in property <bool> enabled: true;
     in property <length> size: 30px;
     out property <bool> over: touch.has-hover;
@@ -129,7 +251,8 @@ export component IconPress inherits Rectangle {
     height: size;
     border-radius: Look.control;
     opacity: enabled ? 1 : 0.4;
-    background: strong ? Look.accent : touch.has-hover && enabled ? Look.press : transparent;
+    background: strong ? Look.accent : touch.has-hover && enabled ? Look.press : plate && Look.painted ? Look.page : transparent;
+    if strong && Look.painted: Painted { width: 100%; height: 100%; what: 1; round: root.border-radius; below: Look.accent; ink: Look.words; }
     Icon { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; draws: root.draws; filled: root.filled; ink: strong ? Look.words : touch.has-hover ? Look.ink : Look.faint; }
     scope := FocusScope {
         enabled: root.enabled;
@@ -152,6 +275,8 @@ export component LinePress inherits Rectangle {
     in property <bool> opens;
     in property <bool> on;
     in property <bool> alert;
+    // It stands on a picture, so it brings something to be read on.
+    in property <bool> plate;
     in property <bool> strong;
     in property <bool> enabled: true;
     callback clicked();
@@ -162,7 +287,7 @@ export component LinePress inherits Rectangle {
     height: 32px;
     border-radius: 8px;
     opacity: enabled ? 1 : 0.6;
-    background: on || (touch.has-hover && enabled) ? Look.hover : transparent;
+    background: on || (touch.has-hover && enabled) ? Look.hover : plate && Look.painted ? Look.page : transparent;
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -323,6 +448,7 @@ export component Press inherits Rectangle {
     border-color: Look.line;
     opacity: enabled ? 1 : 0.45;
     background: strong ? Look.accent : touch.has-hover && enabled ? Look.hover : quiet ? transparent : Look.raised;
+    if strong && Look.painted: Painted { width: 100%; height: 100%; what: 1; round: root.border-radius; below: Look.accent; ink: Look.words; }
     label := Text {
         accessible-role: none; // The button says it.
         text: root.text;
@@ -481,6 +607,7 @@ export component ThemePress inherits Rectangle {
         border-radius: Look.control;
         clip: true;
         background: looks.page;
+        if theme >= 5: Image { width: 100%; height: 100%; source: Look.paint(theme, Look.dark, 0, 0, self.width / 1px, self.height / 1px, 1px / 1phx, 0, looks.page, looks.ink, looks.ink); }
         Rectangle { x: 0; width: 34px; background: looks.side; }
         Rectangle { x: 6px; y: 10px; width: 22px; height: 4px; border-radius: 2px; background: looks.faint; }
         Rectangle { x: 6px; y: 20px; width: 16px; height: 4px; border-radius: 2px; background: looks.faint; }

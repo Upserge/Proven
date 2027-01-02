@@ -11,6 +11,8 @@ export struct Hung {
 export global Art {
     // There is one, and the person wants to see it.
     in property <bool> on;
+    // Something is painted on it, so that it is more than a sketch.
+    in property <bool> begun;
     in property <image> large;
     in property <image> small;
     in property <string> about;

@@ -154,6 +154,7 @@ impl Studio {
         if self.stroke_of.replace(Some((now.seed, now.day.day))) != Some((now.seed, now.day.day)) {
             art.set_stroke(image(&Canvas::stroke(&scene(now), 1480, 36)));
         }
+        art.set_begun(now.day.layers > 0);
         art.set_about(if now.day.layers == 0 {
             "Pictures, nothing painted today".into()
         } else {

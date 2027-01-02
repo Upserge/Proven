@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Look, Press, Panel, Reader, Unread, Field, Icon, IconPress, LinePress, Drawn, Ring, Used } from "parts.slint";
+import { Sheet, Passing, Look, Press, Panel, Reader, Unread, Field, Icon, IconPress, LinePress, Drawn, Ring, Used } from "parts.slint";
 import { Row, RowView } from "rows.slint";
 import { Art, Canvas, Stroke } from "pictures.slint";
 
@@ -114,7 +114,8 @@ export component ChatPane inherits Rectangle {
     property <length> wide: min(740px, root.width - 40px);
     property <bool> roomy: root.width >= 520px;
     // The picture of the day is above the box of a new chat.
-    property <bool> pictured: start && Art.on && root.height >= 420px;
+    // A painted theme has the page to itself until something is painted on the picture of the day.
+    out property <bool> pictured: start && Art.on && (Art.begun || !Look.painted) && root.height >= 420px;
     // Menus open where there is room.
     property <bool> down: start && !pictured;
     // There is something to send.
@@ -161,6 +162,38 @@ export component ChatPane inherits Rectangle {
     // A press beside everything goes to this chat.
     TouchArea { enabled: !active && !covered; clicked => { mine(); to-box(); } }
 
+    // Where the message box is. The layout works that out again with every word that Claude writes, and what hangs
+    // on it would be drawn again each time. So these only change when it really moved.
+    property <length> box-x-now: box-panel.absolute-position.x - root.absolute-position.x;
+    property <length> box-y-now: box-panel.absolute-position.y - root.absolute-position.y;
+    property <length> box-height-now: box-panel.height;
+    property <length> box-width-now: box-panel.width;
+    property <length> box-x;
+    property <length> box-y;
+    property <length> box-height;
+    property <length> box-width;
+    changed box-x-now => { box-x = box-x-now; }
+    changed box-y-now => { box-y = box-y-now; }
+    changed box-height-now => { box-height = box-height-now; }
+    changed box-width-now => { box-width = box-width-now; }
+    init => { box-x = box-x-now; box-y = box-y-now; box-height = box-height-now; box-width = box-width-now; }
+    out property <length> sheet: !Look.painted || covered || start ? 0px : p.asking ? root.height - 10px : box-y - 16px;
+    // What is read lies on a sheet on top of the picture.
+    if sheet > 0px: Sheet {
+        x: 10px;
+        y: 0;
+        width: parent.width - 20px;
+        height: sheet;
+    }
+    // And so do the message box and what is below it.
+    if Look.painted && !covered && !p.asking: Rectangle {
+        x: box-x - 6px;
+        y: box-y - 6px;
+        width: box-width + 12px;
+        height: box-height + 46px;
+        background: Look.page;
+        border-radius: Look.frame + 6px;
+    }
     VerticalLayout {
         x: 0;
         y: 0;
@@ -222,16 +255,30 @@ export component ChatPane inherits Rectangle {
                         padding-top: pictured ? 28px : 0px;
                         padding-bottom: 8px;
                         spacing: 8px;
-                        Text {
-                            text: p.project ? "New project" : greeting;
-                            // The one text that is larger than a title: the person wants the greeting big.
-                            font-size: p.project ? Look.title : 28px;
-                            font-weight: 600;
-                            color: Look.ink;
-                            wrap: word-wrap;
-                            horizontal-alignment: center;
+                        Rectangle {
+                            // On a picture, the words stand on a plain slip.
+                            if Look.painted && !pictured: Rectangle { x: (parent.width - self.width) / 2; width: min(parent.width, greet.preferred-width + 40px); background: Look.page; border-radius: Look.frame; }
+                            VerticalLayout {
+                                padding: Look.painted && !pictured ? 10px : 0px;
+                                greet := Text {
+                                    text: p.project ? "New project" : greeting;
+                                    // The one text that is larger than a title: the person wants the greeting big.
+                                    font-size: p.project ? Look.title : 28px;
+                                    font-weight: 600;
+                                    color: Look.ink;
+                                    wrap: word-wrap;
+                                    horizontal-alignment: center;
+                                }
+                            }
                         }
-                        if p.project: Text { text: p.project-hint; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+                        if p.project: Rectangle {
+                            background: Look.painted && !pictured ? Look.page : transparent;
+                            border-radius: Look.frame;
+                            VerticalLayout {
+                                padding: Look.painted && !pictured ? 10px : 0px;
+                                Text { text: p.project-hint; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+                            }
+                        }
                     }
                 }
             }
@@ -243,7 +290,9 @@ export component ChatPane inherits Rectangle {
             preferred-height: 0px;
             max-height: self.visible ? 100000px : 0px;
             list := ListView {
-                width: 100%;
+                // Its scrollbar stands on the sheet, not on the picture.
+                x: Look.painted ? 10px : 0px;
+                width: parent.width - 2 * self.x;
                 height: 100%;
                 scrolled => { Act.scrolled(which, at-end()); }
                 changed visible-height => { Act.resized(which); }
@@ -274,7 +323,8 @@ export component ChatPane inherits Rectangle {
             spacing: 8px;
             if p.working: VerticalLayout {
                 alignment: center;
-                Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Look.accent; opacity: 0.65 + 0.35 * sin(animation-tick() / 1.4s * 360deg); }
+                if Look.painted: Passing { }
+                if !Look.painted: Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Look.accent; opacity: 0.65 + 0.35 * sin(animation-tick() / 1.4s * 360deg); }
             }
             if p.working: Text { text: "Working"; color: Look.faint; font-size: Look.main; vertical-alignment: center; }
             if Art.on: VerticalLayout {
@@ -318,7 +368,7 @@ export component ChatPane inherits Rectangle {
         HorizontalLayout {
             visible: !p.asking && !covered;
             height: self.visible ? self.preferred-height : 0px;
-            padding-top: 10px;
+            padding-top: Look.painted && !start ? 28px : 10px;
             alignment: center;
             box-panel := Panel {
                 width: wide;
@@ -496,6 +546,8 @@ export component PaneHead inherits Rectangle {
     in property <bool> connected;
     in property <bool> solo;
     in property <bool> renaming;
+    // The small picture of the day is beside the chats, and opens all of them.
+    in property <bool> small-picture;
     property <bool> start: p.choosing && !p.asking;
     property <bool> roomy: root.width >= 520px;
     // Room for the long words, with a title still beside them.
@@ -526,6 +578,7 @@ export component PaneHead inherits Rectangle {
             escaped => { root.renamed(); }
         }
         if !(renaming && p.saved): title := LinePress {
+            plate: true;
             max-width: self.preferred-width;
             visible: !start;
             height: 30px;
@@ -538,6 +591,7 @@ export component PaneHead inherits Rectangle {
             clicked => { mine(); root.offer(self.absolute-position.x, self.absolute-position.y + 34px); }
         }
         if p.main-chat != "" && !solo && roomy && !p.asking: LinePress {
+            plate: true;
             height: 30px;
             max-width: min(self.preferred-width, 240px);
             draws: Drawn.project;
@@ -546,8 +600,24 @@ export component PaneHead inherits Rectangle {
             clicked => { mine(); root.open-chat(p.main-chat); }
         }
         Rectangle { horizontal-stretch: 1; min-width: 0px; }
-        Text { text: ((!p.choosing && !p.asking) && p.working && connected) ? "" : p.status; color: Look.faint; font-size: Look.small; vertical-alignment: center; }
+        Rectangle {
+            background: Look.painted && says.text != "" ? Look.page : transparent;
+            border-radius: Look.control;
+            HorizontalLayout {
+                padding-left: Look.painted && says.text != "" ? 8px : 0px;
+                padding-right: self.padding-left;
+                says := Text { text: ((!p.choosing && !p.asking) && p.working && connected) ? "" : p.status; color: Look.faint; font-size: Look.small; vertical-alignment: center; }
+            }
+        }
+        if start && Art.on && Look.painted && !Art.begun && !small-picture: LinePress {
+            plate: true;
+            height: 30px;
+            width: self.preferred-width;
+            text: "Pictures";
+            clicked => { mine(); Art.open(); }
+        }
         if (p.changed || p.earlier) && !p.asking: LinePress {
+            plate: true;
             height: 30px;
             width: self.preferred-width;
             // The title needs the room more.
@@ -558,6 +628,7 @@ export component PaneHead inherits Rectangle {
             clicked => { mine(); root.open-changes(); }
         }
         if p.has-notes && !p.asking: LinePress {
+            plate: true;
             height: 30px;
             width: self.preferred-width;
             draws: !roomy ? "" : Drawn.note;
@@ -567,6 +638,6 @@ export component PaneHead inherits Rectangle {
             enabled: connected;
             clicked => { mine(); root.open-notes(); }
         }
-        if split: IconPress { name: "Close " + p.heading; draws: Drawn.close; clicked => { mine(); root.close(); } }
+        if split: IconPress { plate: true; name: "Close " + p.heading; draws: Drawn.close; clicked => { mine(); root.close(); } }
     }
 }

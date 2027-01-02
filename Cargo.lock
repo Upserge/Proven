@@ -3492,6 +3492,7 @@ name = "proven-window"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "objc2 0.6.5",
  "png",
  "proven-browser",
  "proven-history",

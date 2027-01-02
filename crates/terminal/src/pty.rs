@@ -38,12 +38,12 @@ mod unix {
     }
 
     pub fn open(folder: &Path, (rows, cols): (u16, u16)) -> io::Result<Pty> {
-        let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+        let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
         let (mut ours, mut theirs) = (-1, -1);
         let (none, no) = (std::ptr::null_mut(), std::ptr::null_mut());
         // SAFETY: plain calls. All pointers are to locals or null, and both new files are owned from here on.
         let (ours, theirs) = unsafe {
-            check(libc::openpty(&mut ours, &mut theirs, none, no, &size))?;
+            check(libc::openpty(&mut ours, &mut theirs, none, no, &mut size))?;
             (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs))
         };
         for f in [&ours, &theirs] {
@@ -52,6 +52,15 @@ mod unix {
         }
         let shell = std::env::var_os("SHELL").filter(|s| Path::new(s).is_absolute());
         let mut c = Command::new(shell.map_or_else(|| "/bin/sh".into(), PathBuf::from));
+        #[cfg(target_os = "macos")]
+        {
+            // As every terminal on a Mac does: what sets up the search path is only read by a login shell.
+            c.arg("-l");
+            // Apps are not told what kind of text the person uses, and without it programs write only ASCII.
+            if ["LC_ALL", "LC_CTYPE", "LANG"].iter().all(|k| std::env::var_os(k).is_none()) {
+                c.env("LC_CTYPE", "UTF-8");
+            }
+        }
         c.current_dir(folder).env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
         c.stdin(theirs.try_clone()?).stdout(theirs.try_clone()?).stderr(theirs);
         // SAFETY: only calls that are allowed between fork and exec. The terminal is already its input.

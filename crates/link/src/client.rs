@@ -1,5 +1,6 @@
 //! The window's end.
 use crate::{system, Ask, Conn, Hello, Message, Request, RUNNING, UNHEARD, VERSION};
+use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -104,8 +105,9 @@ impl Receiver {
 
 /// Connects to the background process, starting it from `program` if it is not running.
 pub fn open(home: &Path, program: &Path) -> Result<(Sender, Receiver), OpenError> {
-    let until = Instant::now() + Duration::from_secs(15);
+    let mut until = Instant::now() + Duration::from_secs(15);
     let mut started: Option<Instant> = None;
+    let mut extra = None;
     loop {
         let e = match connect(home) {
             Ok((_, receiver, _)) if !beside(program, receiver.process) => {
@@ -130,7 +132,12 @@ pub fn open(home: &Path, program: &Path) -> Result<(Sender, Receiver), OpenError
         }
         // A second start is harmless: only one background process can hold the folder.
         if started.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
-            launch(home, program)?;
+            let extra = extra.get_or_insert_with(|| {
+                let found = from_shell(program);
+                until = Instant::now() + Duration::from_secs(15);
+                found
+            });
+            launch(home, program, extra)?;
             started = Some(Instant::now());
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -215,13 +222,26 @@ pub fn connect(home: &Path) -> io::Result<(Sender, Receiver, u32)> {
     Ok((Sender(Arc::new(out)), receiver, version))
 }
 
+/// What the background process, and so `claude`, has to be told beyond what this program was told. A Mac
+/// does not tell an app what the person's shell sets up, such as where `claude` is.
+fn from_shell(program: &Path) -> Vec<(OsString, OsString)> {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("SHLVL").is_none() {
+        let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
+        return crate::shell::environment(Path::new(&shell), program, Duration::from_secs(10));
+    }
+    let _ = program;
+    Vec::new()
+}
+
 /// Starts the background process so that it outlives this one.
-fn launch(home: &Path, program: &Path) -> io::Result<()> {
+fn launch(home: &Path, program: &Path, extra: &[(OsString, OsString)]) -> io::Result<()> {
     let mut cmd = Command::new(program);
     // Not the current folder: a running program keeps its folder from being moved or deleted.
     if let Some(folder) = program.parent().filter(|p| p.is_absolute()) {
         cmd.current_dir(folder);
     }
+    cmd.envs(extra.iter().map(|(k, v)| (k, v)));
     cmd.env("PROVEN_HOME", home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = system::spawn_apart(&mut cmd)?;
     // On Unix an ended child stays listed until someone collects it.

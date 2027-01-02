@@ -1,5 +1,7 @@
 //! The window. It shows the model and passes on presses, and nothing else.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(target_os = "macos")]
+mod mac;
 mod notify;
 mod update_loop;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -246,13 +248,13 @@ fn run() -> Result<(), String> {
         });
     };
     let ask = update_loop::begin(tell);
+    #[cfg(target_os = "macos")]
+    mac::prepare()?;
     UPDATE.with_borrow_mut(|u| u.1 = ask);
     open_window(Model::default(), None)?;
     // It ends when the last window is closed.
     let done = slint::run_event_loop().map_err(|e| e.to_string());
-    let all = OPEN.take();
-    all.iter().for_each(|(_, app)| app.finish());
-    let senders: Vec<_> = all.iter().filter_map(|(_, app)| app.sender.take()).collect();
+    let (all, senders) = finish_all();
     if let Some(s) = senders.first().filter(|_| AGAIN.get()) {
         // Refused while chats run. Then the new window goes on with this one, if it can.
         let _ = s.send(Request::Quit {});
@@ -271,6 +273,17 @@ fn run() -> Result<(), String> {
     }
     done
 }
+
+/// The windows are gone, or about to be. What is left of them, and their connections.
+fn finish_all() -> (Vec<(Main, Rc<App>)>, Vec<Sender>) {
+    let all = OPEN.take();
+    all.iter().for_each(|(_, app)| app.finish());
+    let senders = all.iter().filter_map(|(_, app)| app.sender.take()).collect();
+    (all, senders)
+}
+
+/// Has the person's own file dialogs, and a program that shows where a file is.
+const DIALOGS: bool = cfg!(any(windows, target_os = "macos"));
 
 thread_local! {
     /// The open windows, for the thread that draws.
@@ -341,7 +354,8 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     window.set_term_rows(ModelRc::from(app.terminals.borrow().drawn.clone()));
     window.set_second_rows(ModelRc::from(app.places[1].rows.clone()));
     if !cfg!(windows) {
-        window.global::<ui::Look>().set_mono("DejaVu Sans Mono".into());
+        let mono = if cfg!(target_os = "macos") { "Menlo" } else { "DejaVu Sans Mono" };
+        window.global::<ui::Look>().set_mono(mono.into());
     }
     window.set_greeting(greetings::next("").into());
     app.model.borrow_mut().modes = app.prefs.borrow().modes.clone();
@@ -560,6 +574,18 @@ fn connect_presses(w: &Main, app: &Rc<App>) {
         }
         CloseRequestResponse::HideWindow
     });
+    let close = w.as_weak();
+    w.on_close_this(move || {
+        // Later, because the window is still handling the key.
+        let close = close.clone();
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(w) = close.upgrade() {
+                w.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
+            }
+        });
+    });
+    let small = w.as_weak();
+    w.on_minimize(move || small.upgrade().iter().for_each(|w| w.window().set_minimized(true)));
     let a = Rc::clone(app);
     w.on_open_window(move |id| {
         if let Ok(id) = id.parse() {
@@ -988,7 +1014,8 @@ fn connect_terminal(w: &Main, app: &Rc<App>) {
     let a = Rc::clone(app);
     act.on_key(move |text, shift, control, alt| {
         let held = keys::Held { shift, control, alt };
-        a.on_terminal(|t| t.write(keys::sends(&text, held, t.with(|s| s.application_cursor()))));
+        let sends = if cfg!(target_os = "macos") { keys::sends_on_mac } else { keys::sends };
+        a.on_terminal(|t| t.write(sends(&text, held, t.with(|s| s.application_cursor()))));
     });
     let a = Rc::clone(app);
     act.on_paste(move || {
@@ -1109,7 +1136,8 @@ impl App {
             c.arg("url.dll,FileProtocolHandler");
             c
         } else {
-            std::process::Command::new("xdg-open")
+            let open = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
+            std::process::Command::new(open)
         };
         if let Err(e) = c.arg(link).spawn() {
             self.model.borrow_mut().problem = Some(format!("The browser could not be opened: {e}"));
@@ -1544,7 +1572,16 @@ impl App {
             self.refresh();
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    fn reveal(self: &Rc<Self>, path: &str) {
+        // The path starts with a slash, so it cannot be taken for an option.
+        let of = self.file_at(path);
+        if let Err(e) = std::process::Command::new("/usr/bin/open").arg("-R").arg(of).spawn() {
+            self.model.borrow_mut().problem = Some(format!("Finder could not be opened: {e}"));
+            self.refresh();
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn reveal(&self, _: &str) {}
 
     /// The panel with the files of the chat that the person used last.
@@ -1656,7 +1693,7 @@ impl App {
         w.set_file(shown);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn browse(self: &Rc<Self>) {
         let app = Rc::clone(self);
         // The person can go to another chat while the dialog is open.
@@ -1668,10 +1705,10 @@ impl App {
             }
         });
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn browse(&self) {}
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn add_files(self: &Rc<Self>) {
         let app = Rc::clone(self);
         let Some((id, from)) = self.model.borrow().chat().map(|c| (c.id, c.folder.clone())) else { return };
@@ -1681,7 +1718,7 @@ impl App {
             }
         });
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn add_files(&self) {}
 
     fn attach(self: &Rc<Self>, files: Vec<PathBuf>) {
@@ -2217,8 +2254,8 @@ impl App {
                 .into(),
         );
         w.set_nothing_found(m.searched && m.found.is_empty());
-        w.set_may_add(cfg!(windows));
-        w.set_may_reveal(cfg!(windows));
+        w.set_may_add(DIALOGS);
+        w.set_may_reveal(DIALOGS);
         let known = m.trusted.iter().take(8).map(|f| Choice {
             id: f.into(),
             text: short_folder(f).into(),
@@ -2227,11 +2264,8 @@ impl App {
             off: false,
             above: SharedString::new(),
         });
-        let browse = cfg!(windows).then(|| Choice {
-            id: "browse".into(),
-            text: "Open folder".into(),
-            ..Choice::default()
-        });
+        let browse =
+            DIALOGS.then(|| Choice { id: "browse".into(), text: "Open folder".into(), ..Choice::default() });
         same_or_set(&w.get_folders(), known.chain(browse).collect(), |v| w.set_folders(v));
         let (model, effort) = (model_of(c), Model::effort_of(c));
         let (may_model, may_effort) = (m.may_choose_model(), m.may_choose_effort());

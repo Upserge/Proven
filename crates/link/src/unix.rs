@@ -57,15 +57,46 @@ fn peer(s: &UnixStream) -> io::Result<(u32, u32)> {
     Ok((u32::try_from(who.pid).map_err(io::Error::other)?, who.uid))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn peer(s: &UnixStream) -> io::Result<(u32, u32)> {
-    let _ = s.as_raw_fd();
-    Err(io::Error::other("this system is not supported yet"))
+    let (mut pid, mut uid, mut gid): (libc::pid_t, _, _) = (0, 0, 0);
+    let mut size = std::mem::size_of_val(&pid) as libc::socklen_t;
+    // SAFETY: the pointers and size describe locals, which outlive the calls.
+    let r = unsafe {
+        let to = std::ptr::from_mut(&mut pid).cast();
+        match libc::getsockopt(s.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, to, &mut size) {
+            0 => libc::getpeereid(s.as_raw_fd(), &mut uid, &mut gid),
+            r => r,
+        }
+    };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((u32::try_from(pid).map_err(io::Error::other)?, uid))
+}
+
+#[cfg(target_os = "linux")]
+fn program(pid: u32) -> io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe"))
+}
+
+#[cfg(target_os = "macos")]
+fn program(pid: u32) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let pid = i32::try_from(pid).map_err(io::Error::other)?;
+    // SAFETY: the pointer and size describe `path`, which outlives the call.
+    let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    match usize::try_from(n) {
+        Ok(n) if n > 0 => path.truncate(n),
+        _ => return Err(io::Error::last_os_error()),
+    }
+    Ok(std::ffi::OsString::from_vec(path).into())
 }
 
 /// The folder of the program that a process runs. An error if the process has ended.
 pub fn program_folder(pid: u32) -> io::Result<PathBuf> {
-    let program = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+    let program = program(pid)?;
     program.parent().map(Path::to_path_buf).ok_or_else(|| io::Error::other("no folder"))
 }
 

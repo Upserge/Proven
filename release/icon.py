@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the app's icon: crates/window/ui/icon.png and icon.ico. Needs Pillow. Run it after a change here."""
+"""Draws the app's icon: crates/window/ui/icon.png, icon.ico and icon.icns. Needs Pillow. Run it after a change here."""
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -33,3 +33,7 @@ for x, y in (check[0], check[-1]):
 
 image.resize((256, 256), Image.LANCZOS).save(OUT / "icon.png", optimize=True)
 image.save(OUT / "icon.ico", sizes=[(s, s) for s in SIZES])
+# Icons on a Mac have empty space around them.
+mac = Image.new("RGBA", (BIG, BIG))
+mac.paste(image.resize((824, 824), Image.LANCZOS), (100, 100))
+mac.save(OUT / "icon.icns")

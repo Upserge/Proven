@@ -38,7 +38,7 @@ export component Main inherits Window {
     min-width: split ? side + 761px : docked ? side + 681px : 640px;
     min-height: 480px;
     background: Look.page;
-    default-font-family: "Segoe UI";
+    default-font-family: Look.mac ? "" : "Segoe UI";
     default-font-size: Look.main;
 
     // The window is for one chat, whose title it has. The list of chats is in the main window.
@@ -48,6 +48,8 @@ export component Main inherits Window {
     in property <bool> orphan;
     callback show-all();
     callback open-window(string);
+    callback close-this();
+    callback minimize();
     // Which key was held when a chat in the list was pressed.
     property <bool> held-control;
     property <bool> held-alt;
@@ -387,6 +389,10 @@ export component Main inherits Window {
         open-menu("chat", x, y, false);
     }
 
+    // The key that says Ctrl or Control. On a Mac, Command and Tab or ` belong to the system.
+    pure function ctrl(e: KeyEvent) -> bool { Look.mac ? e.modifiers.meta : e.modifiers.control }
+    pure function steps(e: KeyEvent) -> bool { ctrl(e) && (e.text == Key.Tab || e.text == Key.Backtab) }
+
     all-keys := FocusScope {
         // A press beside everything leaves the cursor where it is.
         focus-on-click: false;
@@ -394,7 +400,7 @@ export component Main inherits Window {
         width: 100%;
         height: 100%;
         capture-key-pressed(e) => {
-            if (front && !e.modifiers.control && (e.text == Key.Tab || e.text == Key.Backtab)) {
+            if (front && !ctrl(e) && (e.text == Key.Tab || e.text == Key.Backtab)) {
                 // Not to what is behind.
                 if (deleting) { agreeing = !agreeing; } else if (menu == "folder" || menu == "move" || menu == "section") { menu-field = !menu-field; }
                 return accept;
@@ -405,14 +411,18 @@ export component Main inherits Window {
                 if (e.text == Key.Escape) { root.keep(); root.uncovered(); to-box(); return accept; }
                 return reject;
             }
+            if (Look.mac && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && (e.text == "w" || e.text == "m")) {
+                if (!e.repeat) { if (e.text == "w") { root.close-this(); } else { root.minimize(); } }
+                return accept;
+            }
             // Also when it is held: by then the terminal has the keys, and would take it for something typed.
-            if (!front && !covered && e.modifiers.control && !e.modifiers.alt && e.text == "`") { if (!e.repeat) { toggle-dock("terminal"); } return accept; }
+            if (!front && !covered && ctrl(e) && !e.modifiers.alt && e.text == "`") { if (!e.repeat) { toggle-dock("terminal"); } return accept; }
             if (has-web && !front && !covered && e.modifiers.control && e.modifiers.shift && !e.modifiers.alt && (e.text == "b" || e.text == "B")) { if (!e.repeat) { toggle-dock("web"); } return accept; }
-            // Its programs use the other keys.
-            if (in-terminal && !front && !(e.modifiers.control && (e.text == Key.Tab || e.text == Key.Backtab || e.text == ","))) { return reject; }
+            // Its programs use the other keys, but never Command.
+            if (in-terminal && !front && !steps(e) && !(e.modifiers.control && (Look.mac || e.text == ","))) { return reject; }
             if (docked && !front && !e.repeat && e.modifiers.control && !e.modifiers.alt && e.text == "\\") { set-dock(""); return accept; }
             if (split && !front && !covered && !e.repeat && e.modifiers.control && (e.modifiers.alt ? e.text == "w" || e.text == "W" : e.text == "\\")) { leave(); return accept; }
-            if (!e.modifiers.control || e.modifiers.alt || e.repeat) { return reject; }
+            if (!(e.modifiers.control || steps(e)) || e.modifiers.alt || e.repeat) { return reject; }
             // These are about the list of chats, or about all windows.
             if (solo && (e.text == "n" || e.text == "k" || e.text == "/" || e.text == "," || e.text == Key.Tab || e.text == Key.Backtab)) { return accept; }
             if (e.text == "n") { begin(false); return accept; }
@@ -446,7 +456,7 @@ export component Main inherits Window {
                         IconPress { name: "Hide sidebar"; draws: Drawn.side; clicked => { root.set-narrow(true); if (!renaming && !note-writing) { to-box(); } } }
                     }
                     Rectangle { height: 4px; }
-                    LinePress { text: "New chat"; draws: Drawn.plus; hint: "Ctrl+N"; on: now.choosing && !now.project && !covered; clicked => { begin(false); } }
+                    LinePress { text: "New chat"; draws: Drawn.plus; hint: Look.mac ? "⌘N" : "Ctrl+N"; on: now.choosing && !now.project && !covered; clicked => { begin(false); } }
                     LinePress { text: "New project"; draws: Drawn.project; on: now.choosing && now.project && !covered; clicked => { begin(true); } }
                     ListView {
                         vertical-stretch: 1;
@@ -569,7 +579,7 @@ export component Main inherits Window {
                         height: 32px;
                         if !stopped && active: LinePress { width: parent.width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
                     }
-                    LinePress { text: "Search"; draws: Drawn.search; hint: "Ctrl+K"; clicked => { open-search(); } }
+                    LinePress { text: "Search"; draws: Drawn.search; hint: Look.mac ? "⌘K" : "Ctrl+K"; clicked => { open-search(); } }
                     LinePress { text: "Settings"; draws: Drawn.settings; on: setting; clicked => { if (setting) { close-page(); } else { open-page("settings"); } } }
                 }
             }
@@ -737,24 +747,24 @@ export component Main inherits Window {
                                 if page == "shortcuts": VerticalLayout {
                                     max-height: self.preferred-height;
                                     for k in [
-                                        { does: "New chat", keys: "Ctrl+N" },
-                                        { does: "Search chats", keys: "Ctrl+K" },
-                                        { does: "Next or previous chat", keys: "Ctrl+Tab, Ctrl+Shift+Tab" },
-                                        { does: "Open a chat in split view", keys: "Alt+click" },
-                                        { does: "Close the panel, or a chat in split view", keys: "Ctrl+\\" },
-                                        { does: "Open a chat in a new window", keys: "Ctrl+click" },
-                                        { does: "Show or hide the terminal", keys: "Ctrl+`" },
-                                        { does: "Show or hide the browser, on Windows", keys: "Ctrl+Shift+B" },
+                                        { does: "New chat", keys: Look.mac ? "⌘N" : "Ctrl+N" },
+                                        { does: "Search chats", keys: Look.mac ? "⌘K" : "Ctrl+K" },
+                                        { does: "Next or previous chat", keys: Look.mac ? "⌃Tab, ⌃⇧Tab" : "Ctrl+Tab, Ctrl+Shift+Tab" },
+                                        { does: "Open a chat in split view", keys: Look.mac ? "⌥click" : "Alt+click" },
+                                        { does: "Close the panel, or a chat in split view", keys: Look.mac ? "⌘\\" : "Ctrl+\\" },
+                                        { does: "Open a chat in a new window", keys: Look.mac ? "⌘click" : "Ctrl+click" },
+                                        { does: "Show or hide the terminal", keys: Look.mac ? "⌃`" : "Ctrl+`" },
+                                        { does: "Show or hide the browser, on Windows", keys: Look.mac ? "⌘⇧B" : "Ctrl+Shift+B" },
                                         { does: "Send", keys: "Enter" },
                                         { does: "New line", keys: "Shift+Enter" },
                                         { does: "Stop Claude's reply", keys: "Esc" },
-                                        { does: "Choose the model or the effort", keys: "Ctrl+Shift+I, Ctrl+Shift+E" },
+                                        { does: "Choose the model or the effort", keys: Look.mac ? "⇧⌘I, ⇧⌘E" : "Ctrl+Shift+I, Ctrl+Shift+E" },
                                         { does: "Name a file in the folder", keys: "@" },
-                                        { does: "Add a copied picture or file", keys: "Ctrl+V" },
-                                        { does: "Permission mode", keys: "Ctrl+Shift+M" },
-                                        { does: "Show more or less of what Claude does", keys: "Ctrl+O" },
-                                        { does: "Settings", keys: "Ctrl+," },
-                                        { does: "Keyboard shortcuts", keys: "Ctrl+/" },
+                                        { does: "Add a copied picture or file", keys: Look.mac ? "⌘V" : "Ctrl+V" },
+                                        { does: "Permission mode", keys: Look.mac ? "⇧⌘M" : "Ctrl+Shift+M" },
+                                        { does: "Show more or less of what Claude does", keys: Look.mac ? "⌘O" : "Ctrl+O" },
+                                        { does: "Settings", keys: Look.mac ? "⌘," : "Ctrl+," },
+                                        { does: "Keyboard shortcuts", keys: Look.mac ? "⌘/" : "Ctrl+/" },
                                     ]: HorizontalLayout {
                                         height: 32px;
                                         Text { text: k.does; color: Look.ink; vertical-alignment: center; horizontal-stretch: 1; }
@@ -974,7 +984,7 @@ export component Main inherits Window {
                             : menu == "file" ? (may-reveal ? [
                                 { id: "add", text: "Add to message", off: menu-file.folder || menu-file.link || now.asking },
                                 { id: "copy", text: "Copy path" },
-                                { id: "reveal", text: "Show in Explorer" },
+                                { id: "reveal", text: Look.mac ? "Show in Finder" : "Show in Explorer" },
                             ] : [
                                 { id: "add", text: "Add to message", off: menu-file.folder || menu-file.link || now.asking },
                                 { id: "copy", text: "Copy path" },

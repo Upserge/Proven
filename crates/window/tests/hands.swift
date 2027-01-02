@@ -1,0 +1,80 @@
+// Finds what a screen reader finds in Proven on a Mac, and presses keys. Used by use.sh.
+//   find NAME | press NAME | type TEXT | key CODE [command|control|shift|option ...] | all
+// NAME may have * in it. Each waits for up to 30 seconds and fails if it is not there by then.
+import AppKit
+import ApplicationServices
+
+let words = Array(CommandLine.arguments.dropFirst())
+
+func fail(_ why: String) -> Never {
+    FileHandle.standardError.write((why + "\n").data(using: .utf8)!)
+    exit(1)
+}
+
+func app() -> AXUIElement? {
+    NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.upserge.proven").first
+        .map { AXUIElementCreateApplication($0.processIdentifier) }
+}
+
+func get(_ e: AXUIElement, _ what: String) -> AnyObject? {
+    var v: AnyObject?
+    return AXUIElementCopyAttributeValue(e, what as CFString, &v) == .success ? v : nil
+}
+
+func names(_ e: AXUIElement) -> [String] {
+    [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap { get(e, $0) as? String }.filter { !$0.isEmpty }
+}
+
+func everything(_ e: AXUIElement, _ visit: (AXUIElement) -> Bool) -> Bool {
+    if visit(e) { return true }
+    for child in get(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] where everything(child, visit) { return true }
+    return false
+}
+
+func find(_ name: String) -> AXUIElement {
+    let wanted = NSPredicate(format: "SELF LIKE %@", name)
+    let end = Date().addingTimeInterval(30)
+    while Date() < end {
+        var found: AXUIElement?
+        for w in app().flatMap({ get($0, kAXWindowsAttribute) as? [AXUIElement] }) ?? [] {
+            if everything(w, { e in
+                if names(e).contains(where: { wanted.evaluate(with: $0) }) { found = e }
+                return found != nil
+            }) { return found! }
+        }
+        usleep(200_000)
+    }
+    fail("'\(name)' is not there")
+}
+
+func post(_ code: CGKeyCode, _ flags: CGEventFlags, _ text: String? = nil) {
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+        e.flags = flags
+        if let text { e.keyboardSetUnicodeString(stringLength: text.utf16.count, unicodeString: Array(text.utf16)) }
+        e.post(tap: .cghidEventTap)
+        usleep(15_000)
+    }
+}
+
+if !AXIsProcessTrusted() { fail("This may not look at other apps") }
+switch words.first {
+case "find": print(names(find(words[1])).joined(separator: " | "))
+case "press":
+    let e = find(words[1])
+    // A field is not pressed but typed in.
+    if AXUIElementPerformAction(e, kAXPressAction as CFString) != .success,
+       AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) != .success {
+        fail("'\(words[1])' could not be pressed")
+    }
+case "type": words[1].forEach { post(0, [], String($0)) }
+case "key":
+    let held: [String: CGEventFlags] = ["command": .maskCommand, "control": .maskControl, "shift": .maskShift, "option": .maskAlternate]
+    post(CGKeyCode(words[1])!, words.dropFirst(2).reduce(into: []) { $0.formUnion(held[$1]!) })
+case "all":
+    for w in app().flatMap({ get($0, kAXWindowsAttribute) as? [AXUIElement] }) ?? [] {
+        _ = everything(w) { e in print(get(e, kAXRoleAttribute) as? String ?? "?", names(e)); return false }
+    }
+default: fail("What?")
+}
+usleep(200_000)

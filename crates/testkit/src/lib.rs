@@ -125,3 +125,20 @@ fn reply(o: &mut TcpStream, body: &Value) -> std::io::Result<()> {
 fn first(text: &str) -> Option<Value> {
     serde_json::Deserializer::from_str(text).into_iter().next()?.ok()
 }
+
+/// Does this process run? One that has ended but is still listed does not.
+pub fn alive(pid: u32) -> bool {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+    }
+    let said = |c: &mut std::process::Command| {
+        String::from_utf8_lossy(&c.output().expect("could not look for the process").stdout).into_owned()
+    };
+    if cfg!(windows) {
+        said(std::process::Command::new("tasklist").args(["/NH", "/FI", &format!("PID eq {pid}")]))
+            .contains(&pid.to_string())
+    } else {
+        let state = said(std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]));
+        !state.trim().is_empty() && !state.contains('Z')
+    }
+}

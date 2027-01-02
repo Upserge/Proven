@@ -53,3 +53,19 @@ fn colours_by_number() {
     assert_eq!(colour(255, false), (238, 238, 238));
     assert_ne!(colour(15, false), colour(15, true));
 }
+
+#[test]
+fn option_on_a_mac_writes_and_moves_by_words() {
+    let of = |key: &str, held| String::from_utf8_lossy(&keys::sends_on_mac(key, held, false)).into_owned();
+    let (left, right) = (char::from(Key::LeftArrow).to_string(), char::from(Key::RightArrow).to_string());
+    assert_eq!(of("@", ALT), "@");
+    assert_eq!(of("å", Held { shift: true, ..ALT }), "å");
+    assert_eq!(of(&left, ALT), "\x1bb");
+    assert_eq!(of(&right, ALT), "\x1bf");
+    assert_eq!(of("\u{8}", ALT), "\x1b\x7f", "deletes a word");
+    // Everything else is as elsewhere.
+    assert_eq!(of("c", CONTROL), "\x03");
+    assert_eq!(of(&left, CONTROL), "\x1b[1;5D");
+    assert_eq!(of("\n", NONE), "\r");
+    assert_eq!(of("é", NONE), "é");
+}

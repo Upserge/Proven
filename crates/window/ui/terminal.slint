@@ -114,12 +114,14 @@ export component Term inherits Rectangle {
                         if ((e.text == "c" || e.text == "C") && (marked || e.modifiers.shift)) { if (marked) { copy(); } return accept; }
                         if (e.text == "v" || e.text == "V") { marked = false; TermAct.paste(); return accept; }
                     }
+                    // For the window, not for the programs in here.
+                    if (Look.mac && e.modifiers.control && e.text != Key.Control && e.text != Key.ControlR) { return (e.text == "c" || e.text == "C") ? accept : reject; }
                     // Not when a key such as Ctrl goes down.
-                    if (e.text != Key.Control && e.text != Key.ControlR && e.text != Key.Shift && e.text != Key.ShiftR) { marked = false; }
+                    if (e.text != Key.Control && e.text != Key.ControlR && e.text != Key.Meta && e.text != Key.MetaR && e.text != Key.Shift && e.text != Key.ShiftR) { marked = false; }
                     if (e.modifiers.shift && e.text == Key.PageUp) { TermAct.scroll(fit-rows - 1); return accept; }
                     if (e.modifiers.shift && e.text == Key.PageDown) { TermAct.scroll(1 - fit-rows); return accept; }
                     if (ended && e.text == Key.Return) { TermAct.start(); return accept; }
-                    TermAct.key(e.text, e.modifiers.shift, e.modifiers.control, e.modifiers.alt);
+                    TermAct.key(e.text, e.modifiers.shift, Look.mac ? e.modifiers.meta : e.modifiers.control, e.modifiers.alt);
                     return accept;
                 }
             }

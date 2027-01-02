@@ -9,6 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
+use testkit::alive;
 
 const ENGINE: &str = env!("CARGO_BIN_EXE_test-engine");
 const CLAUDE: &str = env!("CARGO_BIN_EXE_fake-claude");
@@ -217,16 +218,6 @@ impl Window {
             _ => None,
         })
     }
-}
-
-#[cfg(unix)]
-fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
-}
-#[cfg(windows)]
-fn alive(pid: u32) -> bool {
-    let o = Command::new("tasklist").args(["/NH", "/FI", &format!("PID eq {pid}")]).output().unwrap();
-    String::from_utf8_lossy(&o.stdout).contains(&pid.to_string())
 }
 
 fn goes(pid: u32, what: &str) {
@@ -1798,4 +1789,37 @@ fn a_reply_that_waits_keeps_the_background_process_until_its_main_chat_is_delete
     assert_eq!(w.ask(Request::Quit {}), Err(proven_link::UNHEARD.into()));
     w.ask(Request::DeleteChat { chat: 1 }).unwrap();
     w.ask(Request::Quit {}).unwrap();
+}
+
+/// An app that is opened on a Mac does not know where the person's programs are, but their shell does.
+#[cfg(unix)]
+#[test]
+fn the_shell_says_what_it_sets_up() {
+    use proven_link::shell::environment;
+    let p = Place::new();
+    let say = |text: &str| {
+        let shell = p.root.join("it's a shell");
+        // Written by another program, because Linux does not start a file that is open for writing.
+        let write = "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod 755 \"$0\"";
+        assert!(Command::new("sh").arg("-c").arg(write).arg(&shell).arg(text).status().unwrap().success());
+        environment(&shell, Path::new(ENGINE), Duration::from_secs(5))
+    };
+    let get = |all: &[(std::ffi::OsString, std::ffi::OsString)], k: &str| {
+        all.iter().find(|(name, _)| name == k).map(|(_, v)| v.to_str().unwrap().to_owned())
+    };
+    // It prints something first, and leaves something running that keeps its output open.
+    let found =
+        say("echo Hello; sleep 30 & export TOLD='two\nlines=1' PATH=\"/mine:$PATH\"; shift 3; eval \"$1\"");
+    assert_eq!(get(&found, "TOLD").unwrap(), "two\nlines=1");
+    assert!(get(&found, "PATH").unwrap().starts_with("/mine:"));
+    for own in ["PROVEN_TELLS", "PROVEN_MARK", "PWD"] {
+        assert_eq!(get(&found, own), None);
+    }
+    // One that fails, and one that waits for the person, which is not left behind.
+    assert_eq!(say("exit 1"), []);
+    let begun = Instant::now();
+    assert_eq!(say(&format!("echo $$ > '{}'; sleep 60", p.root.join("pid").display())), []);
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    let pid = std::fs::read_to_string(p.root.join("pid")).unwrap().trim().parse().unwrap();
+    goes(pid, "the shell");
 }

@@ -7,7 +7,8 @@ import { Changed, Changes, Line, Sign } from "changes.slint";
 import { Files, FileLine, FileShown, FileAct } from "files.slint";
 import { Term, TermAct, Piece, Pieces } from "terminal.slint";
 import { Web, WebAct } from "web.slint";
-export { WebAct, TermAct, Piece, Pieces, FileLine, FileShown, FileAct, Pane, Act, Look, Kind, Row, Shared, Choice, Used, Changed, Line, Sign }
+import { Art, Canvas, Gallery, Hung } from "pictures.slint";
+export { Art, Hung, WebAct, TermAct, Piece, Pieces, FileLine, FileShown, FileAct, Pane, Act, Look, Kind, Row, Shared, Choice, Used, Changed, Line, Sign }
 
 // A line in the list of chats: a chat, or a heading above some.
 export struct Entry {
@@ -207,12 +208,15 @@ export component Main inherits Window {
 
     // "settings", "shortcuts", "about", or nothing.
     out property <string> page;
-    property <bool> setting: page != "" && page != "changes";
+    property <bool> setting: page != "" && page != "changes" && page != "pictures";
     in property <[Changed]> changed-files;
     in property <int> file-shown;
     in property <[Line]> file-lines;
     callback show-file(int);
     public function open-changes() { open-page("changes"); }
+    public function open-pictures() { open-page("pictures"); }
+    in property <bool> no-picture;
+    callback set-no-picture(bool);
     // The menu that is open, where, and which chat it is for.
     property <string> menu;
     property <length> menu-x;
@@ -569,6 +573,10 @@ export component Main inherits Window {
                         height: 32px;
                         if !stopped && active: LinePress { width: parent.width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
                     }
+                    if Art.on && root.height >= 620px: VerticalLayout {
+                        padding: 8px;
+                        Canvas { which: 1; name: Art.about; opens: true; height: 92px; corner: Look.control; }
+                    }
                     LinePress { text: "Search"; draws: Drawn.search; hint: "Ctrl+K"; clicked => { open-search(); } }
                     LinePress { text: "Settings"; draws: Drawn.settings; on: setting; clicked => { if (setting) { close-page(); } else { open-page("settings"); } } }
                 }
@@ -627,7 +635,7 @@ export component Main inherits Window {
                     if !covered && !docked: IconPress { name: "Files"; draws: Drawn.folder; clicked => { set-dock("files"); } }
                     if !covered && !docked: IconPress { name: "Terminal"; draws: Drawn.terminal; clicked => { set-dock("terminal"); } }
                     if has-web && !covered && !docked: IconPress { name: "Browser"; draws: Drawn.globe; clicked => { set-dock("web"); } }
-                    if covered: HorizontalLayout { padding-left: 8px; Text { text: setting ? "Settings" : page == "changes" ? "Changes" : notes-heading; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; } }
+                    if covered: HorizontalLayout { padding-left: 8px; Text { text: setting ? "Settings" : page == "changes" ? "Changes" : page == "pictures" ? "Pictures" : notes-heading; font-weight: 600; color: Look.ink; vertical-alignment: center; overflow: elide; } }
                     if covered: Rectangle { horizontal-stretch: 1; min-width: 0px; }
                     if page != "" || (noting && !note-writing && note-removing.id == ""): IconPress {
                         name: "Close";
@@ -663,6 +671,7 @@ export component Main inherits Window {
                     earlier: now.earlier;
                     show-earlier => { Act.open-tool(0); to-box(); }
                 }
+                if page == "pictures": Gallery { }
                 if setting: Rectangle {
                     vertical-stretch: 1;
                     min-height: 200px;
@@ -712,6 +721,7 @@ export component Main inherits Window {
                                     }
                                     Rectangle { height: 16px; }
                                     OneOf { text: "Steps"; choices: ["Summary", "Everything", "File changes"]; on: root.view; chosen(n) => { root.set-view(n); } }
+                                    Switch { text: "Picture of the day"; on: !no-picture; clicked => { root.set-no-picture(!no-picture); } }
                                     Switch { text: "Notifications"; on: !quiet; clicked => { root.set-quiet(!quiet); } }
                                     Rectangle { height: 16px; }
                                     if updates: Switch { text: "Update automatically"; on: !manual-updates; clicked => { root.set-manual-updates(!manual-updates); } }

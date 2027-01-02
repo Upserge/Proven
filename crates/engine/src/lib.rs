@@ -3,6 +3,7 @@
 //! Every start and every approval goes through the proven core. This crate reports events to it and
 //! uses up the permits it hands out.
 #![forbid(unsafe_code)]
+mod days;
 mod engine;
 mod files;
 mod keeper;

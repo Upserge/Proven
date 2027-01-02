@@ -8,6 +8,7 @@ members = [
     "crates/history",
     "crates/link",
     "crates/memory",
+    "crates/paint",
     "crates/terminal",
     "crates/testkit",
     "crates/update",

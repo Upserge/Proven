@@ -1,7 +1,8 @@
 //! What the window shows and asks for, without opening one.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use proven_link::{
-    Author, Card, Event, Look, Message, Mode, Note, NoteStatus, Reply, Request, State, Status, Team, Thread,
+    Author, Card, Day, Event, Look, Message, Mode, Note, NoteStatus, Picture, Reply, Request, State, Status,
+    Team, Thread,
 };
 use proven_window::list::{lines, order, Line};
 use proven_window::markdown::{blocks, web, Block};
@@ -1817,6 +1818,7 @@ fn choices_about_the_window_are_kept() {
         show_archived: true,
         view: View::Answers,
         quiet: true,
+        no_picture: true,
         manual_updates: true,
     };
     Prefs::change(&home, |k| *k = p.clone()).unwrap();
@@ -2644,4 +2646,28 @@ fn what_was_written_and_not_sent_is_noticed_before_a_restart() {
     assert!(!m.has_unsent());
     let id = m.selected.unwrap();
     assert!(m.attach(id, vec!["/a/file.txt".into()]) && m.has_unsent());
+}
+
+#[test]
+fn what_claude_finishes_shows_in_the_picture_of_the_day() {
+    let mut t = Test::running();
+    let picture = |layers| Picture { seed: 5, day: Day { day: 9, layers } };
+    let s = State {
+        number: t.event,
+        picture: Some(picture(2)),
+        threads: vec![thread(vec![])],
+        ..State::default()
+    };
+    t.m.receive(Message::State(s), t.now);
+    assert_eq!(t.m.pictures.of(9), Some(picture(2)));
+    assert!(t.m.chats.iter().all(|c| c.finished.is_none()), "nothing was finished just now");
+    t.event(7, Event::Painted { picture: picture(3) });
+    assert_eq!(t.m.pictures.of(9), Some(picture(3)));
+    assert!(t.m.chats.iter().any(|c| c.finished == Some(t.now)));
+    t.m.out.clear();
+    t.m.ask_pictures();
+    let (id, r) = t.asks();
+    assert_eq!(r, Request::Pictures {});
+    t.answer(id, Ok(Reply::Pictures(vec![Day { day: 9, layers: 3 }, Day { day: 4, layers: 1 }])));
+    assert_eq!(t.m.pictures.all(9), [picture(3), Picture { seed: 5, day: Day { day: 4, layers: 1 } }]);
 }

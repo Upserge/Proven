@@ -1,5 +1,8 @@
 //! What git is set up to run by itself, for example when it only shows what changed.
-use crate::{kind::leaves, locate, trust};
+use crate::{
+    kind::{holds_links, leaves},
+    locate, trust,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -150,34 +153,52 @@ pub fn kept(top: &Path) -> Option<(PathBuf, PathBuf)> {
         Some(to) => near(at.join(trust::ordinary(&to)?))?,
         None => at.clone(),
     };
+    // Nothing there is a link, and no files are borrowed from another repository, which can borrow in turn.
+    if holds_links(&at) || holds_links(&shared) || shared.join("objects/info/alternates").exists() {
+        return None;
+    }
+    // Git reads these before anyone can look at what it found, and every file that they name.
     let mut files = vec![at.join("config.worktree"), shared.join("config")];
     let mut seen = 0;
     while let Some(file) = files.pop() {
         let text = optional(&near(file.clone())?)?.unwrap_or_default();
         seen += 1;
-        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
-            let value = value.trim().trim_matches('"').replace('\\', "/");
-            if value.starts_with("//") {
+        for path in included(&text)? {
+            if seen > 100 {
                 return None;
             }
-            // Git reads this file too, before anyone can look at what it found.
-            if key.trim_end().rsplit([' ', '\t', ']']).next().is_some_and(|k| k.eq_ignore_ascii_case("path"))
-            {
-                if value.ends_with('/') || value.contains(['#', ';', '"']) || seen > 100 {
-                    return None;
-                }
-                files.push(match value.strip_prefix("~/") {
-                    Some(rest) => std::env::home_dir()?.join(rest),
-                    None => file.parent()?.join(&value),
-                });
-            }
+            files.push(match path.strip_prefix("~/") {
+                Some(rest) => std::env::home_dir()?.join(rest),
+                None => file.parent()?.join(path),
+            });
         }
     }
-    let others = optional(&near(shared.join("objects/info/alternates"))?)?.unwrap_or_default();
-    if others.lines().any(|l| l.trim_matches([' ', '"']).replace('\\', "/").starts_with("//")) {
-        return None;
-    }
     Some((at, shared))
+}
+
+/// The files that git's settings name as more settings. `None` if they are written in another way than git itself
+/// writes simple ones, because git has many, or if anything in them is on another computer.
+fn included(text: &str) -> Option<Vec<&str>> {
+    let mut found = vec![];
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', ';'])) {
+        if let Some(header) = line.strip_prefix('[') {
+            let name = header.strip_suffix(']')?;
+            if name.contains([']', '\\']) {
+                return None;
+            }
+            continue;
+        }
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let (key, value) = (key.trim(), value.trim());
+        let plain = key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !plain || value.contains(['"', '\\', '#', ';']) || value.starts_with("//") {
+            return None;
+        }
+        if key.eq_ignore_ascii_case("path") {
+            found.push(value);
+        }
+    }
+    Some(found)
 }
 
 /// Could there be a repository in the one that keeps its files here? Git goes into it and follows its settings
@@ -199,6 +220,22 @@ pub fn holds_another(at: &Path) -> bool {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_simple_settings_are_understood() {
+        let simple = "# a\n[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://a/b.git\n[include]\n path = ../a\n";
+        assert_eq!(included(simple), Some(vec!["../a"]));
+        for odd in [
+            "[includeIf \"onbranch:a=b\"] path = //server/a",
+            "[core]\n excludesFile = /\"/server/a\"",
+            "[core]\n excludesFile = //server/a",
+            "[core]\n excludesFile = a\\",
+            "[a] b = c",
+            "[a]b]",
+        ] {
+            assert_eq!(included(odd), None, "{odd}");
+        }
+    }
 
     #[test]
     fn only_plain_names_are_understood() {

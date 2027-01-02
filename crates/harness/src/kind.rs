@@ -65,7 +65,7 @@ fn settings(mut names: Vec<&std::ffi::OsStr>) -> bool {
 }
 
 /// Is there a link in this folder, however deep?
-fn holds_links(folder: &Path) -> bool {
+pub fn holds_links(folder: &Path) -> bool {
     any_in(folder, |_, link| link)
 }
 
@@ -341,11 +341,11 @@ impl Places {
                 return true;
             };
             let Some(env) = all.get("env").and_then(Value::as_object) else { return false };
+            // `real` does not look at other computers.
+            let there = |f: &Path| real(f).is_none_or(|f| f.exists());
             let names_file = |v: &Value| {
-                v.as_str().is_some_and(|v| {
-                    !v.is_empty()
-                        && [&self.folder, &self.now].iter().any(|f| f.join(v).symlink_metadata().is_ok())
-                })
+                let text = v.as_str().filter(|v| !v.is_empty());
+                text.is_some_and(|v| [&self.folder, &self.now].iter().any(|f| there(&f.join(v))))
             };
             env.iter().any(|(name, value)| redirects(name, value.as_str()) || names_file(value))
         })
@@ -365,10 +365,10 @@ impl Places {
     /// Does the project bring along the program that this name leads to, or something that it links to?
     fn supplies(&self, program: &str) -> bool {
         let ends: &[&str] = if cfg!(windows) { &["", ".com", ".exe", ".bat", ".cmd", ".ps1"] } else { &[""] };
+        // Shells differ in what they pass over, so every one of that name counts.
         let mut all =
             self.programs.all.iter().flat_map(|d| ends.iter().map(move |e| d.join(format!("{program}{e}"))));
-        let first = all.find(|p| p.is_file());
-        first.is_some_and(|p| p.canonicalize().map_or(true, |p| p.starts_with(&self.folder)))
+        all.any(|p| p.is_file() && p.canonicalize().map_or(true, |p| p.starts_with(&self.folder)))
     }
 
     /// Does git run anything by itself that is in the project, where Claude may have changed it?
@@ -534,9 +534,17 @@ fn plain(path: &str) -> Option<PathBuf> {
     (known && whole).then(|| path.to_path_buf())
 }
 
-/// Does a link on the way lead to another computer? Found out without following it, because that already sends
+/// Does this path, or a link on the way, lead to another computer? Found out without following it, because that already sends
 /// the person's sign-in there.
 pub fn leaves(path: &Path) -> bool {
+    let away = |path: &Path| {
+        let text = path.to_string_lossy().replace('\\', "/");
+        let text = text.strip_prefix("//?/").unwrap_or(&text);
+        text.starts_with("//") || text.to_uppercase().starts_with("UNC/")
+    };
+    if away(path) {
+        return true;
+    }
     let mut at = PathBuf::new();
     let mut rest: Vec<_> = path.components().rev().map(|c| PathBuf::from(c.as_os_str())).collect();
     let mut links = 0;
@@ -551,10 +559,8 @@ pub fn leaves(path: &Path) -> bool {
             continue;
         }
         let Ok(to) = std::fs::read_link(&at) else { continue };
-        let text = to.to_string_lossy().replace('\\', "/");
-        let text = text.strip_prefix("//?/").unwrap_or(&text);
         links += 1;
-        if links > 40 || text.starts_with("//") || text.to_uppercase().starts_with("UNC/") {
+        if links > 40 || away(&to) {
             return true;
         }
         at.pop();
@@ -589,6 +595,12 @@ pub fn kind(tool: &str, input: &Value, ours: bool, at: Option<&Places>) -> Kind 
         return Kind::Looks;
     }
     if INTERNAL.contains(&tool) {
+        // Other options of a helper can make it one that Proven does not hear of.
+        let usual = ["description", "model", "prompt", "run_in_background", "subagent_type"];
+        let odd = matches!(tool, "Agent" | "Task")
+            && input
+                .as_object()
+                .is_none_or(|i| i.iter().any(|(k, v)| !v.is_null() && !usual.contains(&k.as_str())));
         // A helper can start on another computer, or in a copy of the project that is made for it. What is to
         // be done at a later time can be kept in the project's settings.
         let set = |name: &str| input.get(name).is_some_and(|v| !v.is_null() && v != false);
@@ -598,7 +610,7 @@ pub fn kind(tool: &str, input: &Value, ours: bool, at: Option<&Places>) -> Kind 
             Some(name) => Some(name.as_str().unwrap_or_default()),
         };
         let known = helper.is_none_or(|name| at.is_some_and(|at| at.knows_helper(name)));
-        return if set("isolation") || set("durable") || !known { Kind::Other } else { Kind::Looks };
+        return if odd || set("durable") || !known { Kind::Other } else { Kind::Looks };
     }
     let Some(at) = at else { return Kind::Other };
     // `None` when it is there but not text.
@@ -733,7 +745,8 @@ fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
     }
     let kind = if writes.is_empty() { Kind::Looks } else { Kind::Edits };
     let Some((program, rest)) = part.words.split_first() else { return kind };
-    if at.supplies(&program.text) {
+    // None that is known is written as a path, and only looking for one on the network is too much.
+    if program.text.contains(['/', '\\', ':']) || at.supplies(&program.text) {
         return Kind::Other;
     }
     let small = program.text.to_lowercase();
@@ -881,6 +894,9 @@ fn copies(files: &[&Word], powershell: bool, at: &Places) -> bool {
             let Some(f) = path(f, powershell) else { return false };
             // `cp -r a/. b` puts what is in `a` into `b`, and on a Mac `a/` does too.
             if f == "." || f.ends_with(['/', '\\']) || f.ends_with("/.") || f.ends_with("\\.") {
+                return false;
+            }
+            if !at.can_read(&f) {
                 return false;
             }
             let source = at.now.join(&f);
@@ -1098,6 +1114,7 @@ mod tests {
             ("Agent", json!({"prompt":"x","isolation":"worktree"}), 'o'),
             ("Agent", json!({"prompt":"x","subagent_type":"Explore"}), 'l'),
             ("Agent", json!({"prompt":"x","subagent_type":"build"}), 'o'),
+            ("Agent", json!({"prompt":"x","team_name":"a","mode":"bypassPermissions"}), 'o'),
             ("LSP", json!({"filePath":"a.txt"}), 'o'),
             ("CronCreate", json!({"prompt":"x"}), 'l'),
             ("CronCreate", json!({"prompt":"x","durable":true}), 'o'),
@@ -1283,6 +1300,8 @@ mod tests {
             "echo ../*",
             "echo //server/share/*",
             "which //server/share/x",
+            "//server/share/x",
+            "cp //server/share/a new",
             "git diff *",
             "diff src new",
             "ls -LR",
@@ -1376,6 +1395,7 @@ mod tests {
             (r#"{"env":{"OTHER":"/a/b"}}"#, 'o'),
             (r#"{"env":{"OTHER":"a.txt"}}"#, 'o'),
             (r#"{"env":{"OTHER":"1.5"}}"#, 'l'),
+            (r#"{"env":{"CLAUDE_CODE_X":"//server/share"}}"#, 'o'),
             (r#"{"env":{"RIPGREP_CONFIG_PATH":"rg.conf"}}"#, 'o'),
             (r#"{"env":{"ANTHROPIC_BASE_URL":"http://a/b","CLAUDE_CODE_MAX":"1"}}"#, 'l'),
             ("{", 'o'),

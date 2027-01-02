@@ -1581,7 +1581,9 @@ fn chats_of_all_projects_write_to_each_other() {
     // A title that was written after reading the web does not go round the mark.
     let list = |w: &mut Window, t: u64| call(w, t, "list_chats", serde_json::json!({}));
     assert!(!list(&mut w, far).contains("may be from the web"));
-    w.turn(main, "fetch");
+    // Chats that it started may still report to it, and it answers those as well.
+    w.say(main, "fetch");
+    w.event(main, "fetched", |e| matches!(e, Event::Text { text } if text == "fetched").then_some(()));
     let seen = list(&mut w, far);
     assert_eq!(seen.matches(", (its title may be from the web), started by chat 1").count(), 2, "{seen}");
     assert!(!list(&mut w, main).contains("may be from the web"), "its own");

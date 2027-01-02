@@ -17,7 +17,7 @@ use proven_link::{
     Card, Effort, Event, Found, Limit, Look, Message, Mode, Reading, Reply, Request, Span, State, Status,
     Team, RUNNING, UNHEARD,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -105,11 +105,8 @@ pub struct Thread {
     pub quiet: bool,
     /// Its main chat is not told of the end of the turn that runs now.
     pub hush: Option<Hush>,
-    /// What is still being answered has something from the person in it.
-    asked: bool,
-    /// How many messages that is. Claude answers the ones that were said while it worked in turns of their own,
-    /// or several in one turn, and then this stays above 0 until another chat says something.
-    waiting: u32,
+    /// For each message that may not have been answered yet, whether the person said it.
+    asked: VecDeque<bool>,
     /// Claude did something in the turn that runs now.
     did: bool,
     /// How the last turn ended, in words for its main chat.
@@ -178,14 +175,6 @@ const NOT_OPEN: &str = "That card is no longer open.";
 const NOT_RUNNING: &str = "That thread is no longer running.";
 
 impl Thread {
-    /// Another chat is about to say something. Unless Claude works, all that the person said is answered,
-    /// and what follows is not for the person.
-    pub fn hears_a_chat(&mut self) {
-        if !self.working {
-            (self.asked, self.waiting) = (false, 0);
-        }
-    }
-
     /// Ends it now. This only gives the order, so it is quick enough to do while holding `All`, and
     /// nothing `claude` started can use the moment in between.
     pub fn end(&mut self) {
@@ -1013,8 +1002,7 @@ impl Engine {
             model,
             quiet: false,
             hush: None,
-            asked: false,
-            waiting: 0,
+            asked: VecDeque::new(),
             did: false,
             outcome: "is ready",
             last: String::new(),
@@ -1054,7 +1042,8 @@ impl Engine {
             if let Some(t) = all.threads.get_mut(&thread) {
                 if chosen {
                     t.working = t.session.say_after(Some(&words), WAIT);
-                    (t.unread, t.waiting) = (1, 1);
+                    t.unread = 1;
+                    t.asked.push_back(false);
                     t.hush = Some(Hush::Retold);
                 } else {
                     // Another chat's message follows at once, and what Claude says to that is what counts.
@@ -1097,8 +1086,8 @@ impl Engine {
         if !say(&t.session, (!before.is_empty()).then(|| before.join("\n\n")).as_deref()) {
             return false;
         }
-        t.waiting += 1;
         (t.working, t.used) = (true, true);
+        t.asked.push_back(false);
         // One turn can answer both.
         t.hush = t.hush.filter(|h| *h != Hush::Retold);
         t.unread += 1;
@@ -1117,7 +1106,9 @@ impl Engine {
             return Err(NOT_RUNNING.into());
         }
         let t = all.running(thread)?;
-        t.asked = true;
+        if let Some(a) = t.asked.back_mut() {
+            *a = true;
+        }
         let folder = t.folder.clone();
         all.desk(&folder).decide(project::Event::UserSpoke);
         all.emit(thread, Event::Said { text });
@@ -1337,11 +1328,8 @@ impl Engine {
                 t.unread = t.unread.saturating_sub(1);
                 let reason = text::line(&reason);
                 let hush = t.hush.take();
-                // Words alone are not enough, and what chats tell each other is not either. Otherwise the
-                // picture would reward saying a lot.
-                finished = std::mem::take(&mut t.did) && t.asked && ok && hush.is_none();
-                t.waiting = t.waiting.saturating_sub(1);
-                t.asked &= t.waiting > 0;
+                let did = std::mem::take(&mut t.did) && ok && hush.is_none();
+                finished = answered(&mut t.asked, did);
                 t.outcome = match hush {
                     Some(Hush::Interrupted) => "was stopped by the person",
                     Some(Hush::Retold) => "is ready",
@@ -1389,6 +1377,18 @@ impl Engine {
             all.report(thread, &text, &self.notes);
         }
     }
+}
+
+/// A turn has ended, and Claude did something in it or not. Returns whether that gives the picture a layer.
+///
+/// Words alone are not enough, and what chats tell each other is not either. Otherwise the picture would
+/// reward saying a lot. Nobody tells how many messages a turn answered: what is said while Claude works can
+/// get a turn of its own or not. So what the person asked for counts for the first turn that did something,
+/// and there are never more layers than things that the person said.
+fn answered(asked: &mut VecDeque<bool>, did: bool) -> bool {
+    let person = asked.iter().position(|a| *a).filter(|_| did);
+    asked.drain(..asked.len().min(person.map_or(1, |i| i + 1)));
+    person.is_some()
 }
 
 impl All {
@@ -1593,4 +1593,34 @@ fn session_id(s: &str) -> Option<String> {
     let good = parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12])
         && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_hexdigit()));
     good.then(|| s.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::answered;
+
+    /// How many layers these turns give, after these messages. `P` is one of the person, `c` one of another chat.
+    /// `D` is a turn in which Claude did something, `t` one in which it only talked.
+    fn layers(order: &str) -> usize {
+        let mut asked = std::collections::VecDeque::new();
+        let mut turn = |c| match c {
+            'P' | 'c' => {
+                asked.push_back(c == 'P');
+                false
+            }
+            _ => answered(&mut asked, c == 'D'),
+        };
+        order.chars().filter(|c| turn(*c)).count()
+    }
+
+    #[test]
+    fn a_layer_is_for_something_that_the_person_asked_for() {
+        // One after the other.
+        assert_eq!(["PD", "Pt", "cD", "PDPD", "PtcD", "cDPD"].map(layers), [1, 0, 0, 2, 0, 1]);
+        // Said while Claude worked, and answered in turns of their own.
+        assert_eq!(["PPDD", "PcDD", "cPtD", "cPDD", "PPtD"].map(layers), [2, 1, 1, 1, 1]);
+        // Two that one turn answered, and then another chat or the person.
+        assert_eq!(["cPDcD", "PcDcD", "cPDPD", "PPDPD"].map(layers), [1, 1, 2, 2]);
+        assert_eq!(layers("D"), 0);
+    }
 }

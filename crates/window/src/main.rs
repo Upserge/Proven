@@ -349,6 +349,8 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     if !cfg!(windows) {
         window.global::<ui::Look>().set_mono("DejaVu Sans Mono".into());
     }
+    window.global::<ui::Look>().on_paint(paint);
+    hold(&window);
     window.set_greeting(greetings::next("").into());
     app.model.borrow_mut().modes = app.prefs.borrow().modes.clone();
     if only.is_none() {
@@ -378,6 +380,90 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     app.model.borrow_mut().uncovered(Instant::now());
     OPEN.with_borrow_mut(|all| all.push((window, app)));
     Ok(())
+}
+
+/// What to paint for a place in the window. Nothing when the theme is not painted, or there is no room.
+fn work(
+    (theme, dark, what, phase): (i32, bool, i32, f32),
+    (width, height, scale): (f32, f32, f32),
+    (below, words, more): (slint::Color, slint::Color, slint::Color),
+) -> Option<proven_window::paint::Work> {
+    use proven_window::paint::{for_words, paints, Motif, Work};
+    let (width, height) = (width.round().max(0.0) as usize, height.round().max(0.0) as usize);
+    let (technique, all) = usize::try_from(theme).ok().and_then(|t| paints(t, dark))?;
+    // Slint counts the pixels of a picture in 16 bits.
+    if width == 0 || height == 0 || width.max(height) > i16::MAX as usize {
+        return None;
+    }
+    let of = |c: slint::Color| [c.red(), c.green(), c.blue()].map(f32::from);
+    let motif = match what {
+        0 => Motif::Scene,
+        1 => Motif::Ground,
+        _ => Motif::Moving(phase),
+    };
+    let paints = if what == 1 { for_words(technique, &all, of(below), &[of(words), of(more)]) } else { all };
+    Some(Work { technique, motif, width, height, scale, paints, paper: of(below), dark })
+}
+
+fn buffer(work: &proven_window::paint::Work) -> slint::SharedPixelBuffer<slint::Rgb8Pixel> {
+    slint::SharedPixelBuffer::clone_from_slice(
+        work.paint().as_flattened(),
+        work.width as u32,
+        work.height as u32,
+    )
+}
+
+/// One of the pictures of a painted theme, for the exact size it is shown in.
+#[allow(clippy::too_many_arguments)]
+fn paint(
+    theme: i32,
+    dark: bool,
+    what: i32,
+    phase: f32,
+    width: f32,
+    height: f32,
+    scale: f32,
+    round: f32,
+    below: slint::Color,
+    words: slint::Color,
+    more: slint::Color,
+) -> slint::Image {
+    let size = (width * scale, height * scale, scale);
+    let Some(work) = work((theme, dark, what, phase), size, (below, words, more)) else {
+        return Default::default();
+    };
+    if round > 0.0 {
+        let pixels = proven_window::paint::rounded(&work.paint(), work.width, round * scale);
+        return slint::Image::from_rgba8_premultiplied(slint::SharedPixelBuffer::clone_from_slice(
+            &pixels,
+            work.width as u32,
+            work.height as u32,
+        ));
+    }
+    slint::Image::from_rgb8(buffer(&work))
+}
+
+/// Paints the two large pictures, the scene and the sidebar, without holding up the window.
+fn hold(window: &ui::Main) {
+    use proven_window::held::Held;
+    let held = [0, 1].map(|_| {
+        let window = window.as_weak();
+        Held::new(buffer, move || {
+            let _ = window.upgrade_in_event_loop(|w| {
+                let look = w.global::<ui::Look>();
+                look.set_painted_count(look.get_painted_count().wrapping_add(1));
+            });
+        })
+    });
+    window.global::<ui::Look>().on_paint_large(
+        move |theme, dark, what, width, height, scale, below, words, more, _| {
+            let size = (width as f32, height as f32, scale);
+            match work((theme, dark, what, 0.0), size, (below, words, more)) {
+                Some(work) => slint::Image::from_rgb8(held[usize::from(what == 1)].picture(work)),
+                None => Default::default(),
+            }
+        },
+    );
 }
 
 /// How far an update is now.

@@ -1,5 +1,5 @@
 import { ListView, ScrollView, AboutSlint } from "std-widgets.slint";
-import { Look, Press, Panel, Field, Icon, IconPress, LinePress, ThemePress, OneOf, Choice, Choices, Switch, Drawn, Bar, Used } from "parts.slint";
+import { Around, Sheet, Look, Press, Panel, Field, Icon, IconPress, LinePress, ThemePress, OneOf, Choice, Choices, Switch, Drawn, Bar, Used } from "parts.slint";
 import { Kind, Row } from "rows.slint";
 import { Pane, Act, ChatPane, PaneHead } from "pane.slint";
 import { Shared, SharedNotes } from "notes.slint";
@@ -190,6 +190,7 @@ export component Main inherits Window {
     callback set-view(int);
     in property <bool> narrow;
     property <bool> bare: narrow || solo;
+    property <bool> small-picture: Art.on && !bare && root.height >= 620px;
     in property <int> appearance <=> Look.wanted;
     in property <int> theme <=> Look.theme;
     changed appearance => { Look.dress-scrollbars(); }
@@ -431,6 +432,53 @@ export component Main inherits Window {
             return reject;
         }
 
+        // The picture, in one part for each chat.
+        if Look.painted: Rectangle {
+            // Where the chats begin. As in a chat, this only changes when they really moved.
+            property <length> panes-y-now: left.absolute-position.y - root.absolute-position.y;
+            property <length> panes-y;
+            changed panes-y-now => { panes-y = panes-y-now; }
+            init => { panes-y = panes-y-now; }
+            property <length> half: split && !crowded && !covered ? left.width : self.width;
+            property <image> picture: Look.paint-large(Look.theme, Look.dark, 0, round(room / 1phx), round(root.height / 1phx), 1px / 1phx, Look.page, Look.ink, Look.ink, Look.painted-count);
+            x: side;
+            y: 0;
+            width: room;
+            height: root.height;
+            Around {
+                property <length> sheet: crowded && at == 1 ? right.sheet : left.sheet;
+                // The picture of the day has the page to itself.
+                visible: covered || !(crowded && at == 1 ? right.pictured : left.pictured);
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                picture: parent.picture;
+                to: half;
+                sheet-x: 10px;
+                sheet-y: covered ? 4px : panes-y;
+                sheet-width: half - 20px;
+                sheet-height: covered ? root.height - 14px : self.sheet;
+            }
+            if half < self.width: Around {
+                visible: !right.pictured;
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                picture: parent.picture;
+                from: half;
+                to: self.width;
+                sheet-x: half + 11px;
+                sheet-y: panes-y;
+                sheet-width: right.width - 20px;
+                sheet-height: right.sheet;
+            }
+        }
+        if Look.painted && covered: Sheet { x: side + 10px; y: 4px; width: room - 20px; height: root.height - 14px; }
+        // What the presses above the chats are read on.
+        if Look.painted && !covered && !docked: Rectangle { x: side + room - self.width - 6px; y: 6px; width: has-web ? 110px : 72px; height: 34px; background: Look.page; border-radius: Look.control; }
+        if Look.painted && !covered && narrow && !solo: Rectangle { x: 6px; y: 6px; width: 110px; height: 34px; background: Look.page; border-radius: Look.control; }
         HorizontalLayout {
             // Its own place and size, so that the window does not take its size from what is in it.
             x: 0;
@@ -440,6 +488,14 @@ export component Main inherits Window {
             if !bare: Rectangle {
                 width: 264px;
                 background: Look.side;
+                if Look.painted: Image {
+                    width: 100%;
+                    height: 100%;
+                    accessible-role: none;
+                    image-fit: fill;
+                    image-rendering: pixelated;
+                    source: Look.paint-large(Look.theme, Look.dark, 1, round(self.width / 1phx), round(self.height / 1phx), 1px / 1phx, Look.side, Look.faint, Look.accent, Look.painted-count);
+                }
                 VerticalLayout {
                     padding: 8px;
                     spacing: 2px;
@@ -573,7 +629,7 @@ export component Main inherits Window {
                         height: 32px;
                         if !stopped && active: LinePress { width: parent.width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
                     }
-                    if Art.on && root.height >= 620px: VerticalLayout {
+                    if small-picture: VerticalLayout {
                         padding: 8px;
                         Canvas { which: 1; name: Art.about; opens: true; height: 92px; corner: Look.control; }
                     }
@@ -589,8 +645,9 @@ export component Main inherits Window {
                     if narrow && !solo: IconPress { name: "Show sidebar"; draws: Drawn.side; clicked => { root.set-narrow(false); if (!renaming && !note-writing) { to-box(); } } }
                     if narrow && !solo: IconPress { name: "New chat"; draws: Drawn.plus; clicked => { begin(false); } }
                     if narrow && !solo: IconPress { name: "New project"; draws: Drawn.project; clicked => { begin(true); } }
-                    if ((narrow && !solo) || (solo && orphan)) && active && !stopped: LinePress { height: 30px; max-width: self.preferred-width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
+                    if ((narrow && !solo) || (solo && orphan)) && active && !stopped: LinePress { plate: true; height: 30px; max-width: self.preferred-width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
                     if narrow && !solo && all-notes-waiting > 0 && !noting: LinePress {
+                        plate: true;
                         height: 30px;
                         max-width: self.preferred-width;
                         draws: Drawn.note;
@@ -605,6 +662,7 @@ export component Main inherits Window {
                         p: first;
                         connected: root.connected;
                         solo: root.solo;
+                        small-picture: root.small-picture;
                         renaming: root.renaming && self.active;
                         offer(x, y) => { offer-shown(x, y); }
                         open-chat(id) => { root.open-chat(id); }
@@ -624,6 +682,7 @@ export component Main inherits Window {
                         p: second;
                         connected: root.connected;
                         solo: root.solo;
+                        small-picture: root.small-picture;
                         renaming: root.renaming && self.active;
                         offer(x, y) => { offer-shown(x, y); }
                         open-chat(id) => { root.open-chat(id); }
@@ -709,10 +768,10 @@ export component Main inherits Window {
                                     spacing: 8px;
                                     OneOf { text: "Appearance"; choices: ["System", "Light", "Dark"]; on: appearance; chosen(n) => { root.set-appearance(n); } }
                                     Text { text: "Theme"; color: Look.ink; height: 32px; vertical-alignment: center; }
-                                    HorizontalLayout {
+                                    for row in [[8, 5, 6, 7], [0, 1, 2, 3, 4]]: HorizontalLayout {
                                         alignment: LayoutAlignment.start;
                                         spacing: 10px;
-                                        for n[i] in Look.names: ThemePress {
+                                        for i in row: ThemePress {
                                             width: min(116px, (min(740px, root.width - side - 40px) - 40px) / 5);
                                             theme: i;
                                             on: root.theme == i;
@@ -776,6 +835,8 @@ export component Main inherits Window {
                                     spacing: 16px;
                                     Text { text: "Proven"; font-size: Look.title; font-weight: 600; color: Look.ink; }
                                     Text { text: "An independent window for the Claude command line program. It is not made by Anthropic."; wrap: word-wrap; color: Look.ink; }
+                                    Text { text: "Credits"; font-weight: 600; color: Look.ink; }
+                                    Text { text: "Proven's own code draws the painted themes. Nothing in them is copied. Afternoon learns from Pierre Bonnard, Night print from Kawase Hasui and Japanese woodblock printing, Overprint from risograph printing, and Loom from weaving and Anni Albers."; wrap: word-wrap; color: Look.ink; }
                                     Rectangle {
                                         height: 180px;
                                         border-radius: Look.frame;

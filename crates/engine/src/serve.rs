@@ -276,6 +276,7 @@ fn slow(r: &Request) -> bool {
         | Request::SetMode { .. }
         | Request::KeepMode { .. }
         | Request::SetEffort { .. }
+        | Request::Pictures {}
         | Request::Allow { .. }
         | Request::Deny { .. }
         | Request::Interrupt { .. }

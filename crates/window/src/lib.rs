@@ -9,6 +9,7 @@ pub mod list;
 pub mod markdown;
 pub mod model;
 pub mod notes;
+pub mod pictures;
 pub mod prefs;
 pub mod toast;
 pub mod updates;

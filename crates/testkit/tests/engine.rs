@@ -1799,3 +1799,56 @@ fn a_reply_that_waits_keeps_the_background_process_until_its_main_chat_is_delete
     w.ask(Request::DeleteChat { chat: 1 }).unwrap();
     w.ask(Request::Quit {}).unwrap();
 }
+
+#[test]
+fn what_claude_finishes_for_the_person_adds_to_the_picture_of_the_day() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let first = w.state().picture.unwrap();
+    assert_eq!(first.day.layers, 0);
+    let t = w.start(&p);
+    let painted = |m: &Message| match m {
+        Message::Event { event: Event::Painted { picture }, .. } => Some(*picture),
+        _ => None,
+    };
+    // Only words, and a step that failed.
+    w.turn(t, "hello");
+    w.turn(t, "tool");
+    w.turn(t, "edit a.rs");
+    let one = w.find("picture", painted);
+    assert_eq!((one.day.layers, one.seed), (1, first.seed), "the turns before did not count");
+    for _ in 0..proven_link::LAYERS {
+        w.turn(t, "edit a.rs");
+    }
+    let n = (0..proven_link::LAYERS).map(|_| w.find("picture", painted).day.layers).max();
+    assert_eq!(n, Some(proven_link::LAYERS), "it is full");
+    let days = match w.ask(Request::Pictures {}) {
+        Ok(Reply::Pictures(d)) => d,
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(days.iter().map(|d| u32::from(d.layers)).max(), Some(u32::from(proven_link::LAYERS)));
+    // The record is about what was done, and the picture is not part of that.
+    assert!(!format!("{:?}", p.record(t)).contains("painted"));
+
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    assert_eq!(w.state().picture.unwrap().seed, first.seed);
+    assert_eq!(w.ask(Request::Pictures {}), Ok(Reply::Pictures(days)));
+}
+
+#[test]
+fn pictures_that_cannot_be_read_are_left_alone() {
+    let p = Place::new();
+    std::fs::create_dir_all(&p.home).unwrap();
+    std::fs::write(p.home.join("pictures.json"), "{").unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    let s = w.state();
+    assert!(s.picture.is_none() && s.trouble.unwrap().contains("pictures"));
+    let t = w.start(&p);
+    w.turn(t, "edit a.rs");
+    assert_eq!(std::fs::read_to_string(p.home.join("pictures.json")).unwrap(), "{");
+}

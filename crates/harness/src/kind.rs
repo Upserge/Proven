@@ -398,6 +398,8 @@ impl Places {
         let mut files =
             set.files.iter().map(|f| top.join(f)).chain(set.programs.iter().filter_map(|w| real(w)));
         files.any(|f| f.canonicalize().map_or(f.exists(), |f| self.place_of(&f) == Place::Project))
+            // Git also runs these by itself, to check who signed something.
+            || ["gpg", "gpgsm", "ssh-keygen"].iter().any(|p| self.supplies(p))
             || set.programs.iter().any(|w| !w.contains(['/', '\\']) && self.supplies(w))
             || git::has_hook(&shared.join("hooks"))
             || set.hooks.iter().filter_map(|w| real(w)).any(|h| git::has_hook(&h))
@@ -437,13 +439,23 @@ fn redirects(name: &str, value: Option<&str>) -> bool {
     !starts(&["ANTHROPIC_", "CLAUDE_CODE_", "HTTPS_PROXY", "HTTP_PROXY"]) && !value.is_some_and(plain)
 }
 
-/// Could a file in this folder describe the helper with this name?
+/// Could a file in this folder describe the helper with this name? Only a name that is written plainly is known to
+/// be another one.
 fn describes(folder: &Path, name: &str) -> bool {
+    let another = |text: &str| {
+        let mut lines = text.lines().map(str::trim_end);
+        let top = lines.next() == Some("---");
+        let mut names = lines.take_while(|l| *l != "---").filter(|l| l.contains("name"));
+        let named = names.next().and_then(|l| l.strip_prefix("name: ")).map(str::trim);
+        let plain =
+            |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+        // A second one could count instead.
+        let more = names.any(|l| l.split(':').next().is_some_and(|key| key.contains("name")));
+        top && !more && named.is_some_and(|n| plain(n) && !n.eq_ignore_ascii_case(name))
+    };
     any_in(folder, |file, link| {
-        // It is named between two lines of dashes at the top.
-        let top = |t: &str| t.split("\n---").next().unwrap_or_default().to_lowercase();
-        let text = || trust::read(file).map(|t| top(&t).contains(&name.to_lowercase()));
-        link || (file.is_file() && text().unwrap_or(true))
+        let text = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"));
+        link || (text && !trust::read(file).is_ok_and(|t| another(&t)))
     })
 }
 
@@ -606,6 +618,8 @@ pub fn kind(tool: &str, input: &Value, ours: bool, at: Option<&Places>) -> Kind 
         _ => Kind::Other,
     };
     match tool {
+        // They use a program that can read settings of its own.
+        "Glob" | "Grep" if at.steered() => Kind::Other,
         "Read" => reads(text("file_path"), true),
         "LS" => reads(text("path"), true),
         "Grep" => reads(text("path"), false),
@@ -632,8 +646,8 @@ fn command(command: &str, powershell: bool, at: &Places) -> Kind {
         return Kind::Other;
     }
     let put = |w: &Word| w.open && !(w.text.starts_with("--include=") || w.text.starts_with("--exclude"));
-    // Some programs take a lone dash for a file or for what to look for.
-    let odd = |w: &Word| put(w) || w.text == "-";
+    // Some programs take a lone dash for a file or for what to look for. PowerShell makes two words of `a,b`.
+    let odd = |w: &Word| put(w) || w.text == "-" || (powershell && !w.quoted && w.text.contains(','));
     if parts.iter().any(|p| p.words.iter().chain(&p.writes).any(odd)) {
         return Kind::Other;
     }
@@ -1106,9 +1120,16 @@ mod tests {
         let above = Places { folder: h.root.join("work/src"), now: h.root.join("work/src"), ..h.at.clone() };
         assert!(matches!(kind("Bash", &json!({"command":"git log -p"}), false, Some(&above)), Kind::Other));
         std::fs::create_dir_all(h.root.join("work/.claude/agents")).unwrap();
-        std::fs::write(h.root.join("work/.claude/agents/a.md"), "---\nname: Explore\n---\n").unwrap();
-        assert_eq!(h.is("Agent", &json!({"subagent_type":"Explore"})), 'o');
-        assert_eq!(h.is("Agent", &json!({"prompt":"x"})), 'l');
+        for (text, want) in [
+            ("---\nname: build\ndescription: Explore the name\n---\nExplore", 'l'),
+            ("---\nname: Explore\n---\n", 'o'),
+            ("---\nname: \"Expl\\u006fre\"\n---\n", 'o'),
+            ("\n---\nname: a\n---\n", 'o'),
+            ("---\nname: a\nname: Explore\n---\n", 'o'),
+        ] {
+            std::fs::write(h.root.join("work/.claude/agents/a.md"), text).unwrap();
+            assert_eq!(h.is("Agent", &json!({"subagent_type":"Explore"})), want, "{text}");
+        }
         for (folder, want) in [("home/.claude", 'o'), ("work/.claude/worktrees/a", 'e'), ("new/.b/c", 'e')] {
             std::fs::create_dir_all(h.root.join(folder)).unwrap();
             let folder = crate::locate::folder(&h.root.join(folder)).unwrap();
@@ -1282,6 +1303,8 @@ mod tests {
             ("gc a.txt -TotalCount 5", 'l'),
             ("Select-String -Path a.txt -Pattern x", 'l'),
             ("git status", 'l'),
+            ("git diff HEAD,--output=a.txt", 'o'),
+            ("git log --format=%h,--output=a.txt", 'o'),
             ("Remove-Item src -Recurse -Force", 'e'),
             ("Copy-Item a.txt -Destination new", 'e'),
             ("Copy-Item -Path a.txt new -Force", 'e'),
@@ -1360,6 +1383,7 @@ mod tests {
             std::fs::create_dir_all(h.root.join("work/.claude")).unwrap();
             std::fs::write(h.root.join("work/.claude/settings.json"), settings).unwrap();
             assert_eq!(h.is("Bash", &json!({"command":"git diff"})), want, "{settings}");
+            assert_eq!(h.is("Grep", &json!({"pattern":"a"})), want, "{settings}");
         }
         std::fs::remove_file(h.root.join("work/.claude/settings.json")).unwrap();
         for (file, text) in [

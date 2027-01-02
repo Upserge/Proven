@@ -67,6 +67,10 @@ fn read(said: &str) -> Option<Settings> {
             "hook" => return None,
             "diff" => ["command", "external", "textconv"].contains(&last),
             "filter" => ["clean", "process", "smudge"].contains(&last),
+            // What git-lfs starts in turn.
+            "lfs" if key.starts_with("lfs.extension.") || key.starts_with("lfs.customtransfer.") => {
+                return None
+            }
             "gpg" => last == "program",
             // Git then gets what is missing from elsewhere, with the help of more programs.
             "extensions" if last == "partialclone" => return None,
@@ -77,7 +81,11 @@ fn read(said: &str) -> Option<Settings> {
         let large_files = value.strip_prefix("git-lfs ").is_some_and(|rest| {
             rest.split(' ').all(|w| ["clean", "smudge", "filter-process", "--skip", "--", "%f"].contains(&w))
         });
-        if !program || ["", "true", "false"].contains(&value) || large_files {
+        if !program || ["", "true", "false"].contains(&value) {
+            continue;
+        }
+        if large_files {
+            all.programs.push("git-lfs".into());
             continue;
         }
         if !value.chars().all(|c| c.is_alphanumeric() || "-_./\\:~".contains(c)) {
@@ -196,9 +204,13 @@ mod tests {
     fn only_plain_names_are_understood() {
         let value = |key: &str, v: &str| read(&format!("file:a\0{key}\n{v}\0")).map(|s| s.programs);
         assert_eq!(read("file:a\0core.hookspath\nb\0").unwrap().hooks, ["b"]);
-        for v in ["true", "", "git-lfs filter-process", "git-lfs smudge --skip -- %f"] {
+        for v in ["true", ""] {
             assert_eq!(value("filter.x.process", v), Some(vec![]), "{v}");
         }
+        for v in ["git-lfs filter-process", "git-lfs smudge --skip -- %f"] {
+            assert_eq!(value("filter.x.process", v), Some(vec!["git-lfs".to_owned()]), "{v}");
+        }
+        assert_eq!(value("lfs.extension.x.clean", "a"), None);
         for v in ["astextplain", "C:/a/b.exe", "~/hooks", ".husky/_"] {
             assert_eq!(value("core.fsmonitor", v), Some(vec![v.to_owned()]), "{v}");
         }

@@ -169,6 +169,9 @@ const GIT: &[&str] = &["blame", "diff", "log", "ls-files", "merge-base", "rev-pa
 pub struct Programs {
     /// Folders in the project, all in small letters.
     inside: Vec<PathBuf>,
+    /// All of them, in order. `claude`'s shell has the same, whatever the person's shell adds when it starts
+    /// (seen with 2.1.128 and 2.1.358).
+    all: Vec<PathBuf>,
     git: Option<PathBuf>,
 }
 
@@ -177,7 +180,8 @@ impl Programs {
         let inside = locate::inside(path, folder);
         // One that cannot be told could be any folder.
         let inside = inside.iter().map(|p| small(&real(p).unwrap_or_else(|| folder.to_path_buf()))).collect();
-        Self { inside, git: locate::git(path, folder) }
+        let all = std::env::split_paths(path).filter(|d| d.is_absolute()).collect();
+        Self { inside, all, git: locate::git(path, folder) }
     }
 }
 
@@ -358,6 +362,15 @@ impl Places {
         known.contains(&name) && !folders.any(|f| f.symlink_metadata().is_ok() && describes(&f, name))
     }
 
+    /// Does the project bring along the program that this name leads to, or something that it links to?
+    fn supplies(&self, program: &str) -> bool {
+        let ends: &[&str] = if cfg!(windows) { &["", ".com", ".exe", ".bat", ".cmd", ".ps1"] } else { &[""] };
+        let mut all =
+            self.programs.all.iter().flat_map(|d| ends.iter().map(move |e| d.join(format!("{program}{e}"))));
+        let first = all.find(|p| p.is_file());
+        first.is_some_and(|p| p.canonicalize().map_or(true, |p| p.starts_with(&self.folder)))
+    }
+
     /// Does git run anything by itself that is in the project, where Claude may have changed it?
     fn git_runs_project(&self) -> bool {
         let (Some(git), Some(top)) = (&self.programs.git, self.repository()) else { return true };
@@ -385,6 +398,7 @@ impl Places {
         let mut files =
             set.files.iter().map(|f| top.join(f)).chain(set.programs.iter().filter_map(|w| real(w)));
         files.any(|f| f.canonicalize().map_or(f.exists(), |f| self.place_of(&f) == Place::Project))
+            || set.programs.iter().any(|w| !w.contains(['/', '\\']) && self.supplies(w))
             || git::has_hook(&shared.join("hooks"))
             || set.hooks.iter().filter_map(|w| real(w)).any(|h| git::has_hook(&h))
     }
@@ -705,6 +719,9 @@ fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
     }
     let kind = if writes.is_empty() { Kind::Looks } else { Kind::Edits };
     let Some((program, rest)) = part.words.split_first() else { return kind };
+    if at.supplies(&program.text) {
+        return Kind::Other;
+    }
     let small = program.text.to_lowercase();
     let program = if powershell { small.as_str() } else { program.text.as_str() };
     // After `--`, a file can begin with a dash.
@@ -1139,10 +1156,10 @@ mod tests {
             "grep -rn 'fn \\(a\\)' src 2>/dev/null",
             "grep -rn --include=*.rs foo .",
             "grep '/api/v1' a.txt",
-            "rg -n foo -g '*.rs'",
             "find . -name '*.rs' -type f",
             "find src -maxdepth 2",
             "sed -n '1,50p' a.txt",
+            "rg -n foo -g '*.rs'",
             "wc -l a.txt > /dev/null",
             "sort -u a.txt | uniq -c | sort -rn",
             "cut -d/ -f1 a.txt | tr a-z A-Z",
@@ -1302,6 +1319,7 @@ mod tests {
         };
         std::fs::write(h.root.join("work/src/b.rs"), "[user]\nname = x\n").unwrap();
         std::fs::write(h.root.join("work/new/post-index-change"), "x").unwrap();
+        std::fs::write(h.root.join("work/net.cfg"), "[include]\npath = //server/share/a\n").unwrap();
         let inside = h.path("work/src/b.rs").replace('\\', "/");
         for (key, value, want) in [
             ("core.fsmonitor", "true", 'l'),
@@ -1346,6 +1364,8 @@ mod tests {
         std::fs::remove_file(h.root.join("work/.claude/settings.json")).unwrap();
         for (file, text) in [
             ("config", "[include]\n path = //server/share/a\n"),
+            ("config", "[include]\n path = ../net.cfg\n"),
+            ("config", "[include] path = a\\\nb\n"),
             ("config", "[include]\n path = \"\\\\\\\\server\\\\share\"\n"),
             ("objects/info/alternates", "//server/share/a\n"),
             ("commondir", "//server/share/a\n"),
@@ -1369,6 +1389,30 @@ mod tests {
         let other = "160000,0123456789012345678901234567890123456789,sub";
         git(&["update-index", "--add", "--cacheinfo", other]);
         assert_eq!(h.is("Bash", &json!({"command":"git status"})), 'o');
+    }
+
+    /// A project can bring along programs with the names of known ones.
+    #[test]
+    fn programs() {
+        let mut h = Home::new("programs");
+        let bin = h.at.folder.join("venv").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let path = |first: &Path| {
+            let all = std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect::<Vec<_>>();
+            std::env::join_paths([first.to_path_buf()].into_iter().chain(all)).unwrap()
+        };
+        h.at.programs = Programs::new(&path(&crate::locate::folder(&bin).unwrap()), &h.at.folder);
+        for (command, want) in [("rg foo", 'o'), ("ls", 'l'), ("git status", 'o')] {
+            let file = bin.join(if cfg!(windows) { "rg.cmd" } else { "rg" });
+            std::fs::write(&file, "x").unwrap();
+            if command.starts_with("git") {
+                let set = ["config", "diff.external", "rg"];
+                let git =
+                    std::process::Command::new("git").args(set).current_dir(h.root.join("work")).output();
+                assert!(git.unwrap().status.success());
+            }
+            assert_eq!(h.is("Bash", &json!({ "command": command })), want, "{command}");
+        }
     }
 
     /// A project can come with links that lead out of it.

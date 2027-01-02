@@ -142,16 +142,32 @@ pub fn kept(top: &Path) -> Option<(PathBuf, PathBuf)> {
         Some(to) => near(at.join(trust::ordinary(&to)?))?,
         None => at.clone(),
     };
-    for file in [at.join("config.worktree"), shared.join("config"), shared.join("objects/info/alternates")] {
-        let text = optional(&near(file)?)?.unwrap_or_default();
-        let away = |l: &str| {
-            let value = l.split_once('=').map_or(l, |(_, value)| value);
-            let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == '"').replace('\\', "/");
-            value.starts_with("//")
-        };
-        if text.lines().any(away) {
-            return None;
+    let mut files = vec![at.join("config.worktree"), shared.join("config")];
+    let mut seen = 0;
+    while let Some(file) = files.pop() {
+        let text = optional(&near(file.clone())?)?.unwrap_or_default();
+        seen += 1;
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            let value = value.trim().trim_matches('"').replace('\\', "/");
+            if value.starts_with("//") {
+                return None;
+            }
+            // Git reads this file too, before anyone can look at what it found.
+            if key.trim_end().rsplit([' ', '\t', ']']).next().is_some_and(|k| k.eq_ignore_ascii_case("path"))
+            {
+                if value.ends_with('/') || value.contains(['#', ';', '"']) || seen > 100 {
+                    return None;
+                }
+                files.push(match value.strip_prefix("~/") {
+                    Some(rest) => std::env::home_dir()?.join(rest),
+                    None => file.parent()?.join(&value),
+                });
+            }
         }
+    }
+    let others = optional(&near(shared.join("objects/info/alternates"))?)?.unwrap_or_default();
+    if others.lines().any(|l| l.trim_matches([' ', '"']).replace('\\', "/").starts_with("//")) {
+        return None;
     }
     Some((at, shared))
 }

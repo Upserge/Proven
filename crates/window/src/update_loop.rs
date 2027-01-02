@@ -17,10 +17,13 @@ const FROM: &str = match option_env!("PROVEN_UPDATES_FROM") {
     None => "https://github.com/Upserge/Proven/releases/latest/download/",
 };
 
-/// Was another version installed in this folder since this program started? It can also be an older one.
+/// The name of this program.
+pub const WINDOW: &str = if cfg!(windows) { "proven-window.exe" } else { "proven-window" };
+
+/// Was another copy installed in this folder since this program started? It can also be an older one.
 pub fn replaced(programs: &Path) -> bool {
     proven_update::installed(programs).is_some_and(|v| v != proven_update::Version::running())
-        || proven_link::uninstalled(std::process::id())
+        || (programs.join(WINDOW).exists() && proven_link::uninstalled(std::process::id()))
 }
 
 pub fn programs() -> Option<PathBuf> {

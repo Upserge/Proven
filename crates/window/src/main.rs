@@ -267,9 +267,7 @@ fn run() -> Result<(), String> {
     drop(senders); // Says goodbye. Threads carry on.
     drop(all);
     if AGAIN.get() {
-        let new = update_loop::programs()
-            .map(|p| p.join(format!("proven-window{}", std::env::consts::EXE_SUFFIX)))
-            .unwrap_or_default();
+        let new = update_loop::programs().map(|p| p.join(update_loop::WINDOW)).unwrap_or_default();
         if let Err(e) = std::process::Command::new(new).spawn() {
             let e = format!("The new version could not be opened: {e}");
             // There is no window left to say it in.
@@ -502,7 +500,7 @@ fn still_sending() -> bool {
     if let Some(a) = open.first().filter(|_| busy) {
         a.model.borrow_mut().problem =
             Some("A window that you closed is still sending a message. Try again in a moment.".into());
-        a.refresh();
+        a.to_front();
     }
     busy
 }

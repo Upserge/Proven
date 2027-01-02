@@ -828,18 +828,25 @@ pub fn rounded(pixels: &[Pixel], width: usize, round: f32) -> Vec<u8> {
     let round = round.min(width.min(high) as f32 / 2.0);
     let beyond =
         |at: usize, all: usize| (round - (at as f32 + 0.5).min(all as f32 - at as f32 - 0.5)).max(0.0);
-    let mut out = Vec::with_capacity(pixels.len() * 4);
-    for (y, row) in pixels.chunks_exact(width.max(1)).enumerate() {
+    let mut out = vec![255; pixels.len() * 4];
+    for (to, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+        to[..3].copy_from_slice(p);
+    }
+    // Only the corners let something through.
+    let corner = (round.ceil() as usize).min(width);
+    for (y, row) in out.chunks_exact_mut(width.max(1) * 4).enumerate() {
         let dy = beyond(y, high);
-        for (x, p) in row.iter().enumerate() {
+        if dy == 0.0 {
+            continue;
+        }
+        for x in (0..corner).chain((width - corner).max(corner)..width) {
             let dx = beyond(x, width);
-            let a = if dx > 0.0 && dy > 0.0 {
-                (round - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            out.extend(p.map(|c| (f32::from(c) * a) as u8));
-            out.push((a * 255.0) as u8);
+            if dx > 0.0 {
+                let a = (round - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+                for c in &mut row[x * 4..][..4] {
+                    *c = (f32::from(*c) * a) as u8;
+                }
+            }
         }
     }
     out

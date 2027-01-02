@@ -23,17 +23,17 @@ LEAN_PATH=$L/.lake/build/lib/lean:$W
 for d in "$L"/.lake/packages/*/; do LEAN_PATH=$LEAN_PATH:${d}.lake/build/lib/lean; done
 export LEAN_PATH
 lean proofs/ProvenCore.lean -o "$W/ProvenCore.olean" -i "$W/ProvenCore.ilean"
+if ! lean --run proofs/Read.lean proofs/Proofs.lean proofs/words.txt; then
+  echo "NOT PROVEN: Proofs.lean may only hold words that cannot run code or change what the rules mean."; exit 1
+fi
 lean proofs/Proofs.lean -o "$W/Proofs.olean" >"$W/out" 2>&1 || { cat "$W/out"; exit 1; }
 
-# Asked from a separate file, so nothing in Proofs.lean can fake the answer.
-{ echo "import Proofs"; sed 's/^/#print axioms proven_core./' proofs/rules.txt; } >"$W/Ask.lean"
-lean "$W/Ask.lean" >"$W/axioms" 2>&1 || { cat "$W/axioms"; exit 1; }
-while read -r rule; do
-  if ! grep -qxF "'proven_core.$rule' depends on axioms: [propext, Classical.choice, Quot.sound]" "$W/axioms" &&
-     ! grep -qxF "'proven_core.$rule' does not depend on any axioms" "$W/axioms" &&
-     ! grep -qxF "'proven_core.$rule' depends on axioms: [propext]" "$W/axioms" &&
-     ! grep -qxF "'proven_core.$rule' depends on axioms: [propext, Quot.sound]" "$W/axioms"; then
-    echo "NOT PROVEN: $rule"; cat "$W/axioms"; exit 1
-  fi
-  echo "proven: $rule"
-done <proofs/rules.txt
+# Lean keeps what it read without looking at it again, so a rule could be there that its kernel never saw. So
+# every rule, and all it rests on, goes through the kernel again, outside of anything Proofs.lean can touch.
+mapfile -t rules < <(sed 's/^/proven_core./' proofs/rules.txt)
+LEAN_ABORT_ON_PANIC=1 leanexport Proofs -- "${rules[@]}" >"$W/export"
+python3 proofs/replay.py "$W/export" proofs/rules.txt
+if ! leanchecker --from-export "$W/export" >"$W/replay" 2>&1; then
+  echo "NOT PROVEN: Lean's kernel refuses a rule or something it rests on."; cat "$W/replay"; exit 1
+fi
+printf 'proven: %s\n' "${rules[@]#proven_core.}"

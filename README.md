@@ -89,7 +89,7 @@ When every check has passed, the installer is published as a release, and instal
 ./check.sh                              # before a push: everything below that applies here
 cargo test
 proofs/tools.sh && proofs/check.sh      # Linux
-python3 proofs/mutants.py               # breaks the core 60 ways; every one must be caught
+python3 proofs/mutants.py               # breaks the core 60 ways and fakes a rule in 8 ways; all must be caught
 CLAUDE_BIN=/path/to/claude cargo test -p testkit -p proven-history --test real -- --ignored
 ```
 

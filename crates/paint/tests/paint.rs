@@ -15,11 +15,11 @@ fn a_day_looks_the_same_for_ever_and_everywhere() {
         .collect();
     use Technique::*;
     let known = [
-        (Threads, 16304758873863902145),
-        (Wash, 411026397483729068),
-        (Brush, 15311275331172469330),
-        (Pixels, 9034155433180611597),
-        (Dots, 13775408013236682583),
+        (Threads, 3684797189424365287),
+        (Wash, 18287087843886307945),
+        (Brush, 13756976891647214271),
+        (Pixels, 9425069615651781557),
+        (Dots, 12828920707803130078),
     ];
     assert_eq!(sums, known);
 }

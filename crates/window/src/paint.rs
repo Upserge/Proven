@@ -289,7 +289,8 @@ impl Work {
         };
         // In 256ths, because whole numbers are much faster here.
         let whole: Vec<[u16; 3]> = ramp.0.iter().map(|c| c.map(|v| v as u16)).collect();
-        let along: Vec<f32> = (0..w).map(|x| x as f32).collect();
+        // How far along the colours each column is. In a scene only the height counts.
+        let along: Vec<f32> = (0..w).map(|x| if scene { 0.0 } else { self.along(x as f32, 0.0) }).collect();
         in_rows(self, |first, out| {
             let (mut hand, mut wood, mut fine) = (vec![0.0; w], vec![0.0; w], vec![0.0; w]);
             let (mut step, mut ink) = (vec![0_i32; w], vec![0_i32; w]);
@@ -300,15 +301,11 @@ impl Work {
                 noise_row(&mut wood, 0.0035 / s, ly * 0.022, 12);
                 noise_row(&mut fine, 0.012 / s, ly * 0.75, 13);
                 let by = hash(0, y as i32, 5) as usize % (speck.len() / 2);
-                let (t0, tx, wipe) = if scene {
-                    (y / low, 0.0, 0.10)
-                } else {
-                    let (a, b) = (self.along(0.0, y), self.along(1.0, y));
-                    (a, b - a, 0.12)
-                };
+                let (down, wipe) =
+                    if scene { (y / low, 0.10) } else { (self.along(0.0, y) - self.along(0.0, 0.0), 0.12) };
                 let last = Ramp::STEPS as f32 - 1.0;
                 for ((to, hand), x) in step.iter_mut().zip(&hand).zip(&along) {
-                    *to = ((t0 + tx * x + (hand - 0.5) * wipe) * last).max(0.0).min(last) as i32;
+                    *to = ((down + x + (hand - 0.5) * wipe) * last).max(0.0).min(last) as i32;
                 }
                 for (((to, wood), fine), speck) in
                     ink.iter_mut().zip(&wood).zip(&fine).zip(speck[by..].iter().cycle())

@@ -546,6 +546,8 @@ export component PaneHead inherits Rectangle {
     in property <bool> connected;
     in property <bool> solo;
     in property <bool> renaming;
+    // The small picture of the day is beside the chats, and opens all of them.
+    in property <bool> small-picture;
     property <bool> start: p.choosing && !p.asking;
     property <bool> roomy: root.width >= 520px;
     // Room for the long words, with a title still beside them.
@@ -606,6 +608,13 @@ export component PaneHead inherits Rectangle {
                 padding-right: self.padding-left;
                 says := Text { text: ((!p.choosing && !p.asking) && p.working && connected) ? "" : p.status; color: Look.faint; font-size: Look.small; vertical-alignment: center; }
             }
+        }
+        if start && Art.on && Look.painted && !Art.begun && !small-picture: LinePress {
+            plate: true;
+            height: 30px;
+            width: self.preferred-width;
+            text: "Pictures";
+            clicked => { mine(); Art.open(); }
         }
         if (p.changed || p.earlier) && !p.asking: LinePress {
             plate: true;

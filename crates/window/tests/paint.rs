@@ -74,3 +74,30 @@ fn nothing_is_too_small_to_paint() {
         }
     }
 }
+
+/// Half a round of the "Working" bar puts the middle's colour at the ends, and the other way.
+#[test]
+fn colour_goes_past_in_every_look() {
+    for theme in 5..=8 {
+        for dark in [false, true] {
+            let (technique, all) = paints(theme, dark).unwrap();
+            let bar = |phase| {
+                let (width, height) = (216, 20);
+                let motif = Motif::Moving(phase);
+                let paper = [if dark { 20.0 } else { 240.0 }; 3];
+                let pixels =
+                    Work { technique, motif, width, height, scale: 2.0, paints: all.clone(), paper, dark }
+                        .paint();
+                let mean = |from: usize| -> Rgb {
+                    let part = pixels.chunks(width).flat_map(|row| &row[from..from + 20]);
+                    part.fold([0.0; 3], |a: Rgb, p| std::array::from_fn(|i| a[i] + f32::from(p[i]) / 400.0))
+                };
+                [mean(0), mean(98)]
+            };
+            let far = |a: Rgb, b: Rgb| (0..3).map(|i| (a[i] - b[i]).abs()).sum::<f32>();
+            let ([end, middle], [later_end, later_middle]) = (bar(0.0), bar(0.5));
+            let least = far(end, middle).min(far(later_end, later_middle)).min(far(end, later_end));
+            assert!(least > 60.0, "theme {theme}, dark {dark}: {least}");
+        }
+    }
+}

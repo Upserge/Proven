@@ -190,6 +190,7 @@ export component Main inherits Window {
     callback set-view(int);
     in property <bool> narrow;
     property <bool> bare: narrow || solo;
+    property <bool> small-picture: Art.on && !bare && root.height >= 620px;
     in property <int> appearance <=> Look.wanted;
     in property <int> theme <=> Look.theme;
     changed appearance => { Look.dress-scrollbars(); }
@@ -628,7 +629,7 @@ export component Main inherits Window {
                         height: 32px;
                         if !stopped && active: LinePress { width: parent.width; text: "Stop everything"; draws: Drawn.stop; enabled: connected; clicked => { root.stop-everything(); } }
                     }
-                    if Art.on && root.height >= 620px: VerticalLayout {
+                    if small-picture: VerticalLayout {
                         padding: 8px;
                         Canvas { which: 1; name: Art.about; opens: true; height: 92px; corner: Look.control; }
                     }
@@ -661,6 +662,7 @@ export component Main inherits Window {
                         p: first;
                         connected: root.connected;
                         solo: root.solo;
+                        small-picture: root.small-picture;
                         renaming: root.renaming && self.active;
                         offer(x, y) => { offer-shown(x, y); }
                         open-chat(id) => { root.open-chat(id); }
@@ -680,6 +682,7 @@ export component Main inherits Window {
                         p: second;
                         connected: root.connected;
                         solo: root.solo;
+                        small-picture: root.small-picture;
                         renaming: root.renaming && self.active;
                         offer(x, y) => { offer-shown(x, y); }
                         open-chat(id) => { root.open-chat(id); }

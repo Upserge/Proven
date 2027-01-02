@@ -1572,7 +1572,9 @@ fn chats_of_all_projects_write_to_each_other() {
     // A title that was written after reading the web does not go round the mark.
     let list = |w: &mut Window, t: u64| call(w, t, "list_chats", serde_json::json!({}));
     assert!(!list(&mut w, far).contains("may be from the web"));
-    w.turn(main, "fetch");
+    // Chats that it started may still report to it, and it answers those as well.
+    w.say(main, "fetch");
+    w.event(main, "fetched", |e| matches!(e, Event::Text { text } if text == "fetched").then_some(()));
     let seen = list(&mut w, far);
     assert_eq!(seen.matches(", (its title may be from the web), started by chat 1").count(), 2, "{seen}");
     assert!(!list(&mut w, main).contains("may be from the web"), "its own");
@@ -1789,6 +1791,66 @@ fn a_reply_that_waits_keeps_the_background_process_until_its_main_chat_is_delete
     assert_eq!(w.ask(Request::Quit {}), Err(proven_link::UNHEARD.into()));
     w.ask(Request::DeleteChat { chat: 1 }).unwrap();
     w.ask(Request::Quit {}).unwrap();
+}
+
+#[test]
+fn what_claude_finishes_adds_to_the_picture_of_the_day() {
+    let p = Place::new();
+    let mut e = p.engine();
+    let mut w = p.window();
+    let first = w.state().picture.unwrap();
+    assert_eq!(first.day.layers, 0);
+    let t = w.start(&p);
+    let painted = |m: &Message| match m {
+        Message::Event { event: Event::Painted { picture }, .. } => Some(*picture),
+        _ => None,
+    };
+    // Only words, a step that failed, and a message to another chat.
+    w.turn(t, "hello");
+    w.turn(t, "tool");
+    w.turn(t, "called");
+    w.turn(t, "edit a.rs");
+    let one = w.find("picture", painted);
+    assert_eq!((one.day.layers, one.seed), (1, first.seed), "the turns before did not count");
+    // The second one is said while Claude works on the first, and gets a turn of its own.
+    w.say(t, "edit a.rs");
+    w.say(t, "edit b.rs");
+    for layers in [2, 3] {
+        assert_eq!(w.find("picture", painted).day.layers, layers);
+    }
+    for _ in 0..proven_link::LAYERS {
+        w.turn(t, "edit a.rs");
+    }
+    let n = (0..proven_link::LAYERS).map(|_| w.find("picture", painted).day.layers).max();
+    assert_eq!(n, Some(proven_link::LAYERS), "it is full");
+    let days = match w.ask(Request::Pictures {}) {
+        Ok(Reply::Pictures(d)) => d,
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(days.iter().map(|d| u32::from(d.layers)).max(), Some(u32::from(proven_link::LAYERS)));
+    // The record is about what was done, and the picture is not part of that.
+    assert!(!format!("{:?}", p.record(t)).contains("painted"));
+
+    e.0.kill().unwrap();
+    e.0.wait().unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    assert_eq!(w.state().picture.unwrap().seed, first.seed);
+    assert_eq!(w.ask(Request::Pictures {}), Ok(Reply::Pictures(days)));
+}
+
+#[test]
+fn pictures_that_cannot_be_read_are_left_alone() {
+    let p = Place::new();
+    std::fs::create_dir_all(&p.home).unwrap();
+    std::fs::write(p.home.join("pictures.json"), "{").unwrap();
+    let _e = p.engine();
+    let mut w = p.window();
+    let s = w.state();
+    assert!(s.picture.is_none() && s.trouble.unwrap().contains("pictures"));
+    let t = w.start(&p);
+    w.turn(t, "edit a.rs");
+    assert_eq!(std::fs::read_to_string(p.home.join("pictures.json")).unwrap(), "{");
 }
 
 /// An app that is opened on a Mac does not know where the person's programs are, but their shell does.

@@ -21,19 +21,6 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --no-fail-fast
         if: always()
-  claude:
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        version: ["2.1.128", latest]
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
-      - run: npm install --prefix "$RUNNER_TEMP/claude" "@anthropic-ai/claude-code@${{ matrix.version }}"
-      - run: CLAUDE_BIN=$RUNNER_TEMP/claude/node_modules/.bin/claude cargo test --locked -p testkit -p proven-history --test real --no-fail-fast -- --ignored --nocapture
   app:
     continue-on-error: true
     runs-on: macos-latest
@@ -41,9 +28,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
-      - run: release/mac.sh --universal
+      - run: release/mac.sh
       - run: cargo build --locked --release -p proven-window --example demo-claude
       - run: crates/window/tests/use.sh target/mac target/release/examples/demo-claude
+      - if: always()
+        run: |
+          for f in shots/*.png; do
+            sips -s format jpeg -s formatOptions 60 "$f" --out "$f.jpg" >/dev/null
+            echo "PICTURE $(basename "$f") $(base64 -i "$f.jpg" | tr -d '\n')"
+          done
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

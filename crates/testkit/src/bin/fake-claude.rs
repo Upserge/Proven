@@ -276,6 +276,15 @@ fn main() {
                         );
                         say("used");
                     }
+                    // A tool that the app carries itself has answered.
+                    "called" => {
+                        let name = "mcp__proven-memory__message_chat";
+                        out(json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[
+                            {"type":"tool_use","id":"m2","name":name,"input":{}}]}}));
+                        out(json!({"type":"user","message":{"content":[
+                            {"type":"tool_result","tool_use_id":"m2","content":"sent"}]}}));
+                        say("called");
+                    }
                     // A helper agent, about which it says less.
                     "helper" => {
                         for (id, bad) in [("h1", true), ("h2", false)] {

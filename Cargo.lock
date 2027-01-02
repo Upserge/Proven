@@ -3451,6 +3451,7 @@ dependencies = [
 name = "proven-link"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "libc",
  "serde",
  "serde_json",
@@ -3466,6 +3467,10 @@ dependencies = [
  "rusqlite",
  "serde_json",
 ]
+
+[[package]]
+name = "proven-paint"
+version = "0.1.0"
 
 [[package]]
 name = "proven-terminal"
@@ -3497,6 +3502,7 @@ dependencies = [
  "proven-browser",
  "proven-history",
  "proven-link",
+ "proven-paint",
  "proven-terminal",
  "proven-update",
  "rfd",

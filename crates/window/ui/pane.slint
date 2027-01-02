@@ -1,6 +1,7 @@
 import { ListView } from "std-widgets.slint";
 import { Look, Press, Panel, Reader, Unread, Field, Icon, IconPress, LinePress, Drawn, Ring, Used } from "parts.slint";
 import { Row, RowView } from "rows.slint";
+import { Art, Canvas, Stroke } from "pictures.slint";
 
 // Everything that the window shows about one chat.
 export struct Pane {
@@ -55,6 +56,8 @@ export struct Pane {
     changed: bool,
     changed-lines: string,
     earlier: bool,
+    // Claude has just finished something.
+    finished: bool,
 }
 
 // What is pressed in a chat. It is about the chat that the person used last, so a press in the other one
@@ -110,6 +113,10 @@ export component ChatPane inherits Rectangle {
     property <bool> talking: !covered && !p.choosing && !p.asking;
     property <length> wide: min(740px, root.width - 40px);
     property <bool> roomy: root.width >= 520px;
+    // The picture of the day is above the box of a new chat.
+    property <bool> pictured: start && Art.on && root.height >= 420px;
+    // Menus open where there is room.
+    property <bool> down: start && !pictured;
     // There is something to send.
     property <bool> something: box.text != "" || p.files.length > 0;
 
@@ -131,7 +138,7 @@ export component ChatPane inherits Rectangle {
     function begin-plan(card: string, edits: bool) { mine(); Act.begin-plan(card, edits); }
     function mine() { if (!active) { Act.turn(which); } }
 
-    function place(m: string, x: length, y: length, height: length) { mine(); open-menu(m, x, y + (start ? height + 4px : -6px), !start); }
+    function place(m: string, x: length, y: length, height: length) { mine(); open-menu(m, x, y + (down ? height + 4px : -6px), !down); }
     public function open-folders() { place("folder", folder-press.absolute-position.x, folder-press.absolute-position.y, folder-press.height); }
     public function open-usage() { place("usage", usage-press.absolute-position.x + usage-press.width - 300px, usage-press.absolute-position.y, usage-press.height); }
     public function open-models() { if (p.may-model || p.may-effort) { place("model", model-press.absolute-position.x + model-press.width - 300px, model-press.absolute-position.y, model-press.height); } }
@@ -200,24 +207,33 @@ export component ChatPane inherits Rectangle {
         Rectangle {
             visible: start;
             vertical-stretch: start ? 1 : 0;
+            min-height: 0px;
             preferred-height: 0px;
             max-height: start ? 100000px : 0px;
             if start: VerticalLayout {
-                x: (parent.width - self.width) / 2;
-                y: parent.height - self.height - 8px;
-                width: wide;
-                height: self.preferred-height;
-                spacing: 8px;
-                Text {
-                    text: p.project ? "New project" : greeting;
-                    // The one text that is larger than a title: the person wants the greeting big.
-                    font-size: p.project ? Look.title : 28px;
-                    font-weight: 600;
-                    color: Look.ink;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
+                width: 100%;
+                height: 100%;
+                if pictured: Canvas { which: 0; name: Art.about; opens: true; vertical-stretch: 1; }
+                if !pictured: Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: center;
+                    VerticalLayout {
+                        width: wide;
+                        padding-top: pictured ? 28px : 0px;
+                        padding-bottom: 8px;
+                        spacing: 8px;
+                        Text {
+                            text: p.project ? "New project" : greeting;
+                            // The one text that is larger than a title: the person wants the greeting big.
+                            font-size: p.project ? Look.title : 28px;
+                            font-weight: 600;
+                            color: Look.ink;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                        if p.project: Text { text: p.project-hint; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
+                    }
                 }
-                if p.project: Text { text: p.project-hint; color: Look.faint; wrap: word-wrap; horizontal-alignment: center; }
             }
         }
         Rectangle {
@@ -256,11 +272,17 @@ export component ChatPane inherits Rectangle {
             padding-top: 6px;
             height: 28px;
             spacing: 8px;
-            VerticalLayout {
+            if p.working: VerticalLayout {
                 alignment: center;
-                if p.working: Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Look.accent; opacity: 0.65 + 0.35 * sin(animation-tick() / 1.4s * 360deg); }
+                Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: Look.accent; opacity: 0.65 + 0.35 * sin(animation-tick() / 1.4s * 360deg); }
             }
             if p.working: Text { text: "Working"; color: Look.faint; font-size: Look.main; vertical-alignment: center; }
+            if Art.on: VerticalLayout {
+                horizontal-stretch: 1;
+                padding-right: max(20px, (root.width - 740px) / 2);
+                alignment: center;
+                Stroke { height: 18px; go: p.finished && !p.working; }
+            }
         }
         HorizontalLayout {
             visible: p.cards > 0 && !covered;
@@ -430,13 +452,13 @@ export component ChatPane inherits Rectangle {
                 }
             }
         }
-        Rectangle { visible: start; vertical-stretch: start ? 1.3 : 0; preferred-height: 0px; max-height: start ? 100000px : 0px; }
+        Rectangle { visible: start; vertical-stretch: pictured ? 0.12 : start ? 1.3 : 0; preferred-height: 0px; max-height: start ? 100000px : 0px; }
     }
 
     // Files to choose from while a name is typed after "@".
     if names.length > 0 && active && !blocked && !p.asking: Panel {
         x: box-panel.absolute-position.x - root.absolute-position.x;
-        y: start ? box-panel.absolute-position.y - root.absolute-position.y + box-panel.height + 4px : box-panel.absolute-position.y - root.absolute-position.y - self.height - 4px;
+        y: down ? box-panel.absolute-position.y - root.absolute-position.y + box-panel.height + 4px : box-panel.absolute-position.y - root.absolute-position.y - self.height - 4px;
         width: min(box-panel.width, 460px);
         height: found-names.preferred-height;
         drop-shadow-blur: 18px;

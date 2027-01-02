@@ -22,7 +22,7 @@ use std::path::PathBuf;
 /// Goes up with every change to the messages. A window only works with a background process of the same
 /// version. `Hello`, `Welcome`, `Request::Quit`, `Request::MakeWay` and `Answer` must stay readable by every
 /// version, so that after an update a newer window can ask an older background process to make way.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// The version of the app that this program is part of. Another one is set only to test updates.
 pub const APP: &str = match option_env!("PROVEN_VERSION") {
@@ -202,6 +202,8 @@ pub enum Request {
         /// As it was shown.
         status: NoteStatus,
     },
+    /// Every day that has a picture, the newest first. Answered with `Reply::Pictures`.
+    Pictures {},
     /// End the background process. Refused while a thread is running.
     Quit {},
     /// End every thread and then the background process, for an update or because the app is removed. The
@@ -271,6 +273,7 @@ pub enum Reply {
         left: Vec<String>,
     },
     Notes(Vec<Note>),
+    Pictures(Vec<Day>),
     /// The number of the note that says this now. It can be an older one with the same words.
     NoteSaved {
         note: u64,
@@ -500,6 +503,11 @@ pub enum Event {
     /// Chats of this project have something for this main chat, but no more messages may pass until the
     /// person says something.
     Held {},
+    /// Claude finished something, and this is the picture of the day now. It is
+    /// not part of the record or of the saved chat.
+    Painted {
+        picture: Picture,
+    },
     /// Something this app did or could not do.
     Notice {
         text: String,
@@ -534,8 +542,52 @@ pub struct State {
     pub notes_waiting: BTreeMap<String, u32>,
     /// How much of the person's plan is used, as the model service last said.
     pub limits: BTreeMap<Span, Limit>,
+    /// The picture of the day. `None` if what was kept of earlier ones cannot be read.
+    pub picture: Option<Picture>,
     /// A problem the person should know about, such as a full disk.
     pub trouble: Option<String>,
+}
+
+/// The layers that a picture has when it is full.
+pub const LAYERS: u8 = 8;
+
+/// What it takes to paint the picture of a day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Picture {
+    /// The same for all pictures of a person.
+    pub seed: u32,
+    pub day: Day,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Day {
+    /// Days since 1970, as `today` counts them.
+    pub day: i32,
+    /// One for each thing that was finished, up to `LAYERS`.
+    pub layers: u8,
+}
+
+/// Which day it is where the person is. It begins at four in the morning, so that work after midnight still
+/// belongs to the day before.
+pub fn today() -> i32 {
+    day_of(chrono::Local::now().naive_local())
+}
+
+fn day_of(now: chrono::NaiveDateTime) -> i32 {
+    (now - chrono::TimeDelta::hours(4)).date().to_epoch_days()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_day_begins_at_four() {
+        let at = |h| {
+            chrono::NaiveDate::from_ymd_opt(1970, 1, 3)
+                .and_then(|d| d.and_hms_opt(h, 0, 0))
+                .map(super::day_of)
+        };
+        assert_eq!((at(3), at(4), at(23)), (Some(1), Some(2), Some(2)));
+    }
 }
 
 /// What a limit of the person's plan counts.

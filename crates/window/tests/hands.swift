@@ -63,10 +63,11 @@ case "find": print(names(find(words[1])).joined(separator: " | "))
 case "press":
     let e = find(words[1])
     // A field is not pressed but typed in.
-    if AXUIElementPerformAction(e, kAXPressAction as CFString) != .success,
-       AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue) != .success {
-        fail("'\(words[1])' could not be pressed")
-    }
+    let field = [kAXTextFieldRole, kAXTextAreaRole].contains(get(e, kAXRoleAttribute) as? String ?? "")
+    let done = field
+        ? AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        : AXUIElementPerformAction(e, kAXPressAction as CFString)
+    if done != .success { fail("'\(words[1])' could not be pressed: \(done.rawValue)") }
 case "type": words[1].forEach { post(0, [], String($0)) }
 case "key":
     let held: [String: CGEventFlags] = ["command": .maskCommand, "control": .maskControl, "shift": .maskShift, "option": .maskAlternate]

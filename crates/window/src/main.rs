@@ -3,6 +3,7 @@
 #[cfg(target_os = "macos")]
 mod mac;
 mod notify;
+mod studio;
 mod update_loop;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod ui {
@@ -45,6 +46,9 @@ use ui::{
 
 /// The least time between two drawings while a reply arrives.
 const FRAME: Duration = Duration::from_millis(33);
+
+/// How long the stroke is there that crosses the chat when Claude has finished something.
+const STROKE: Duration = Duration::from_millis(2100);
 
 /// The names that `claude` knows its models by, what the person sees, and what each is for.
 const MODELS: [(&str, &str, &str); 5] = [
@@ -213,6 +217,7 @@ struct App {
     /// Draws the terminal, not more often than anyone can see.
     paint: Timer,
     web: Web,
+    studio: Rc<studio::Studio>,
 }
 
 /// The page from the web, one for the window. It stays while the person looks at something else.
@@ -348,6 +353,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
         terminals: RefCell::default(),
         paint: Timer::default(),
         web: Web::default(),
+        studio: Rc::default(),
     });
     window.set_solo(only.is_some());
     window.set_first_rows(ModelRc::from(app.places[0].rows.clone()));
@@ -365,6 +371,7 @@ fn open_window(model: Model, only: Option<u64>) -> Result<(), String> {
     connect_presses(&window, &app);
     connect_files(&window, &app);
     connect_terminal(&window, &app);
+    connect_pictures(&window, &app);
     window.set_has_web(cfg!(windows));
     window.set_version(proven_link::APP.into());
     connect_web(&window, &app);
@@ -1003,6 +1010,31 @@ fn connect_files(w: &Main, app: &Rc<App>) {
     });
     let a = Rc::clone(app);
     w.on_reveal(move |path| a.reveal(&path));
+}
+
+fn connect_pictures(w: &Main, app: &Rc<App>) {
+    let art = w.global::<ui::Art>();
+    let a = Rc::clone(app);
+    art.on_sized(move |which, wide, high| {
+        if let Some(w) = a.window.upgrade() {
+            a.studio.sized(&w, which as usize, wide, high);
+        }
+    });
+    let a = Rc::clone(app);
+    art.on_open(move || {
+        a.model.borrow_mut().ask_pictures();
+        if let Some(w) = a.window.upgrade() {
+            w.invoke_open_pictures();
+        }
+        a.refresh();
+    });
+    let a = Rc::clone(app);
+    art.on_choose(move |day| {
+        a.studio.choose(day);
+        a.refresh();
+    });
+    let a = Rc::clone(app);
+    w.on_set_no_picture(move |yes| a.prefer(|p| p.no_picture = yes));
 }
 
 fn connect_terminal(w: &Main, app: &Rc<App>) {
@@ -2201,6 +2233,11 @@ impl App {
         same_or_set(&w.get_sections(), sections.collect(), |v| w.set_sections(v));
         w.set_show_archived(prefs.show_archived);
         w.set_quiet(prefs.quiet);
+        w.set_no_picture(prefs.no_picture);
+        let today = proven_link::today();
+        let hanging = w.get_page() == "pictures";
+        let all = if hanging { m.pictures.all(today) } else { vec![] };
+        self.studio.show(&w, m.pictures.of(today).filter(|_| !prefs.no_picture), all, hanging);
         w.set_manual_updates(prefs.manual_updates);
         w.set_older(self.older.borrow().as_str().into());
         let ends = self.may_end(&m);
@@ -2647,6 +2684,7 @@ fn pane(m: &Model, c: &Chat, prefs: &Prefs, old: &Pane, now: Instant) -> Pane {
         changed: !files.is_empty(),
         changed_lines: format!("+{added} \u{2212}{removed}").into(),
         earlier: matches!(c.items.first(), Some(Item::Earlier(_))),
+        finished: c.finished.is_some_and(|t| now.saturating_duration_since(t) < STROKE),
         ..Pane::default()
     };
     if let Some(l) = &c.look {

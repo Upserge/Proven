@@ -34,7 +34,7 @@ pub struct Trusted {
     pub findings: Vec<String>,
 }
 
-fn load<T: Default + serde::de::DeserializeOwned>(at: &Path) -> Result<T, String> {
+pub fn load<T: Default + serde::de::DeserializeOwned>(at: &Path) -> Result<T, String> {
     match std::fs::read(at) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
@@ -43,7 +43,7 @@ fn load<T: Default + serde::de::DeserializeOwned>(at: &Path) -> Result<T, String
 }
 
 /// Writes a new file and then puts it in place, so that a crash leaves the old or the new one.
-fn save(what: &impl Serialize, at: &Path) -> io::Result<()> {
+pub fn save(what: &impl Serialize, at: &Path) -> io::Result<()> {
     let new = at.with_extension("new");
     let mut f = private_file(OpenOptions::new().write(true).create(true).truncate(true), &new)?;
     f.write_all(&serde_json::to_vec_pretty(what)?)?;

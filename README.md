@@ -17,6 +17,12 @@ There is also a plain terminal front end: `cargo run -p proven-harness -- path/t
 
 For a first tour, see [docs/try-on-windows.md](docs/try-on-windows.md).
 
+## The picture of the day
+
+Each time Claude finishes something, the picture of the day gets another layer of paint, up to eight. It counts when Claude has done something with a tool and then ends its turn without trouble. Talk alone does not count, and neither do the notes and messages that the chats of a project share. A day begins at 4 in the morning, and a day off leaves no gap. You can look at all your pictures, or turn them off in the settings.
+
+Only a number that makes your pictures yours and the number of layers of each day are kept, in `pictures.json` in Proven's own folder on your computer. That goes on while the pictures are turned off. They are painted from those numbers when they are shown.
+
 ## How a change is kept from breaking things
 
 | Part | What it does | How it is checked |
@@ -28,6 +34,7 @@ For a first tour, see [docs/try-on-windows.md](docs/try-on-windows.md).
 | `crates/link` | The connection between a window and the background process, and every message they exchange | The same tests |
 | `crates/terminal` | Runs your shell for the terminal in the window. Claude is given no way to reach it | Tests that use a real shell on Windows, macOS and Linux |
 | `crates/window` | What you see, laid out like Claude Desktop. It reports what you press and never decides anything | Tests of everything it shows and asks for, and a run through the real window on Windows and macOS |
+| `crates/paint` | Paints the picture of the day, from nothing but a number and how many layers it has | Tests that a day looks the same for ever, on Windows, macOS and Linux |
 | `crates/history` | Saves, searches, reopens and deletes chats | When a chat may be added to or deleted is proven in the core. The rest, such as removing every file, is tested, also with the real `claude`, on Windows, macOS and Linux |
 | `crates/memory` | Keeps the notes that a project's chats share, and works out what each running chat should be told next | Which notes may reach a chat is proven in the core. The rest is tested, on Windows, macOS and Linux |
 | `crates/update` | Finds, checks and installs a newer version, on Windows | Tests of every way that can go, and a run in which the real installer updates an open window |

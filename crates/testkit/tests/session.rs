@@ -333,6 +333,14 @@ fn a_closed_chat_answers_what_was_said_before() {
 }
 
 #[test]
+fn a_closed_chat_ends_when_a_hook_held_back_what_was_said() {
+    let r = Run::new();
+    r.s.say("held");
+    r.s.close();
+    while !matches!(r.next(), Update::Ended { code: Some(0) }) {}
+}
+
+#[test]
 fn a_closed_chat_finishes_its_work_in_the_background() {
     let r = Run::new();
     r.s.say(r#"helped TodoWrite {}"#);

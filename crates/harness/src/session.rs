@@ -240,12 +240,6 @@ struct Card {
     plan: bool,
 }
 
-/// What the person said.
-struct Said {
-    id: String,
-    command: bool,
-}
-
 /// A call of one of our own tools that waits for its answer.
 struct Asked {
     ask: u64,
@@ -278,13 +272,13 @@ struct State {
     /// The newest answer of the model service, and how long it is.
     read: Option<(protocol::Read, u64)>,
     /// What the person said and `claude` has not read yet, as far as known. The oldest is first.
-    said: VecDeque<Said>,
+    said: VecDeque<String>,
     /// `claude` or one of its helpers is at work.
     busy: bool,
     /// It says when it is idle. Otherwise only the end of an answer is known.
     tells: bool,
-    /// It has repeated something that it read for this answer.
-    heard: bool,
+    /// The oldest of those when this answer began, until `claude` repeats it.
+    began: Option<String>,
     /// The person has left, and nobody can be asked any more.
     closing: bool,
     /// Lines for `claude`. `None` once closed.
@@ -405,6 +399,14 @@ impl State {
             self.cards.remove(k);
         }
         gone
+    }
+
+    /// `claude` does not repeat what a hook held back, and an older one does not repeat a command such as "/clear".
+    fn passed_over(&mut self) {
+        let began = self.began.take();
+        if began.is_some() && self.said.front() == began.as_ref() {
+            self.said.pop_front();
+        }
     }
 
     /// Lets `claude` end, if the person has left and there is nothing more to answer.
@@ -529,6 +531,7 @@ impl Shared {
                     let mut s = lock(&self.state);
                     // It says this whenever it begins to answer.
                     s.busy = true;
+                    s.began = s.said.front().cloned();
                     s.knows = protocol::knows_summary(&version);
                 }
                 self.tell(Update::Loaded { session, version, mode });
@@ -583,24 +586,24 @@ impl Shared {
             Incoming::Idle(idle) => {
                 let mut s = lock(&self.state);
                 (s.busy, s.tells) = (!idle, true);
+                if idle {
+                    s.passed_over();
+                }
                 s.finish();
             }
             Incoming::Heard(id) => {
                 let mut s = lock(&self.state);
-                if let Some(at) = s.said.iter().position(|said| said.id == id) {
+                if let Some(at) = s.said.iter().position(|said| *said == id) {
                     s.said.drain(..=at);
-                    (s.busy, s.heard) = (true, true);
+                    (s.busy, s.began) = (true, None);
                 }
             }
             Incoming::TurnEnded { session, ok, reason, room } => {
                 {
                     let mut s = lock(&self.state);
-                    s.busy &= s.tells;
-                    // Claude can also have begun this by itself. Only commands such as "/clear" are not
-                    // repeated, by an older version.
-                    let heard = std::mem::take(&mut s.heard);
-                    if !heard && s.said.front().is_some_and(|said| said.command) {
-                        s.said.pop_front();
+                    if !s.tells {
+                        s.busy = false;
+                        s.passed_over();
                     }
                 }
                 self.tell(Update::TurnEnded { session, ok, reason });
@@ -800,7 +803,7 @@ impl Session {
                 said: VecDeque::new(),
                 busy: false,
                 tells: false,
-                heard: false,
+                began: None,
                 closing: false,
                 out: Some(out),
             }),
@@ -863,7 +866,7 @@ impl Session {
         let mut s = lock(&self.shared.state);
         let sent = !s.closing && s.send(&protocol::user(&id, before, text));
         if sent {
-            s.said.push_back(Said { id, command: text.trim_start().starts_with('/') });
+            s.said.push_back(id);
         }
         sent
     }

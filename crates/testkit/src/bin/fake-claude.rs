@@ -149,6 +149,15 @@ fn main() {
             }
             Some("user") => {
                 said += 1;
+                // A hook held it back.
+                if v["message"]["content"] == "held" {
+                    state("running");
+                    out(json!({"type":"system","subtype":"init","session_id":"s1",
+                        "claude_code_version":"0","permissionMode":mode}));
+                    say("held");
+                    state("idle");
+                    continue;
+                }
                 out(json!({"type":"user","uuid":v["uuid"],"isReplay":true,"message":v["message"]}));
                 if std::path::Path::new("tells").exists() {
                     let start = |parent: Value, n: u64| {

@@ -17,6 +17,8 @@ pub struct Part {
     pub words: Vec<Word>,
     /// The files that its output goes to.
     pub writes: Vec<Word>,
+    /// It reads what the program before it says.
+    pub piped: bool,
 }
 
 /// Splits a command into programs with their arguments. `None` if it uses anything but plain words,
@@ -78,7 +80,9 @@ pub fn parts(command: &str, powershell: bool) -> Option<Vec<Part>> {
                     if to_file {
                         return None;
                     }
-                    parts.push(std::mem::take(&mut part));
+                    let empty = part.words.is_empty() && part.writes.is_empty();
+                    let piped = c == '|' || (empty && part.piped);
+                    parts.push(std::mem::replace(&mut part, Part { piped, ..Part::default() }));
                 }
             }
             // Writing to a file.

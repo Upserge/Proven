@@ -12,7 +12,8 @@ fn out(v: Value) {
 
 fn ask(id: &str, command: &str) {
     out(json!({"type":"control_request","request_id":id,
-        "request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":command,"b":1,"a":2}}}));
+        "request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":id,
+            "input":{"command":command,"b":1,"a":2}}}));
 }
 
 /// Says that it is about to use a tool and does not wait for the answer.

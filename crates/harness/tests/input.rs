@@ -10,7 +10,7 @@ fn random(seed: &mut u64) -> u64 {
     *seed
 }
 
-const GOOD: &str = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}"#;
+const GOOD: &str = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t1","input":{"command":"ls"}}}"#;
 
 #[test]
 fn damaged_lines_never_crash() {
@@ -42,6 +42,8 @@ fn only_a_complete_request_is_a_card() {
     for bad in [
         GOOD.replace("can_use_tool", "other"),
         GOOD.replace(r#""tool_name":"Bash","#, ""),
+        GOOD.replace(r#""tool_use_id":"t1","#, ""),
+        GOOD.replace(r#""t1""#, r#""""#),
         GOOD.replace(r#"{"command":"ls"}"#, r#""ls""#),
         GOOD.replace("control_request", "assistant"),
     ] {

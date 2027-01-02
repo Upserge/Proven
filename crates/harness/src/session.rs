@@ -278,6 +278,8 @@ struct State {
 struct Shared {
     tools: Option<Arc<Tools>>,
     folder: PathBuf,
+    /// Folders in the project in which `claude` looks for programs.
+    programs: Vec<PathBuf>,
     state: Mutex<State>,
     family: Mutex<Family>,
     updates: Sender<Update>,
@@ -429,7 +431,7 @@ impl Shared {
             }
             Incoming::ToolUse { request, tool, input, call, now, transcript } => {
                 let ours = self.tools.as_ref().is_some_and(|t| t.has(&tool));
-                let kind = match Places::new(&self.folder, &now, &transcript) {
+                let kind = match Places::new(&self.folder, &now, &transcript, &self.programs) {
                     Some(at) => kind(&tool, &input, ours, &at),
                     None => tools::Kind::Other,
                 };
@@ -711,6 +713,7 @@ impl Session {
         let shared = Arc::new(Shared {
             tools: o.tools.clone(),
             folder: o.folder.clone(),
+            programs: locate::inside(&o.path, &o.folder),
             state: Mutex::new(State {
                 gate: Some(approval::new()),
                 modes: Some(modes),

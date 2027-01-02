@@ -159,6 +159,9 @@ pub struct Places {
     now: PathBuf,
     /// The folder in which `claude` keeps what belongs to this project.
     own: Option<PathBuf>,
+    /// Folders in the project in which the shell looks for programs. A program made there, such as `git`, would
+    /// run in place of the known one.
+    programs: Vec<PathBuf>,
     /// The name that this session has there.
     session: std::ffi::OsString,
 }
@@ -177,7 +180,7 @@ enum Place {
 
 impl Places {
     /// `transcript` is the file in which `claude` keeps this session.
-    pub fn new(folder: &Path, now: &str, transcript: &str) -> Option<Self> {
+    pub fn new(folder: &Path, now: &str, transcript: &str, programs: &[PathBuf]) -> Option<Self> {
         let folder = folder.canonicalize().ok()?;
         let own = || {
             let own = Path::new(transcript).parent()?;
@@ -186,7 +189,8 @@ impl Places {
         };
         let own = plain(transcript).and_then(|_| own());
         let session = Path::new(transcript).file_stem().unwrap_or_default().to_owned();
-        Some(Self { now: folder.join(plain(now)?), folder, own, session })
+        let programs = programs.iter().map(|p| real(p)).collect::<Option<_>>()?;
+        Some(Self { now: folder.join(plain(now)?), folder, own, programs, session })
     }
 
     fn place(&self, path: &str) -> Place {
@@ -211,7 +215,9 @@ impl Places {
         if names.len() > 3 && named(0, ".claude") && named(1, "worktrees") {
             names.drain(..3);
         }
-        if names.iter().any(|n| guarded(n)) {
+        // Putting another folder around one of these changes what is in it too.
+        let program = |p: &PathBuf| real.starts_with(p) || p.starts_with(&real);
+        if names.iter().any(|n| guarded(n)) || self.programs.iter().any(program) {
             Place::Guarded
         } else {
             Place::Project
@@ -234,12 +240,14 @@ impl Places {
         self.can_change(path) && (!at.is_dir() || !holds(&at, links))
     }
 
-    /// Will git find a repository that nobody could have made by changing ordinary files? Git also takes a
+    /// Will git find a repository in the project, as others above it can hold files from elsewhere? And is it
+    /// one that nobody could have made by changing ordinary files? Git also takes a
     /// folder with a `HEAD` and a few more files for one, and runs programs that are named in it.
     fn in_repository(&self) -> bool {
         let has = |folder: &Path, name: &str| folder.join(name).symlink_metadata().is_ok();
         let Some(now) = real(&self.now) else { return false };
-        let found = now.ancestors().find(|f| has(f, ".git") || has(f, "HEAD"));
+        let mut inside = now.ancestors().take_while(|f| f.starts_with(&self.folder));
+        let found = inside.find(|f| has(f, ".git") || has(f, "HEAD"));
         found.is_some_and(|f| has(f, ".git"))
     }
 }
@@ -355,7 +363,13 @@ pub fn kind(tool: &str, input: &Value, ours: bool, at: &Places) -> Kind {
 fn command(command: &str, powershell: bool, at: &Places) -> Kind {
     let Some(parts) = parts(command, powershell) else { return Kind::Other };
     let put = |w: &Word| w.open && !(w.text.starts_with("--include=") || w.text.starts_with("--exclude"));
-    if parts.iter().any(|p| p.words.iter().chain(&p.writes).any(put)) {
+    // Some programs take a lone dash for a file or for what to look for.
+    let odd = |w: &Word| put(w) || w.text == "-";
+    if parts.iter().any(|p| p.words.iter().chain(&p.writes).any(odd)) {
+        return Kind::Other;
+    }
+    // What is passed on in PowerShell can name the files that the next program reads or deletes.
+    if powershell && parts.iter().any(|p| p.piped) {
         return Kind::Other;
     }
     // Where the next program may be. After `cd ./a` that can still be the folder before, as in `cd ./a | rm b`.
@@ -700,7 +714,8 @@ mod tests {
             let transcript = root.join("home/.claude/projects/-work/s1.jsonl");
             let work = crate::locate::folder(&root.join("work")).unwrap();
             let transcript = transcript.to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
-            let at = Places::new(&work, work.to_str().unwrap(), &transcript).unwrap();
+            let at = Places::new(&work, work.to_str().unwrap(), &transcript, &[root.join("work/venv/bin")])
+                .unwrap();
             Self { root, at }
         }
         /// A path in the test folder, as `claude` would write it.
@@ -745,6 +760,9 @@ mod tests {
             ("Write", "file_path", "work/.zed/settings.json", 'o'),
             ("Write", "file_path", "work/a.code-workspace", 'o'),
             ("Write", "file_path", "work/.gitignore", 'e'),
+            ("Write", "file_path", "work/venv/bin/git", 'o'),
+            ("Write", "file_path", "work/venv/a.py", 'e'),
+            ("Read", "file_path", "work/venv/bin/git", 'l'),
             ("Write", "file_path", "work/.claude/worktrees/one/a.txt", 'e'),
             ("Write", "file_path", "work/.claude/worktrees/one/.claude/a.txt", 'o'),
             ("Write", "file_path", "away/new.txt", 'o'),
@@ -787,6 +805,8 @@ mod tests {
         ] {
             assert_eq!(h.is(tool, &input), want, "{tool} {input}");
         }
+        let above = Places { folder: h.root.join("work/src"), now: h.root.join("work/src"), ..h.at.clone() };
+        assert!(matches!(kind("Bash", &json!({"command":"git log -p"}), false, &above), Kind::Other));
         assert!(matches!(kind("mcp__ours__a", &json!({}), true, &h.at), Kind::Looks));
     }
 
@@ -905,6 +925,9 @@ mod tests {
             "cd - && cat c.txt",
             "cd src && ls",
             "cat =git",
+            "echo x | uniq - src/b.rs",
+            "grep -vn - '/etc/passwd'",
+            "mv new venv",
             "rm =git",
             "echo ../*",
             "echo //server/share/*",
@@ -936,6 +959,8 @@ mod tests {
             ("Copy-Item -Destination new src -Recurse", 'o'),
             ("Copy-Item new -Path src", 'o'),
             ("cd -; Remove-Item a.txt", 'o'),
+            ("echo /etc/passwd | Get-Content", 'o'),
+            ("echo /etc/passwd |\nGet-Content", 'o'),
             ("Set-Location .git; Remove-Item hooks", 'o'),
             ("Remove-Item '*'", 'o'),
             ("Remove-Item a.txt,../b", 'o'),

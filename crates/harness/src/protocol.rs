@@ -193,9 +193,10 @@ pub fn parse(line: &str) -> Incoming {
                 };
             }
             // Anything incomplete is refused, never shown as a half-filled card.
-            match (kind.as_str(), field(body, "tool_name"), body.get("input").and_then(Value::as_object)) {
-                ("can_use_tool", Some(tool), Some(input)) => {
-                    let call = text(body, "tool_use_id");
+            let call = field(body, "tool_use_id").filter(|c| !c.is_empty());
+            let input = body.get("input").and_then(Value::as_object);
+            match (kind.as_str(), field(body, "tool_name"), input, call) {
+                ("can_use_tool", Some(tool), Some(input), Some(call)) => {
                     Incoming::ToolRequest { request, tool, input: input.clone(), call }
                 }
                 _ => Incoming::OtherRequest { request, kind },

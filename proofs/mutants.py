@@ -15,7 +15,7 @@ run_cmd Lean.Elab.Command.liftCoreM (Lean.addDecl (Lean.Declaration.%s
 """
 REST = "theorem not_the_rule"
 TRUE = "(Lean.mkConst ``True.intro) []"
-CODE = "is not in proofs/words.txt"
+CODE = "is not allowed, see"
 FAKES = {
     ADD % ("thmDecl (Lean.TheoremVal.mk", "proven_core.modes.never_fails", "False", TRUE + ")") + REST: "Lean's kernel refuses",
     ADD % ("axiomDecl (Lean.AxiomVal.mk", "«Classical.choice»", "False", "false)")
@@ -24,6 +24,8 @@ FAKES = {
     ADD % ("thmDecl (Lean.TheoremVal.mk", "proven_core.modes.never_fails", "True", TRUE + ")") + REST: CODE,
     "/- -/#eval 1\n" + B1: CODE,
     'binder_predicate x " > " y:term => `($x ≠ $x ∧ $y = $y)\n' + B1: CODE,
+    "def fills (_ : autoParam (0 = 0) .missing) : Nat := 0\n" + B1: "autoParam " + CODE,
+    "def held : Lean.Syntax := .missing\n" + B1: "Lean.Syntax " + CODE,
 }
 MUTANTS = [
     *((f"a rule is faked: {sign}", "proofs/Proofs.lean", B1, fake) for fake, sign in FAKES.items()),
@@ -102,7 +104,7 @@ def run(m):
             return name, "OUT OF DATE", ""
         f.write_text(text.replace(old, new))
         sign = FAKES.get(new, "proofs/Proofs.lean:")
-        if new in FAKES and sign != CODE:
+        if new in FAKES and not sign.endswith(CODE):
             # Words are refused first, so without that, the later checks have to notice.
             check = pathlib.Path(d) / "proofs/check.sh"
             kept = check.read_text().replace("if ! lean --run proofs/Read.lean", "if false && ! true")

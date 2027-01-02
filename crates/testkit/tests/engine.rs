@@ -1,7 +1,7 @@
 //! The background process with real windows and a `claude` that misbehaves on demand.
 use proven_link::{
-    open, Author, Card, Effort, Event, Limit, Message, Mode, NoteStatus, Reply, Request, Sender, Span, State,
-    Status, Team,
+    open, Author, Card, Effort, Event, Limit, Message, Mode, NoteStatus, OpenError, Reply, Request, Sender,
+    Span, State, Status, Team,
 };
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -83,7 +83,11 @@ struct Window {
 
 impl Window {
     fn new(home: &Path) -> Self {
-        let (s, mut r) = open(home, Path::new(ENGINE)).unwrap();
+        Self::at(home, Path::new(ENGINE))
+    }
+
+    fn at(home: &Path, engine: &Path) -> Self {
+        let (s, mut r) = open(home, engine).unwrap();
         let (tx, rx) = channel();
         let process = r.process;
         std::thread::spawn(move || {
@@ -433,6 +437,58 @@ fn it_makes_way_for_another_version_with_its_chats() {
     let mut w = p.window();
     assert!(!w.state().stopped);
     w.start(&p);
+}
+
+/// On Windows, the program of a running process cannot be deleted, and the installer ends it first.
+#[cfg(unix)]
+#[test]
+fn it_makes_way_for_a_copy_that_was_put_in_its_place() {
+    let p = Place::new();
+    for thrown_away in [true, false] {
+        let app = p.root.join("Proven.app");
+        let engine = app.join("proven-engine");
+        // Copied by another program, because Linux does not start a file that is open for writing.
+        let install = || {
+            std::fs::create_dir_all(&app).unwrap();
+            assert!(Command::new("cp").arg(ENGINE).arg(&engine).status().unwrap().success());
+        };
+        let start = || {
+            let mut c = Command::new(&engine);
+            p.settle(&mut c);
+            let e = Engine(c.stdin(Stdio::null()).spawn().unwrap());
+            let until = Instant::now() + PATIENCE;
+            while proven_link::Conn::connect(&p.home).is_err() {
+                assert!(Instant::now() < until, "the background process did not start");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            e
+        };
+        install();
+        let mut old = start();
+        let mut w = Window::at(&p.home, &engine);
+        let t = w.start(&p);
+        let pid = child(&mut w, t);
+        if thrown_away {
+            std::fs::create_dir_all(p.root.join(".Trash")).unwrap();
+            std::fs::rename(&app, p.root.join(".Trash/Proven.app")).unwrap();
+        } else {
+            std::fs::remove_dir_all(&app).unwrap();
+        }
+        install();
+        // The chat goes on until the person says otherwise.
+        let refused = open(&p.home, &engine).err().unwrap();
+        assert!(
+            matches!(&refused, OpenError::OtherVersion(why) if why == proven_link::RUNNING),
+            "{refused:?}"
+        );
+        w.say(t, "still here");
+        assert_eq!(w.text(t), "echo still here");
+        proven_link::make_way(&p.home, &engine).unwrap();
+        assert!(old.0.wait().unwrap().success());
+        goes(pid, "what claude started");
+        let new = start();
+        assert_eq!(Window::at(&p.home, &engine).process, new.0.id());
+    }
 }
 
 #[test]

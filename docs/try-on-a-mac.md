@@ -9,18 +9,18 @@ Any Mac with macOS 11 or newer. Use a personal Mac, unless work has approved thi
 This takes a few minutes, and macOS opens the result without a warning. It needs Apple's command line tools (`xcode-select --install`) and [Rust](https://rustup.rs). In the folder of this repository:
 
 ```
-release/mac.sh
-cp -R target/mac/Proven.app /Applications/
-open /Applications/Proven.app
+release/mac.sh --install
 ```
 
-To get a newer version, quit Proven, run `git pull` and then the same three lines.
+This puts Proven in Applications and opens it. To get a newer version, quit Proven, run `git pull` and then the same line.
 
 ## Or download it
 
 1. Sign in to GitHub and open the newest green run of [Checks](https://github.com/Upserge/Proven/actions/workflows/checks.yml?query=branch%3Amain) on `main`. At the bottom, download **proven-mac**.
-2. Open the zip file, then `Proven.dmg`, and drag Proven to Applications.
+2. Open the zip file, then `Proven.dmg`, and drag Proven to Applications. If you have an older version, quit it first and choose **Replace**.
 3. Open Proven. It is not signed by a developer that Apple knows, so macOS refuses. Open **System Settings**, **Privacy & Security**, and press **Open Anyway** next to Proven. This is only needed once for each version. A Mac that is managed by work may not allow it.
+
+Chats go on in the background when you quit. If some still run in the old version, the new one says so and offers to end them. They stay saved.
 
 ## Test
 

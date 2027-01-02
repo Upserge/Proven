@@ -95,6 +95,16 @@ pub fn program_folder(pid: u32) -> io::Result<PathBuf> {
     folder.canonicalize()
 }
 
+/// Does this process run?
+pub fn runs(pid: u32) -> bool {
+    program_folder(pid).is_ok()
+}
+
+/// Has the program that this process runs been deleted since? Windows does not let anyone do that.
+pub fn uninstalled(_: u32) -> bool {
+    false
+}
+
 /// Does this process belong to the person running this program?
 fn same_person(pid: u32) -> bool {
     // SAFETY: plain calls. GetCurrentProcess returns a constant that needs no closing.

@@ -77,7 +77,40 @@ fn peer(s: &UnixStream) -> io::Result<(u32, u32)> {
 
 #[cfg(target_os = "linux")]
 fn program(pid: u32) -> io::Result<PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/exe"))
+    let path = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+    // The system still names a deleted one, with a remark behind it. Macs do not.
+    if path.try_exists()? {
+        Ok(path)
+    } else {
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+/// Does this process run? One that has ended but is still listed does not.
+#[cfg(target_os = "linux")]
+pub fn runs(pid: u32) -> bool {
+    std::fs::read_link(format!("/proc/{pid}/exe")).is_ok()
+}
+
+/// Does this process run? One that has ended but is still listed does not.
+#[cfg(target_os = "macos")]
+pub fn runs(pid: u32) -> bool {
+    // SAFETY: all zeros are a valid value of this plain data.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as i32;
+    let to = std::ptr::from_mut(&mut info).cast();
+    // SAFETY: the pointer and size describe `info`, which outlives the call.
+    i32::try_from(pid)
+        .is_ok_and(|pid| unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, to, size) } == size)
+}
+
+/// Does this process run a program that has been deleted or thrown away since, as when a newer copy of the
+/// app was put in its place?
+pub fn uninstalled(pid: u32) -> bool {
+    match program(pid) {
+        Ok(at) => at.iter().any(|part| part == ".Trash"),
+        Err(_) => runs(pid),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -94,7 +127,7 @@ fn program(pid: u32) -> io::Result<PathBuf> {
     Ok(std::ffi::OsString::from_vec(path).into())
 }
 
-/// The folder of the program that a process runs. An error if the process has ended.
+/// The folder of the program that a process runs. An error if the process has ended or the program was deleted.
 pub fn program_folder(pid: u32) -> io::Result<PathBuf> {
     let program = program(pid)?;
     program.parent().map(Path::to_path_buf).ok_or_else(|| io::Error::other("no folder"))

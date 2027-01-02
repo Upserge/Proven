@@ -62,6 +62,24 @@ gone proven-window
 running proven-engine || { echo "the background process ended too"; exit 1; }
 start
 hands find 'Why does export fail?*' && shot 7-again
+# What the person's shell did not set is as in Terminal.
+ps -Eww -o command= -p "$(pgrep -f "$app/Contents/MacOS/proven-engine")" | grep -q ' LC_CTYPE=UTF-8' ||
+  { echo "claude would not know the person's letters"; exit 1; }
+
+# A newer copy takes the place of this one, while a chat still runs in the old one.
+hands key 12 command
+gone proven-window
+old=$(pgrep -f "$app/Contents/MacOS/proven-engine")
+cp -R "$app" "$here/new.app"
+rm -rf "$app"
+mv "$here/new.app" "$app"
+start
+hands press 'End chats'
+hands find 'Why does export fail?*' && shot 8-replaced
+for _ in {1..75}; do kill -0 "$old" 2>/dev/null || break; sleep 0.2; done
+kill -0 "$old" 2>/dev/null && { echo "the old background process still runs"; exit 1; }
+for _ in {1..75}; do running proven-engine && break; sleep 0.2; done
+running proven-engine || { echo "no new background process"; exit 1; }
 # As the Dock does it.
 osascript -e 'tell application id "io.github.upserge.proven" to quit'
 gone proven-window

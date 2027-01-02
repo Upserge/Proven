@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Proven.app and Proven.dmg for this Mac, in target/mac. With `--universal`, for Macs with a
-# processor from Apple or from Intel.
+# processor from Apple or from Intel. With `--install`, also puts it in Applications and opens it.
 #
 # It is signed for the computer that runs it only, not by a known developer. A copy that was built here
 # opens at once. One that was downloaded with a browser has to be allowed in System Settings first.
@@ -8,7 +8,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export MACOSX_DEPLOYMENT_TARGET=11.0
-if [ "${1:-}" = --universal ]; then
+universal='' install=''
+for word in "$@"; do
+  case $word in
+    --universal) universal=1 ;;
+    --install) install=1 ;;
+    *) echo "Unknown: $word" >&2; exit 2 ;;
+  esac
+done
+if [ "$universal" ]; then
   targets=(aarch64-apple-darwin x86_64-apple-darwin)
   rustup target add "${targets[@]}"
 else
@@ -60,3 +68,15 @@ cp -R "$out/Proven.app" "$disk/"
 ln -s /Applications "$disk/Applications"
 hdiutil create -quiet -volname Proven -srcfolder "$disk" -format UDZO "$out/Proven.dmg"
 echo "Built $out/Proven.app and $out/Proven.dmg"
+
+if [ "$install" ]; then
+  to=/Applications/Proven.app
+  if pgrep -f "^$to/Contents/MacOS/proven-window" >/dev/null; then
+    echo "Proven is open. Quit it, then run this again." >&2
+    exit 1
+  fi
+  # Not copied over the old one: macOS ends a program whose file changes while it runs.
+  rm -rf "$to"
+  cp -R "$out/Proven.app" "$to"
+  open "$to"
+fi

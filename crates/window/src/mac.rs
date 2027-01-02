@@ -19,9 +19,12 @@ impl CustomApplicationHandler for Ending {
 
 /// `NSTerminateCancel` or `NSTerminateNow`.
 unsafe extern "C-unwind" fn may_quit(_: *mut AnyObject, _: Sel, _: *mut AnyObject) -> usize {
-    // Every window says what it would lose. Asked again, they let go of it.
-    let ready: Vec<_> = crate::windows().iter().filter(|a| !a.closed.get()).map(|a| a.save_files()).collect();
-    usize::from(ready.iter().all(|r| *r))
+    // One window after the other says what it would lose, where the person sees it. Asked again, it lets go.
+    let warns = crate::windows().into_iter().find(|a| !a.closed.get() && !a.save_files());
+    if let Some(a) = &warns {
+        a.to_front();
+    }
+    usize::from(warns.is_none())
 }
 
 /// Before the first window.

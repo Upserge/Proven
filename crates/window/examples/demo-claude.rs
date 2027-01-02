@@ -27,8 +27,8 @@ fn write(text: &str) {
 /// It also says that it is about to use a tool, as `claude` does. It names one that is never asked about,
 /// because this stand-in asks by itself where it wants to show that.
 fn use_tool(call: &str, tool: &str, input: &Value) {
-    let about =
-        json!({"hook_event_name":"PreToolUse","tool_name":"TodoWrite","tool_input":{},"tool_use_id":call});
+    let about = json!({"hook_event_name":"PreToolUse","tool_name":"TodoWrite","tool_input":{},"tool_use_id":call,
+        "cwd":std::env::current_dir().unwrap_or_default(),"transcript_path":""});
     out(json!({"type":"control_request","request_id":format!("before-{call}"),"request":{
         "subtype":"hook_callback","callback_id":"proven-before-tool","input":about}}));
     out(json!({"type":"assistant","parent_tool_use_id":null,"message":{"content":[

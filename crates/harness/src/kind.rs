@@ -422,7 +422,8 @@ fn path(word: &Word, powershell: bool) -> Option<String> {
         return (drive.is_ascii_alphabetic() && (rest.is_empty() || rest.starts_with('/')))
             .then(|| format!("{drive}:/{}", rest.trim_start_matches('/')));
     }
-    Some(text.clone())
+    // Elsewhere than on Windows, only PowerShell takes this for a slash.
+    Some(if powershell { text.replace('\\', "/") } else { text.clone() })
 }
 
 fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
@@ -475,7 +476,12 @@ fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
     let good = if TALK.contains(&program) {
         program != "which" || rest.iter().all(simple)
     } else if changes.contains(&program) {
-        let known = |w: &&Word| if powershell { usual(w) } else { short(w, "Radfinprv") };
+        let known = |w: &&Word| match program {
+            _ if powershell => usual(w),
+            // `-p` also deletes the folders around it.
+            "rmdir" => short(w, "v"),
+            _ => short(w, "Radfinprv"),
+        };
         let good = match program {
             _ if !options.iter().all(known) || files.is_empty() => false,
             "cp" | "mv" => copies(&files, powershell, at),
@@ -521,25 +527,19 @@ fn one(part: &Part, powershell: bool, at: &Places) -> Kind {
                 pattern && options.iter().all(known) && files[1..].iter().all(can_read)
             }
             "find" => {
-                let known = [
-                    "-name",
-                    "-iname",
-                    "-type",
-                    "-maxdepth",
-                    "-mindepth",
-                    "-not",
-                    "-o",
-                    "-path",
-                    "-size",
-                    "-print",
-                ];
-                let starts = rest.iter().position(|w| w.text.starts_with('-')).unwrap_or(rest.len());
-                let after_option = |i: usize| i > starts;
-                options.iter().all(|w| known.contains(&w.text.as_str()))
-                    && rest.iter().enumerate().all(|(i, w)| {
-                        w.text.starts_with('-')
-                            || if after_option(i) { w.quoted || simple(w) } else { can_read(&w) }
-                    })
+                let valued = ["-name", "-iname", "-type", "-maxdepth", "-mindepth", "-path", "-size"];
+                let known = ["-not", "-o", "-print"];
+                let mut words = rest.iter();
+                let mut good = true;
+                // `claude` can put a `find` of its own in place, which takes folders anywhere, not only first.
+                while let Some(w) = words.next() {
+                    good &= if valued.contains(&w.text.as_str()) {
+                        words.next().is_some_and(|w| w.quoted || simple(w))
+                    } else {
+                        known.contains(&w.text.as_str()) || (!w.text.starts_with('-') && can_read(&w))
+                    };
+                }
+                good
             }
             // Only printing lines, as in `sed -n '1,50p' file`.
             "sed" => matches!(rest, [n, lines, files @ ..] if n.text == "-n"
@@ -928,6 +928,9 @@ mod tests {
             "echo x | uniq - src/b.rs",
             "grep -vn - '/etc/passwd'",
             "mv new venv",
+            "find . -name '*.pem' '/etc'",
+            "find . -type f -o /etc",
+            "rmdir -p new",
             "rm =git",
             "echo ../*",
             "echo //server/share/*",
@@ -959,6 +962,12 @@ mod tests {
             ("Copy-Item -Destination new src -Recurse", 'o'),
             ("Copy-Item new -Path src", 'o'),
             ("cd -; Remove-Item a.txt", 'o'),
+            (r"Get-Content src\b.rs", 'l'),
+            (r"Get-Content ..\away\c.txt", 'o'),
+            (r"Get-Content \\server\share\a", 'o'),
+            (r"Remove-Item src\..\..\away\c.txt", 'o'),
+            (r"echo x > src\..\.git\hooks\pre-commit", 'o'),
+            (r"echo x > .git\hooks\pre-commit", 'o'),
             ("echo /etc/passwd | Get-Content", 'o'),
             ("echo /etc/passwd |\nGet-Content", 'o'),
             ("Set-Location .git; Remove-Item hooks", 'o'),

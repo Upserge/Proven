@@ -43,7 +43,8 @@ export component RowView inherits Rectangle {
                 width: min(parent.width * 0.85, max(measure.preferred-width + 34px, part.label == "" ? 0px : measure-files.preferred-width + 60px));
                 background: Look.mine;
                 border-radius: Look.frame;
-                if Look.painted: Painted { width: 100%; height: 100%; what: 1; round: Look.frame; below: Look.mine; ink: Look.ink; more-ink: Look.faint; }
+                // A very long message is a page to read, and stays plain. It could also be taller than any picture can be.
+                if Look.painted && self.height <= 600px: Painted { width: 100%; height: 100%; what: 1; round: Look.frame; below: Look.mine; ink: Look.ink; more-ink: Look.faint; }
                 words := Words {
                     x: 16px;
                     y: 10px;

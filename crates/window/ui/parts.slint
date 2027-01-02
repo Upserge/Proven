@@ -85,22 +85,40 @@ export component Painted inherits Image {
 
 // A part of a picture, where it would be if the whole picture were there. Its sides are on whole pixels of the
 // screen, so that nothing is made larger or smaller.
-component Piece inherits Image {
+component Piece inherits Rectangle {
+    in property <image> source;
     in property <length> left;
     in property <length> top;
     in property <length> right;
     in property <length> bottom;
-    x: round(left / 1phx) * 1phx;
-    y: round(top / 1phx) * 1phx;
-    width: max(0px, round(right / 1phx) * 1phx - self.x);
-    height: max(0px, round(bottom / 1phx) * 1phx - self.y);
-    accessible-role: none;
-    image-fit: fill;
-    image-rendering: pixelated;
-    source-clip-x: round(left / 1phx);
-    source-clip-y: round(top / 1phx);
-    source-clip-width: max(0, round(right / 1phx) - round(left / 1phx));
-    source-clip-height: max(0, round(bottom / 1phx) - round(top / 1phx));
+    // In pixels of the screen.
+    property <int> l: round(left / 1phx);
+    property <int> t: round(top / 1phx);
+    property <int> w: max(0, round(right / 1phx) - l);
+    property <int> h: max(0, round(bottom / 1phx) - t);
+    // Slint leaves an image out when it has to begin more than 4095 pixels into it, as on a very large screen.
+    property <int> most: 4000;
+    property <int> across: ceil(w / most);
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    for n in across * ceil(h / most): Image {
+        property <int> from-x: mod(n, across) * most;
+        property <int> from-y: floor(n / across) * most;
+        x: (l + from-x) * 1phx;
+        y: (t + from-y) * 1phx;
+        width: self.source-clip-width * 1phx;
+        height: self.source-clip-height * 1phx;
+        accessible-role: none;
+        image-fit: fill;
+        image-rendering: pixelated;
+        source: root.source;
+        source-clip-x: l + from-x;
+        source-clip-y: t + from-y;
+        source-clip-width: min(most, w - from-x);
+        source-clip-height: min(most, h - from-y);
+    }
 }
 
 // The part of a picture between "from" and "to", without what a sheet hides. What nobody sees would only make

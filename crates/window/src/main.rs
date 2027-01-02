@@ -394,7 +394,8 @@ fn paint(
     let Some((technique, all)) = usize::try_from(theme).ok().and_then(|t| paints(t, dark)) else {
         return Default::default();
     };
-    if w == 0 || h == 0 {
+    // Slint counts the pixels of a picture in 16 bits.
+    if w == 0 || h == 0 || w.max(h) > i16::MAX as usize {
         return Default::default();
     }
     let of = |c: slint::Color| [c.red(), c.green(), c.blue()].map(f32::from);

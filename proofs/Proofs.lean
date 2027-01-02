@@ -858,4 +858,95 @@ theorem ended_iff {init h g e g' a} (n : new = ok init) (H : History step init h
   rw [m, i1, ← i3]; simp
 end modes
 
+/-! ## Every tool that `claude` uses -/
+namespace tools
+open pairs
+
+/-- This use of a tool may go ahead: it was let through or the person allowed it, and since then it has not
+    finished and its number was not used again. -/
+def May (h : List (Event × Action)) (id : Std.U64) : Prop :=
+  Since h (fun x => x.1 = .UserAllowed id ∨ x.2 = .Go ⟨id⟩)
+    (fun x => (∃ ran, x.1 = .Finished id ran) ∨ ∃ kind permit, x.1 = .Uses id kind permit)
+
+/-- A tool of this kind needs no question when the person lets the chat do this much. -/
+def Free (kind : Kind) (mode : modes.Mode) : Prop := kind = .Looks ∨ (kind = .Edits ∧ mode = .Edits)
+
+theorem free_eq (kind mode) : ∃ b, free kind mode = ok b ∧ (b = true ↔ Free kind mode) := by
+  cases kind <;> cases mode <;> exact ⟨_, by simp only [free]; rfl, by simp [Free]⟩
+
+theorem facts (t : Tools) (e : Event) : ∃ t' a, step t e = ok (t', a) ∧
+    (∀ i, (∃ b, (i, b) ∈ toList t'.may) ↔ (e = .UserAllowed i ∨ a = .Go ⟨i⟩) ∨
+      ((∃ b, (i, b) ∈ toList t.may) ∧
+        ¬ ((∃ ran, e = .Finished i ran) ∨ ∃ kind permit, e = .Uses i kind permit))) ∧
+    (∀ p, a = .Go p ↔ ∃ kind permit, e = .Uses p.id kind permit ∧ Free kind permit.mode) ∧
+    (a = .Ask ↔ ∃ i kind permit, e = .Uses i kind permit ∧ ¬ Free kind permit.mode) ∧
+    (a = .End ↔ ∃ i, e = .Finished i true ∧ ¬ ∃ b, (i, b) ∈ toList t.may) := by
+  cases e with
+  | Uses i kind permit =>
+    obtain ⟨q, hq, hm⟩ := remove_first_eq t.may i
+    obtain ⟨b, hb, hf⟩ := free_eq kind permit.mode
+    cases b with
+    | true =>
+      refine ⟨⟨.Cons i 0#u64 q⟩, .Go ⟨i⟩, by simp [step, hq, hb, add_eq, modes.SharePermit.impl.mode], ?_, ?_, ?_, by simp⟩
+      · intro j; simp [toList, hm]; grind
+      · rintro ⟨j⟩; simp; grind
+      · simp; grind
+    | false =>
+      refine ⟨⟨q⟩, .Ask, by simp [step, hq, hb, modes.SharePermit.impl.mode], ?_, ?_, ?_, by simp⟩
+      · intro j; simp [hm]; grind
+      · rintro ⟨j⟩; simp; grind
+      · simp; grind
+  | UserAllowed i =>
+    refine ⟨⟨.Cons i 0#u64 t.may⟩, .Nothing, by simp [step, add_eq], ?_, by simp, by simp, by simp⟩
+    intro j; simp [toList]; grind
+  | Finished i ran =>
+    obtain ⟨q, hq, hm⟩ := remove_first_eq t.may i
+    by_cases hc : ran = true ∧ ¬ ∃ b, (i, b) ∈ toList t.may
+    · refine ⟨⟨q⟩, .End, ?_, ?_, by simp, by simp, ?_⟩
+      · obtain ⟨rfl, h⟩ := hc; simp only [step, has_first_eq, hq, h]; simp
+      · intro j; simp [hm]; grind
+      · simp; grind
+    · refine ⟨⟨q⟩, .Nothing, ?_, ?_, by simp, by simp, ?_⟩
+      · simp only [step, has_first_eq, hq]; cases ran <;> simp_all
+      · intro j; simp [hm]; grind
+      · simp; grind
+
+/-- RULE T1. Decisions about tools never crash or get stuck. -/
+theorem never_fails (t : Tools) (e : Event) : ∃ r, step t e = ok r := by
+  obtain ⟨t', a, h, _⟩ := facts t e; exact ⟨_, h⟩
+
+theorem inv {init h t} (n : new = ok init) (H : History step init h t) :
+    ∀ i, (∃ b, (i, b) ∈ toList t.may) ↔ May h i := by
+  induction H with
+  | start => simp [new] at n; subst n; simp [toList, May, since_nil]
+  | @next h t e t' a _ st ih =>
+    obtain ⟨t2, a2, st2, m, _⟩ := facts t e
+    rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+    intro i; rw [m, May, since_cons, ih]; rfl
+
+/-- RULE T2. The app lets a tool go ahead without a question exactly when `claude` is about to use it and it
+    only looks around, or only changes files in the project folder while the person lets this chat do that.
+    What `claude`'s own settings allow makes no difference. -/
+theorem goes_iff {t e t' a} (st : step t e = ok (t', a)) (p : UsePermit) :
+    a = .Go p ↔ ∃ kind permit, e = .Uses p.id kind permit ∧ Free kind permit.mode := by
+  obtain ⟨t2, a2, st2, _, m, _⟩ := facts t e
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  exact m p
+
+/-- RULE T3. Before every other use of a tool, `claude` is told to ask the person. -/
+theorem asks_iff {t e t' a} (st : step t e = ok (t', a)) :
+    a = .Ask ↔ ∃ id kind permit, e = .Uses id kind permit ∧ ¬ Free kind permit.mode := by
+  obtain ⟨t2, a2, st2, _, _, m, _⟩ := facts t e
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  exact m
+
+/-- RULE T4. `claude` is ended exactly when it says that a tool ran which was neither let through nor
+    allowed by the person. So a `claude` that stops telling the app about its tools does not go unnoticed. -/
+theorem ended_iff {init h t e t' a} (n : new = ok init) (H : History step init h t)
+    (st : step t e = ok (t', a)) : a = .End ↔ ∃ id, e = .Finished id true ∧ ¬ May h id := by
+  obtain ⟨t2, a2, st2, _, _, _, m⟩ := facts t e
+  rw [st] at st2; simp at st2; obtain ⟨rfl, rfl⟩ := st2
+  rw [m]; simp only [inv n H]
+end tools
+
 end proven_core

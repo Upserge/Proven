@@ -10,7 +10,7 @@ fn random(seed: &mut u64) -> u64 {
     *seed
 }
 
-const GOOD: &str = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}"#;
+const GOOD: &str = r#"{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t1","input":{"command":"ls"}}}"#;
 
 #[test]
 fn damaged_lines_never_crash() {
@@ -42,6 +42,8 @@ fn only_a_complete_request_is_a_card() {
     for bad in [
         GOOD.replace("can_use_tool", "other"),
         GOOD.replace(r#""tool_name":"Bash","#, ""),
+        GOOD.replace(r#""tool_use_id":"t1","#, ""),
+        GOOD.replace(r#""t1""#, r#""""#),
         GOOD.replace(r#"{"command":"ls"}"#, r#""ls""#),
         GOOD.replace("control_request", "assistant"),
     ] {
@@ -209,7 +211,8 @@ fn unusual_spaces_show_in_what_is_approved_but_not_in_replies() {
     assert_eq!(text::reveal("20\u{A0}% 東京\u{3000}駅"), "20\u{A0}% 東京\u{3000}駅");
 }
 
-/// Seen with claude 2.1.358: in a linked worktree it uses the main checkout's personal settings.
+/// Seen with claude 2.1.358: in a linked worktree it uses the main checkout's personal settings,
+/// helpers, skills and commands.
 #[test]
 fn a_linked_worktree_shows_the_personal_settings_of_the_main_checkout() {
     let d = std::env::temp_dir().join(format!("proven-worktree-{}", std::process::id()));
@@ -233,6 +236,10 @@ fn a_linked_worktree_shows_the_personal_settings_of_the_main_checkout() {
     }
     std::fs::write(linked.join(".git"), "gitdir: ../main/.git/worktrees/linked\r\n").unwrap();
     assert!(borrowed(&scan(&linked)), "{:?}", scan(&linked));
+    std::fs::create_dir_all(main.join(".claude/agents")).unwrap();
+    let found = scan(&linked);
+    assert!(found.len() == 2 && found[1].contains(".claude/agents is there"), "{found:?}");
+    std::fs::remove_dir(main.join(".claude/agents")).unwrap();
     // The main checkout itself follows nothing, and a worktree inside it lists the file once.
     let inside = main.join("inside");
     std::fs::create_dir_all(&inside).unwrap();

@@ -4,8 +4,8 @@ If a broken version is accepted, a rule is missing or too weak."""
 import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-A, P, M, F, C, H, S, B = (
-    f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "facts", "chats", "history", "pairs", "modes")
+A, P, M, F, C, H, S, B, T = (
+    f"crates/core/src/{n}.rs" for n in ("approval", "project", "memory", "facts", "chats", "history", "pairs", "modes", "tools")
 )
 # Not bugs in the core: rules that are put in without a proof, and what has to notice each of them.
 B1 = "/-- RULE B1. Decisions about modes never crash or get stuck. -/\ntheorem never_fails"
@@ -88,6 +88,17 @@ MUTANTS = [
     ("the looser of two modes counts", B, "    if within(a, b) {\n        a\n", "    if within(b, a) {\n        a\n"),
     ("a chat passes on more than the person chose", B, "SharePermit { mode: chosen }", "SharePermit { mode: Mode::Edits }"),
     ("a started chat is watched for the wrong mode", B, "(Modes { chosen: mode, change, waiting: true }, Action::Use(ModePermit { mode }))\n        }\n        Event::Reported", "(Modes { chosen, change, waiting: true }, Action::Use(ModePermit { mode }))\n        }\n        Event::Reported"),
+    ("any tool goes ahead without a question", T, "Kind::Other => false,", "Kind::Other => true,"),
+    ("files are changed without a question in manual mode", T, "Mode::Plan | Mode::Ask => false,\n            Mode::Edits => true,", "Mode::Plan => false,\n            Mode::Ask | Mode::Edits => true,"),
+    ("files are changed without a question in plan mode", T, "Mode::Plan | Mode::Ask => false,\n            Mode::Edits => true,", "Mode::Ask => false,\n            Mode::Plan | Mode::Edits => true,"),
+    ("looking around needs a question", T, "Kind::Looks => true,", "Kind::Looks => false,"),
+    ("accepting edits changes nothing", T, "Mode::Edits => true,", "Mode::Edits => false,"),
+    ("an old answer counts for a new tool", T, "let rest = remove_first(may, id);", "let rest = may;"),
+    ("one answer counts for ever", T, "(Tools { may: remove_first(may, id) }, action)", "(Tools { may }, action)"),
+    ("a tool that nobody let through goes unnoticed", T, "ran && !has_first(&may, id)", "ran && id == 0 && !has_first(&may, id)"),
+    ("claude is ended when a refused tool is over", T, "ran && !has_first(&may, id)", "!has_first(&may, id)"),
+    ("claude is ended for what the person allowed", T, "UserAllowed { id } => (Tools { may: add(may, id, 0) }", "UserAllowed { id: _ } => (Tools { may }"),
+    ("what was let through is forgotten", T, "(Tools { may: add(rest, id, 0) }, Action::Go(UsePermit { id }))", "(Tools { may: rest }, Action::Go(UsePermit { id }))"),
     ("list lookup ignores the second number", S, "*x == a && *y == b", "*x == a"),
 ]
 

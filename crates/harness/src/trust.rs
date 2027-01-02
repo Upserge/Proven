@@ -37,14 +37,15 @@ pub fn scan(folder: &Path, home: Option<&Path>) -> Vec<String> {
     }) {
         let mut here = Vec::new();
         settings(&main, ".claude/settings.local.json", &mut here);
+        others(&main, &mut here);
         found.extend(here.iter().map(|s| line(&format!("In {}: {s}", main.display()))));
     }
     found
 }
 
-/// A linked git worktree borrows its personal settings from the main checkout, which can be anywhere.
+/// A linked git worktree borrows its personal settings, helpers, skills and commands from the main checkout, which can be anywhere.
 /// `claude` reads the files that lead there loosely, so any that git would not write are reported.
-fn main_checkout(folder: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn main_checkout(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let Some(git) = folder.ancestors().map(|f| f.join(".git")).find(|g| g.exists()) else {
         return Ok(Vec::new());
     };
@@ -89,7 +90,7 @@ fn main_checkout(folder: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// The path in a file that git wrote. Nothing for a network path, because only opening one can
 /// send the person's sign-in to a stranger's server.
-fn ordinary(text: &str) -> Option<&str> {
+pub fn ordinary(text: &str) -> Option<&str> {
     let path = text.trim_end_matches(['\r', '\n']);
     let mut start = path.chars();
     let slash = |c| matches!(c, '/' | '\\');
@@ -115,6 +116,11 @@ fn look(folder: &Path, found: &mut Vec<String>) {
     for name in [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"] {
         settings(folder, name, found);
     }
+    others(folder, found);
+}
+
+/// Helpers, skills, commands and anything else in `.claude`.
+fn others(folder: &Path, found: &mut Vec<String>) {
     match std::fs::read_dir(folder.join(".claude")) {
         Ok(entries) => {
             let names = entries.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()));
@@ -161,7 +167,7 @@ fn settings(folder: &Path, name: &str, found: &mut Vec<String>) {
 }
 
 /// Reads an ordinary file of ordinary size. A project could link to something endless.
-fn read(path: &Path) -> std::io::Result<String> {
+pub fn read(path: &Path) -> std::io::Result<String> {
     const MOST: u64 = 1 << 20;
     if !std::fs::metadata(path)?.is_file() {
         return Err(std::io::Error::other("it is not a file"));

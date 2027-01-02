@@ -1,5 +1,6 @@
 //! One running `claude` program.
 use crate::change::asked;
+use crate::kind::{kind, Places, Programs};
 use crate::locate;
 use crate::process::Family;
 use crate::protocol::{self, Incoming, Limit};
@@ -8,8 +9,9 @@ use proven_core::approval::{self, Action, Approval, Event, Gate};
 use proven_core::facts::PassPermit;
 use proven_core::modes::{self, Mode, ModePermit, Modes, SharePermit};
 use proven_core::project::{MessagePermit, StartPermit};
+use proven_core::tools;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -194,6 +196,8 @@ pub enum Update {
     Mode(Mode),
     /// `claude` was in a mode that the person did not choose, so it was ended.
     WrongMode(String),
+    /// `claude` used a tool that neither this app nor the person let through, so it was ended.
+    Unasked(String),
     /// A tool changed a file. Says what, as in `change`. Safe to show.
     Changed {
         call: String,
@@ -232,6 +236,7 @@ struct Card {
     id: u64,
     request: String,
     input: Map<String, Value>,
+    call: String,
     plan: bool,
 }
 
@@ -248,6 +253,10 @@ struct State {
     gate: Option<Gate>,
     /// The same.
     modes: Option<Modes>,
+    /// The same.
+    tools: Option<tools::Tools>,
+    /// Our own number for each use of a tool, and the name of the tool.
+    uses: HashMap<String, (u64, String)>,
     /// How often the person chose a mode.
     changes: u64,
     /// Our own number for each request ID that claude uses.
@@ -262,12 +271,26 @@ struct State {
     knows: bool,
     /// The newest answer of the model service, and how long it is.
     read: Option<(protocol::Read, u64)>,
+    /// What the person said and `claude` has not read yet, as far as known. The oldest is first.
+    said: VecDeque<String>,
+    /// `claude` or one of its helpers is at work.
+    busy: bool,
+    /// It says when it is idle. Otherwise only the end of an answer is known.
+    tells: bool,
+    /// The oldest of those when this answer began, until `claude` repeats it.
+    began: Option<String>,
+    /// The person has left, and nobody can be asked any more.
+    closing: bool,
     /// Lines for `claude`. `None` once closed.
     out: Option<Sender<String>>,
 }
 
+const LEFT: &str = "The person has closed this chat.";
+
 struct Shared {
     tools: Option<Arc<Tools>>,
+    folder: PathBuf,
+    programs: Programs,
     state: Mutex<State>,
     family: Mutex<Family>,
     updates: Sender<Update>,
@@ -313,6 +336,18 @@ impl State {
         let (modes, action) = modes::step(modes, e);
         self.modes = Some(modes);
         action
+    }
+
+    fn decide_tool(&mut self, e: tools::Event) -> tools::Action {
+        let Some(tools) = self.tools.take() else { return tools::Action::End };
+        let (tools, action) = tools::step(tools, e);
+        self.tools = Some(tools);
+        action
+    }
+
+    fn use_number(&mut self, call: &str, tool: &str) -> u64 {
+        let next = self.uses.len() as u64 + 1;
+        self.uses.entry(call.to_owned()).or_insert_with(|| (next, tool.to_owned())).0
     }
 
     /// The person chose this mode.
@@ -366,6 +401,28 @@ impl State {
         gone
     }
 
+    /// `claude` does not repeat what a hook held back, and an older one does not repeat a command such as "/clear".
+    fn passed_over(&mut self) {
+        let began = self.began.take();
+        if began.is_some() && self.said.front() == began.as_ref() {
+            self.said.pop_front();
+        }
+    }
+
+    /// Lets `claude` end, if the person has left and there is nothing more to answer.
+    fn finish(&mut self) {
+        if self.closing && !self.busy && self.said.is_empty() {
+            self.out = None;
+        }
+    }
+
+    fn deny(&mut self, card: u64, why: &str) -> bool {
+        let Some(c) = self.cards.remove(&card) else { return false };
+        self.decide(Event::UserDeny { id: c.id });
+        self.send(&protocol::deny(&c.request, why));
+        true
+    }
+
     fn grant(&mut self, permit: Approval) -> bool {
         match self.cards.remove(&permit.card()) {
             Some(mut c) if c.id == permit.id() => {
@@ -373,6 +430,8 @@ impl State {
                     // A plan can also ask for commands to be allowed from now on. That is never given.
                     c.input.remove("allowedPrompts");
                 }
+                let id = self.use_number(&c.call, "");
+                self.decide_tool(tools::Event::UserAllowed { id });
                 self.send(&protocol::allow(permit, &c.request, c.input));
                 true
             }
@@ -397,11 +456,37 @@ impl Shared {
                 let gone = s.drop_cards(Some(id));
                 s.next_card += 1;
                 let card = s.next_card;
-                s.cards.insert(card, Card { id, request, input, plan });
+                s.cards.insert(card, Card { id, request, input, call: call.clone(), plan });
                 s.decide(Event::Request { id, card });
+                if s.closing {
+                    s.deny(card, LEFT);
+                    return;
+                }
                 drop(s);
                 gone.into_iter().for_each(|card| self.tell(Update::CardGone { card }));
                 self.tell(Update::Card { card, tool: line(&tool), details, call: line(&call), plan });
+            }
+            Incoming::ToolUse { request, tool, input, call, now, transcript } => {
+                let ours = self.tools.as_ref().is_some_and(|t| t.has(&tool));
+                let at = Places::new(&self.folder, &now, &transcript, &self.programs);
+                let kind = kind(&tool, &input, ours, at.as_ref());
+                let mut s = lock(&self.state);
+                let id = s.use_number(&call, &tool);
+                let modes::Action::Share(permit) = s.decide_mode(modes::Event::StartsChat) else {
+                    s.send(&protocol::refuse_use(&request));
+                    return;
+                };
+                let closing = s.closing;
+                let answer = match s.decide_tool(tools::Event::Uses { id, kind, permit }) {
+                    tools::Action::Go(permit) => protocol::go_on(permit, &request),
+                    tools::Action::Ask if !closing => protocol::ask_first(&request),
+                    _ => protocol::refuse_use(&request),
+                };
+                s.send(&answer);
+            }
+            Incoming::OddUse { request } => {
+                lock(&self.state).send(&protocol::refuse_use(&request));
+                self.tell(Update::Unknown("a tool that it does not describe".into()));
             }
             Incoming::RequestCancelled { request } => {
                 let mut s = lock(&self.state);
@@ -442,13 +527,20 @@ impl Shared {
             Incoming::Limits(limits) => self.tell(Update::Limits(limits)),
             Incoming::Init { session, version, mode } => {
                 self.in_mode(&mode);
-                lock(&self.state).knows = protocol::knows_summary(&version);
+                {
+                    let mut s = lock(&self.state);
+                    // It says this whenever it begins to answer.
+                    s.busy = true;
+                    s.began = s.said.front().cloned();
+                    s.knows = protocol::knows_summary(&version);
+                }
                 self.tell(Update::Loaded { session, version, mode });
             }
             Incoming::Mode(mode) => self.in_mode(&mode),
             Incoming::Text(t) => self.tell(Update::Text(reveal(&t))),
             Incoming::Tools(calls) => {
                 for c in calls {
+                    lock(&self.state).use_number(&c.call, &c.tool);
                     let details = match &c.input {
                         Value::Object(input) if c.tool == protocol::PLAN => plan_details(input),
                         input => pretty(input),
@@ -462,6 +554,16 @@ impl Shared {
             }
             Incoming::ToolsDone(done) => {
                 for d in done {
+                    let mut s = lock(&self.state);
+                    let id = s.use_number(&d.call, "");
+                    if matches!(s.decide_tool(tools::Event::Finished { id, ran: d.ok }), tools::Action::End) {
+                        let tool = s.uses.get(&d.call).map(|(_, tool)| line(tool)).unwrap_or_default();
+                        drop(s);
+                        lock(&self.family).kill();
+                        self.tell(Update::Unasked(tool));
+                    } else {
+                        drop(s);
+                    }
                     let edit = lock(&self.state).edits.remove(&d.call).filter(|_| d.ok);
                     let result = reveal(&short(&d.result, MAX_RESULT));
                     let call = line(&d.call);
@@ -481,11 +583,34 @@ impl Shared {
                     *written = n;
                 }
             }
+            Incoming::Idle(idle) => {
+                let mut s = lock(&self.state);
+                (s.busy, s.tells) = (!idle, true);
+                if idle {
+                    s.passed_over();
+                }
+                s.finish();
+            }
+            Incoming::Heard(id) => {
+                let mut s = lock(&self.state);
+                if let Some(at) = s.said.iter().position(|said| *said == id) {
+                    s.said.drain(..=at);
+                    (s.busy, s.began) = (true, None);
+                }
+            }
             Incoming::TurnEnded { session, ok, reason, room } => {
+                {
+                    let mut s = lock(&self.state);
+                    if !s.tells {
+                        s.busy = false;
+                        s.passed_over();
+                    }
+                }
                 self.tell(Update::TurnEnded { session, ok, reason });
                 let mut s = lock(&self.state);
                 // A command can have changed the effort too.
                 s.send(&protocol::applied(ABOUT));
+                s.finish();
                 let read = s.read.take();
                 if s.knows {
                     // It can use less than the model could take, so only it knows how much fits.
@@ -598,7 +723,13 @@ impl Session {
     pub fn start(_permit: StartPermit, o: Options, updates: Sender<Update>) -> io::Result<Self> {
         let mut cmd = Command::new(&o.program);
         cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
-        cmd.args(["--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"]);
+        cmd.args([
+            "--verbose",
+            "--include-partial-messages",
+            "--replay-user-messages",
+            "--permission-prompt-tool",
+            "stdio",
+        ]);
         if let Some(id) = &o.resume {
             // One argument, so an ID that starts with a dash cannot become an option.
             cmd.arg(format!("--resume={id}"));
@@ -617,6 +748,7 @@ impl Session {
         cmd.args(&o.extra).current_dir(&o.folder);
         let path = locate::safe_path(&o.path);
         cmd.env("PATH", path.ok_or_else(|| io::Error::other("no safe folder on the search path (PATH)"))?);
+        cmd.env(protocol::SAYS_IDLE, "1");
         // Without this, cmd.exe looks for programs in the project folder first, so a project could
         // supply the `node` that an npm `claude.cmd` runs.
         // Everything `claude` starts gets this setting too, so it is only used where it is needed.
@@ -652,9 +784,13 @@ impl Session {
 
         let shared = Arc::new(Shared {
             tools: o.tools.clone(),
+            folder: o.folder.clone(),
+            programs: Programs::new(&o.path, &o.folder),
             state: Mutex::new(State {
                 gate: Some(approval::new()),
                 modes: Some(modes),
+                tools: Some(tools::new()),
+                uses: HashMap::new(),
                 changes: 0,
                 ids: HashMap::new(),
                 next_card: 0,
@@ -664,6 +800,11 @@ impl Session {
                 edits: HashMap::new(),
                 knows: false,
                 read: None,
+                said: VecDeque::new(),
+                busy: false,
+                tells: false,
+                began: None,
+                closing: false,
                 out: Some(out),
             }),
             family: Mutex::new(family),
@@ -722,7 +863,12 @@ impl Session {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
         let id = protocol::message_id(time, COUNT.fetch_add(1, Ordering::Relaxed));
-        lock(&self.shared.state).send(&protocol::user(&id, before, text))
+        let mut s = lock(&self.shared.state);
+        let sent = !s.closing && s.send(&protocol::user(&id, before, text));
+        if sent {
+            s.said.push_back(id);
+        }
+        sent
     }
 
     /// Gives `claude` something that another chat wrote. The first permit is one of the few that a project has
@@ -785,11 +931,7 @@ impl Session {
 
     /// The person pressed Deny on this card.
     pub fn deny(&self, card: u64, why: &str) -> bool {
-        let mut s = lock(&self.shared.state);
-        let Some(c) = s.cards.remove(&card) else { return false };
-        s.decide(Event::UserDeny { id: c.id });
-        s.send(&protocol::deny(&c.request, why));
-        true
+        lock(&self.shared.state).deny(card, why)
     }
 
     /// The person chose how much `claude` may do without asking. `Update::Mode` follows. Returns false if it
@@ -821,9 +963,16 @@ impl Session {
         lock(&self.shared.family).owns(pid)
     }
 
-    /// Let `claude` finish writing its transcript and end by itself.
+    /// Lets `claude` finish its answer and its transcript, and end by itself. It waits for this app before each
+    /// tool, so it is heard until then. Whatever needs the person is refused.
     pub fn close(&self) {
-        lock(&self.shared.state).out = None;
+        let mut s = lock(&self.shared.state);
+        s.closing = true;
+        let cards: Vec<u64> = s.cards.keys().copied().collect();
+        for card in cards {
+            s.deny(card, LEFT);
+        }
+        s.finish();
     }
 }
 
